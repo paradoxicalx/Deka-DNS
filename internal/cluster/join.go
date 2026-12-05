@@ -1,0 +1,429 @@
+package cluster
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/deka-dns/deka-dns/internal/config"
+	"github.com/deka-dns/deka-dns/internal/pki"
+	"github.com/deka-dns/deka-dns/internal/store"
+)
+
+const (
+	maxJoinResponseBytes = 32 << 20
+	maxJoinErrorBytes    = 4096
+)
+
+// JoinRequest carries a joining node's bootstrap token credentials, identity, and CSR.
+type JoinRequest struct {
+	TokenID         string `json:"token_id"`
+	BootstrapSecret string `json:"bootstrap_secret"`
+	NodeID          string `json:"node_id"`
+	NodeName        string `json:"node_name"`
+	AdvertiseAddr   string `json:"advertise_addr"`
+	Role            string `json:"role"`
+	CSRPEM          string `json:"csr_pem"`
+}
+
+// JoinResponse returns the Cluster CA material, signed leaf cert, shared JWT secret, and initial cluster state.
+type JoinResponse struct {
+	ClusterID    string            `json:"cluster_id"`
+	CACertPEM    string            `json:"ca_cert_pem"`
+	CAKeyPEM     string            `json:"ca_key_pem"`
+	LeafCertPEM  string            `json:"leaf_cert_pem"`
+	JWTSecret    string            `json:"jwt_secret"`
+	InitialState store.GossipState `json:"initial_state"`
+}
+
+// Manager holds the local node identity and coordinates cluster membership operations.
+type Manager struct {
+	store         *store.Store
+	bundle        *pki.Bundle
+	selfID        string
+	clusterID     string
+	nodeName      string
+	advertiseAddr string
+	role          config.NodeRole
+	peerTimeout   time.Duration
+	edgeVersion   string
+}
+
+// NewManager constructs a cluster Manager for the local node.
+func NewManager(
+	st *store.Store,
+	bundle *pki.Bundle,
+	selfID, clusterID, nodeName, advertiseAddr string,
+	role config.NodeRole,
+	peerTimeout time.Duration,
+) *Manager {
+	return &Manager{
+		store:         st,
+		bundle:        bundle,
+		selfID:        selfID,
+		clusterID:     clusterID,
+		nodeName:      nodeName,
+		advertiseAddr: advertiseAddr,
+		role:          role,
+		peerTimeout:   peerTimeout,
+	}
+}
+
+// SelfID returns the local node's unique cluster ID.
+func (m *Manager) SelfID() string { return m.selfID }
+
+// ClusterID returns the cluster's unique ID.
+func (m *Manager) ClusterID() string { return m.clusterID }
+
+// NodeName returns the local node's display hostname.
+func (m *Manager) NodeName() string { return m.nodeName }
+
+// AdvertiseAddr returns the local node's reachable host:port address.
+func (m *Manager) AdvertiseAddr() string { return m.advertiseAddr }
+
+// Role returns the local node's replication role.
+func (m *Manager) Role() config.NodeRole { return m.role }
+
+// EdgeVersion returns the reported deka-edge data-plane version for this node.
+func (m *Manager) EdgeVersion() string { return m.edgeVersion }
+
+// HandleJoin validates and consumes a join token, signs the joining node's CSR, registers the peer,
+// records an audit event, and returns the cluster CA bundle and initial state snapshot.
+func (m *Manager) HandleJoin(ctx context.Context, req JoinRequest) (JoinResponse, error) {
+	if m == nil || m.store == nil || m.bundle == nil {
+		return JoinResponse{}, errors.New("cluster manager is not initialized")
+	}
+	if err := validateJoinRequest(req); err != nil {
+		return JoinResponse{}, err
+	}
+	if len(m.bundle.CACertPEM) == 0 || len(m.bundle.CAKeyPEM) == 0 {
+		return JoinResponse{}, errors.New("cluster CA signing material is unavailable")
+	}
+
+	jwtSecret, ok, err := m.store.GetMeta(ctx, "jwt_secret")
+	if err != nil {
+		return JoinResponse{}, fmt.Errorf("read jwt_secret: %w", err)
+	}
+	if !ok || jwtSecret == "" {
+		return JoinResponse{}, errors.New("cluster jwt_secret is not initialized")
+	}
+
+	now := time.Now().UTC().Unix()
+	tok, err := m.store.ConsumeJoinToken(ctx, req.TokenID, hashSecretSHA256(req.BootstrapSecret), now)
+	if err != nil {
+		return JoinResponse{}, err
+	}
+
+	leafCertPEM, err := pki.SignNodeCSR(m.bundle.CACertPEM, m.bundle.CAKeyPEM, []byte(req.CSRPEM), req.NodeID)
+	if err != nil {
+		return JoinResponse{}, fmt.Errorf("sign joining node CSR: %w", err)
+	}
+
+	lamport, err := m.store.NextLamport(ctx)
+	if err != nil {
+		return JoinResponse{}, err
+	}
+	targetVer, err := m.store.MaxTargetPolicyVersion(ctx)
+	if err != nil {
+		return JoinResponse{}, err
+	}
+
+	if err := m.store.UpsertPeer(ctx, store.Peer{
+		NodeID:              req.NodeID,
+		Name:                req.NodeName,
+		AdvertiseAddr:       req.AdvertiseAddr,
+		Role:                req.Role,
+		Status:              "online",
+		LastSeenAt:          now,
+		TargetPolicyVersion: targetVer,
+		UpdatedLamport:      lamport,
+		UpdatedBy:           m.selfID,
+		Deleted:             false,
+	}); err != nil {
+		return JoinResponse{}, err
+	}
+
+	auditID, err := newUUIDv4()
+	if err != nil {
+		return JoinResponse{}, err
+	}
+	detailJSON, err := json.Marshal(map[string]string{
+		"node_id":        req.NodeID,
+		"node_name":      req.NodeName,
+		"advertise_addr": req.AdvertiseAddr,
+		"role":           req.Role,
+		"token_id":       tok.ID,
+	})
+	if err != nil {
+		return JoinResponse{}, fmt.Errorf("marshal join audit detail: %w", err)
+	}
+	if err := m.store.InsertAuditLog(ctx, store.AuditLog{
+		ID:           auditID,
+		TS:           now,
+		Actor:        tok.CreatedBy,
+		ActorRole:    "admin",
+		NodeID:       req.NodeID,
+		Action:       "cluster.node_join",
+		Target:       req.NodeID,
+		DetailJSON:   string(detailJSON),
+		OriginNodeID: m.selfID,
+	}); err != nil {
+		return JoinResponse{}, err
+	}
+
+	state, err := m.store.ExportGossipState(ctx, 500)
+	if err != nil {
+		return JoinResponse{}, err
+	}
+
+	return JoinResponse{
+		ClusterID:    m.clusterID,
+		CACertPEM:    string(m.bundle.CACertPEM),
+		CAKeyPEM:     string(m.bundle.CAKeyPEM),
+		LeafCertPEM:  string(leafCertPEM),
+		JWTSecret:    jwtSecret,
+		InitialState: state,
+	}, nil
+}
+
+// JoinCluster decodes a bootstrap join token, generates node credentials, performs a CA-pinned
+// TLS bootstrap join against the seed node, and persists the PKI bundle and initial SQLite state.
+func JoinCluster(ctx context.Context, rawToken, dataDir, nodeName, advertiseAddr string, role config.NodeRole) (string, error) {
+	if strings.TrimSpace(dataDir) == "" {
+		return "", errors.New("dataDir must not be empty")
+	}
+	if strings.TrimSpace(nodeName) == "" {
+		return "", errors.New("nodeName must not be empty")
+	}
+	if strings.TrimSpace(advertiseAddr) == "" {
+		return "", errors.New("advertiseAddr must not be empty")
+	}
+	if !isValidRole(role) {
+		return "", fmt.Errorf("invalid node role %q", role)
+	}
+
+	payload, err := DecodeJoinToken(rawToken)
+	if err != nil {
+		return "", err
+	}
+	if payload.ExpiresAt <= time.Now().UTC().Unix() {
+		return "", errors.New("join token has expired")
+	}
+
+	nodeID, err := newUUIDv4()
+	if err != nil {
+		return "", err
+	}
+	csrPEM, keyPEM, err := pki.GenerateNodeCSR(nodeID, advertiseAddr)
+	if err != nil {
+		return "", err
+	}
+
+	reqBody, err := json.Marshal(JoinRequest{
+		TokenID:         payload.TokenID,
+		BootstrapSecret: payload.BootstrapSecret,
+		NodeID:          nodeID,
+		NodeName:        nodeName,
+		AdvertiseAddr:   advertiseAddr,
+		Role:            string(role),
+		CSRPEM:          string(csrPEM),
+	})
+	if err != nil {
+		return "", fmt.Errorf("marshal join request: %w", err)
+	}
+
+	joinResp, err := sendBootstrapJoinRequest(ctx, payload, reqBody)
+	if err != nil {
+		return "", err
+	}
+
+	caSHA256, err := pki.FingerprintSHA256([]byte(joinResp.CACertPEM))
+	if err != nil {
+		return "", fmt.Errorf("fingerprint returned CA cert: %w", err)
+	}
+	if !strings.EqualFold(caSHA256, strings.TrimSpace(payload.CASHA256)) {
+		return "", errors.New("returned CA certificate fingerprint does not match join token")
+	}
+
+	bundle := &pki.Bundle{
+		CACertPEM:   []byte(joinResp.CACertPEM),
+		CAKeyPEM:    []byte(joinResp.CAKeyPEM),
+		NodeCertPEM: []byte(joinResp.LeafCertPEM),
+		NodeKeyPEM:  keyPEM,
+		CASHA256:    caSHA256,
+	}
+	if err := pki.SaveBundle(filepath.Join(dataDir, "pki"), bundle); err != nil {
+		return "", err
+	}
+
+	if err := persistJoinedNodeState(ctx, dataDir, nodeID, nodeName, advertiseAddr, role, joinResp); err != nil {
+		return "", err
+	}
+	return nodeID, nil
+}
+
+func sendBootstrapJoinRequest(ctx context.Context, payload JoinTokenPayload, reqBody []byte) (JoinResponse, error) {
+	seedHost := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(payload.SeedAddr), "https://"), "http://")
+	seedHost = strings.TrimSuffix(seedHost, "/")
+	endpoint := "https://" + seedHost + "/api/v1/cluster/join"
+
+	transport := pki.NewBootstrapTransport(payload.CASHA256, 10*time.Second)
+	defer transport.CloseIdleConnections()
+
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   15 * time.Second,
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
+	if err != nil {
+		return JoinResponse{}, fmt.Errorf("build join request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	httpResp, err := client.Do(httpReq)
+	if err != nil {
+		return JoinResponse{}, fmt.Errorf("post cluster join: %w", err)
+	}
+	defer httpResp.Body.Close()
+
+	if httpResp.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(io.LimitReader(httpResp.Body, maxJoinErrorBytes))
+		return JoinResponse{}, fmt.Errorf("cluster join rejected (%d): %s", httpResp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+
+	var joinResp JoinResponse
+	if err := json.NewDecoder(io.LimitReader(httpResp.Body, maxJoinResponseBytes)).Decode(&joinResp); err != nil {
+		return JoinResponse{}, fmt.Errorf("decode join response: %w", err)
+	}
+	if strings.TrimSpace(joinResp.ClusterID) == "" ||
+		strings.TrimSpace(joinResp.CACertPEM) == "" ||
+		strings.TrimSpace(joinResp.LeafCertPEM) == "" ||
+		strings.TrimSpace(joinResp.JWTSecret) == "" {
+		return JoinResponse{}, errors.New("incomplete join response from seed node")
+	}
+	return joinResp, nil
+}
+
+func persistJoinedNodeState(
+	ctx context.Context,
+	dataDir, nodeID, nodeName, advertiseAddr string,
+	role config.NodeRole,
+	resp JoinResponse,
+) error {
+	st, err := store.Open(filepath.Join(dataDir, "deka-dns.db"))
+	if err != nil {
+		return err
+	}
+
+	meta := map[string]string{
+		"node_id":                nodeID,
+		"cluster_id":             resp.ClusterID,
+		"jwt_secret":             resp.JWTSecret,
+		"node_name":              nodeName,
+		"advertise_addr":         advertiseAddr,
+		"node_role":              string(role),
+		"applied_policy_version": "0",
+	}
+	for k, v := range meta {
+		if err := st.SetMeta(ctx, k, v); err != nil {
+			_ = st.Close()
+			return err
+		}
+	}
+
+	if err := importInitialState(ctx, st, resp.InitialState); err != nil {
+		_ = st.Close()
+		return err
+	}
+	if err := st.Close(); err != nil {
+		return fmt.Errorf("close joined node store: %w", err)
+	}
+	return nil
+}
+
+func importInitialState(ctx context.Context, st *store.Store, state store.GossipState) error {
+	var maxLamport int64
+	for _, p := range state.Peers {
+		if err := st.UpsertPeer(ctx, p); err != nil {
+			return err
+		}
+		if p.UpdatedLamport > maxLamport {
+			maxLamport = p.UpdatedLamport
+		}
+	}
+	for _, u := range state.Users {
+		if err := st.UpsertUser(ctx, u); err != nil {
+			return err
+		}
+		if u.UpdatedLamport > maxLamport {
+			maxLamport = u.UpdatedLamport
+		}
+	}
+	for _, pol := range state.Policies {
+		if err := st.UpsertClusterPolicy(ctx, pol); err != nil {
+			return err
+		}
+		if pol.UpdatedLamport > maxLamport {
+			maxLamport = pol.UpdatedLamport
+		}
+	}
+	for _, entry := range state.AuditLogs {
+		if err := st.InsertAuditLog(ctx, entry); err != nil {
+			return err
+		}
+	}
+	if maxLamport > 0 {
+		if _, err := st.AdvanceLamport(ctx, maxLamport); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateJoinRequest(req JoinRequest) error {
+	if strings.TrimSpace(req.TokenID) == "" {
+		return errors.New("token_id must not be empty")
+	}
+	if strings.TrimSpace(req.BootstrapSecret) == "" {
+		return errors.New("bootstrap_secret must not be empty")
+	}
+	nodeID := strings.TrimSpace(req.NodeID)
+	if nodeID == "" {
+		return errors.New("node_id must not be empty")
+	}
+	if strings.EqualFold(nodeID, "bootstrap") {
+		return errors.New("node_id \"bootstrap\" is reserved")
+	}
+	if strings.ContainsAny(nodeID, " \t\r\n/.") {
+		return errors.New("node_id contains invalid characters")
+	}
+	if strings.TrimSpace(req.NodeName) == "" {
+		return errors.New("node_name must not be empty")
+	}
+	if strings.TrimSpace(req.AdvertiseAddr) == "" {
+		return errors.New("advertise_addr must not be empty")
+	}
+	if !isValidRole(config.NodeRole(req.Role)) {
+		return fmt.Errorf("invalid node role %q", req.Role)
+	}
+	if strings.TrimSpace(req.CSRPEM) == "" {
+		return errors.New("csr_pem must not be empty")
+	}
+	return nil
+}
+
+func isValidRole(role config.NodeRole) bool {
+	switch role {
+	case config.RoleRPZPuller, config.RoleRPZMirror, config.RoleResolver:
+		return true
+	default:
+		return false
+	}
+}

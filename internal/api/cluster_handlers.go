@@ -165,7 +165,7 @@ func (s *Server) handleInternalGossip(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
-	if payload.SenderNodeID != "" && payload.SenderNodeID != peerID {
+	if payload.SenderNodeID != peerID {
 		writeError(w, http.StatusForbidden, "NODE_MISMATCH", "sender_node_id does not match mTLS client certificate")
 		return
 	}
@@ -242,6 +242,7 @@ func (s *Server) handleDeletePeer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
+	s.evictPeerTransport(nodeID)
 
 	claims, _ := auth.ClaimsFromContext(ctx)
 	s.recordAudit(ctx, claims, s.mgr.SelfID(), "cluster.peer_delete", nodeID, map[string]string{
@@ -349,16 +350,18 @@ type createJoinTokenRequest struct {
 
 func (s *Server) handleCreateJoinToken(w http.ResponseWriter, r *http.Request) {
 	var req createJoinTokenRequest
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+	if err := decodeJSONBody(w, r, maxJSONBodyBytes, &req); err != nil && !errors.Is(err, io.EOF) {
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
-	if req.TTLSeconds <= 0 {
+	if req.TTLSeconds < 0 || req.MaxUses < 0 {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "ttl_seconds and max_uses must be non-negative")
+		return
+	}
+	if req.TTLSeconds == 0 {
 		req.TTLSeconds = 3600
 	}
-	if req.MaxUses <= 0 {
+	if req.MaxUses == 0 {
 		req.MaxUses = 1
 	}
 
@@ -442,6 +445,17 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	userID, err := newUUIDv4()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		return
+	}
+	hash, err := auth.HashPassword(req.Password)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		return
+	}
+
 	s.userMu.Lock()
 	defer s.userMu.Unlock()
 
@@ -456,25 +470,22 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "USERNAME_EXISTS", "username already exists")
 			return
 		}
-		// Disambiguate soft-deleted tombstone so UNIQUE(username) permits recreation.
+		// Disambiguate soft-deleted tombstone with a bumped Lamport clock so UNIQUE(username) permits recreation.
+		tombLamport, err := s.store.NextLamport(ctx)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+			return
+		}
 		existing.Username = existing.Username + "__deleted_" + existing.ID
+		existing.UpdatedLamport = tombLamport
+		existing.UpdatedBy = s.mgr.SelfID()
 		if err := s.store.UpsertUser(ctx, existing); err != nil {
 			writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 			return
 		}
 	}
 
-	userID, err := newUUIDv4()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
-		return
-	}
-	hash, err := auth.HashPassword(req.Password)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
-		return
-	}
-	lamport, err := s.store.NextLamport(ctx)
+	userLamport, err := s.store.NextLamport(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
@@ -485,7 +496,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		Username:       username,
 		PasswordHash:   hash,
 		Role:           string(role),
-		UpdatedLamport: lamport,
+		UpdatedLamport: userLamport,
 		UpdatedBy:      s.mgr.SelfID(),
 	}
 	if err := s.store.UpsertUser(ctx, user); err != nil {
@@ -521,9 +532,14 @@ func (s *Server) handlePatchUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
-	if req.Role != nil && !auth.Role(*req.Role).IsValid() {
-		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "invalid role")
-		return
+	var trimmedRole *string
+	if req.Role != nil {
+		rVal := strings.TrimSpace(*req.Role)
+		if !auth.Role(rVal).IsValid() {
+			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "invalid role")
+			return
+		}
+		trimmedRole = &rVal
 	}
 	if req.Password != nil && *req.Password == "" {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "password must not be empty")
@@ -549,8 +565,8 @@ func (s *Server) handlePatchUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	newRole := u.Role
-	if req.Role != nil {
-		newRole = *req.Role
+	if trimmedRole != nil {
+		newRole = *trimmedRole
 	}
 	newDisabled := u.Disabled
 	if req.Disabled != nil {

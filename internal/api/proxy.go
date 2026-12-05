@@ -38,6 +38,18 @@ func (s *Server) peerTransport(nodeID string) (*http.Transport, error) {
 	return newTr, nil
 }
 
+func (s *Server) evictPeerTransport(nodeID string) {
+	s.trMu.Lock()
+	tr, ok := s.transports[nodeID]
+	if ok {
+		delete(s.transports, nodeID)
+	}
+	s.trMu.Unlock()
+	if ok && tr != nil {
+		tr.CloseIdleConnections()
+	}
+}
+
 func cleanPeerHost(addr string) string {
 	host := strings.TrimSpace(addr)
 	host = strings.TrimPrefix(host, "https://")

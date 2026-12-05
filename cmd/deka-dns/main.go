@@ -26,6 +26,7 @@ import (
 	"github.com/deka-dns/deka-dns/internal/config"
 	"github.com/deka-dns/deka-dns/internal/pki"
 	"github.com/deka-dns/deka-dns/internal/store"
+	"gopkg.in/yaml.v3"
 )
 
 // Version is overridden at build time via -ldflags "-X main.Version=...".
@@ -73,6 +74,30 @@ func printUsage(w io.Writer) {
 }
 
 func runServe(args []string, stdout, stderr io.Writer) int {
+	cfg, exitCode := parseServeConfig(args, stderr)
+	if exitCode != 0 {
+		return exitCode
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	node, err := startNode(ctx, cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "start node: %v\n", err)
+		return 1
+	}
+	defer node.Shutdown()
+
+	fmt.Fprintf(stdout, "deka-dns %s listening on https://%s (node_id=%s, cluster_id=%s)\n",
+		Version, node.Addr, node.NodeID, node.ClusterID)
+
+	<-ctx.Done()
+	node.Shutdown()
+	return 0
+}
+
+func parseServeConfig(args []string, stderr io.Writer) (config.Config, int) {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
@@ -92,7 +117,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&nodeRole, "role", "", "node replication role (rpz_puller|rpz_mirror|resolver)")
 
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return config.Config{}, 2
 	}
 
 	roleSet := false
@@ -105,7 +130,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "load config: %v\n", err)
-		return 1
+		return config.Config{}, 1
 	}
 	if dataDir != "" {
 		cfg.DataDir = dataDir
@@ -125,30 +150,32 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintf(stderr, "invalid config: %v\n", err)
-		return 1
+		return config.Config{}, 1
 	}
-	if configPath == "" && !roleSet {
-		if _, statErr := os.Stat(filepath.Join(cfg.DataDir, "pki", "ca.crt")); statErr == nil {
-			cfg.NodeRole = ""
+	if !roleSet {
+		if configPath == "" {
+			if _, statErr := os.Stat(filepath.Join(cfg.DataDir, "pki", "ca.crt")); statErr == nil {
+				cfg.NodeRole = ""
+			}
+		} else {
+			raw, readErr := os.ReadFile(configPath)
+			if readErr != nil {
+				fmt.Fprintf(stderr, "read config: %v\n", readErr)
+				return config.Config{}, 1
+			}
+			var rawRole struct {
+				NodeRole *string `yaml:"node_role"`
+			}
+			if yamlErr := yaml.Unmarshal(raw, &rawRole); yamlErr != nil {
+				fmt.Fprintf(stderr, "parse config: %v\n", yamlErr)
+				return config.Config{}, 1
+			}
+			if rawRole.NodeRole == nil || strings.TrimSpace(*rawRole.NodeRole) == "" {
+				cfg.NodeRole = ""
+			}
 		}
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
-	node, err := startNode(ctx, cfg)
-	if err != nil {
-		fmt.Fprintf(stderr, "start node: %v\n", err)
-		return 1
-	}
-	defer node.Shutdown()
-
-	fmt.Fprintf(stdout, "deka-dns %s listening on https://%s (node_id=%s, cluster_id=%s)\n",
-		Version, node.Addr, node.NodeID, node.ClusterID)
-
-	<-ctx.Done()
-	node.Shutdown()
-	return 0
+	return cfg, 0
 }
 
 func runJoin(args []string, stdout, stderr io.Writer) int {
@@ -523,7 +550,9 @@ func ensureNodeIdentity(
 			nodeName = defaultNodeName()
 		}
 	}
-	_ = st.SetMeta(ctx, "node_name", nodeName)
+	if err := st.SetMeta(ctx, "node_name", nodeName); err != nil {
+		return nil, "", "", "", "", "", err
+	}
 
 	if role == "" {
 		if storedRole, roleOK, roleErr := st.GetMeta(ctx, "node_role"); roleErr == nil && roleOK && strings.TrimSpace(storedRole) != "" {
@@ -532,7 +561,9 @@ func ensureNodeIdentity(
 			role = config.RoleResolver
 		}
 	}
-	_ = st.SetMeta(ctx, "node_role", string(role))
+	if err := st.SetMeta(ctx, "node_role", string(role)); err != nil {
+		return nil, "", "", "", "", "", err
+	}
 
 	bundle, err = pki.LoadBundle(pkiDir)
 	if err != nil {

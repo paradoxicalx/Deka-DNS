@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -395,8 +394,6 @@ func TestBootstrapIsolationPolicyVersionAndSPA(t *testing.T) {
 	}
 
 	// Non-bootstrap SNI must reject POST /api/v1/cluster/join with 403.
-	caPool := x509.NewCertPool()
-	caPool.AppendCertsFromPEM(bundle.CACertPEM)
 	uiClient := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 	resp, err := uiClient.Post("https://"+addr+"/api/v1/cluster/join", "application/json", strings.NewReader(`{}`))
 	if err != nil || resp.StatusCode != http.StatusForbidden {
@@ -591,7 +588,14 @@ func TestTokensJoinGossipPeersAuditAndUnreachableProxy(t *testing.T) {
 	defer peerTr.CloseIdleConnections()
 	peerClient := &http.Client{Transport: peerTr}
 
-	// SenderNodeID mismatch must be rejected with 403.
+	// SenderNodeID empty or mismatch must both be rejected with 403.
+	emptyGossip, _ := json.Marshal(cluster.GossipPayload{SenderNodeID: "", SenderLamport: 5})
+	resp, err = peerClient.Post("https://"+addr1+"/api/v1/internal/gossip", "application/json", bytes.NewReader(emptyGossip))
+	if err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on empty gossip sender_node_id, got status=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
 	badGossip, _ := json.Marshal(cluster.GossipPayload{SenderNodeID: "spoofed-node", SenderLamport: 5})
 	resp, err = peerClient.Post("https://"+addr1+"/api/v1/internal/gossip", "application/json", bytes.NewReader(badGossip))
 	if err != nil || resp.StatusCode != http.StatusForbidden {
@@ -817,5 +821,200 @@ func TestCrossOriginWSRejectionAcrossProxyAndConcurrentPolicyPut(t *testing.T) {
 			t.Fatalf("duplicate policy version %d observed under concurrent PUTs: %v", versions[i], versions)
 		}
 		seen[versions[i]] = true
+	}
+}
+
+func TestMTLSActorValidationJoinTokenUserTombstoneAndTransportEviction(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	jwtSecret := []byte("0123456789abcdef0123456789abcdef")
+
+	st1, _ := store.Open(filepath.Join(dir, "n1.db"))
+	defer st1.Close()
+	_ = st1.SetMeta(ctx, "jwt_secret", string(jwtSecret))
+	b1, err := pki.InitClusterCA(filepath.Join(dir, "pki1"), "c1", "n1", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tls1, _ := pki.NewSNITLSConfig(b1, "", "")
+	ln1, _ := tls.Listen("tcp", "127.0.0.1:0", tls1)
+	defer ln1.Close()
+
+	csr2, key2, _ := pki.GenerateNodeCSR("n2", "127.0.0.1")
+	leaf2, _ := pki.SignNodeCSR(b1.CACertPEM, b1.CAKeyPEM, csr2, "n2")
+	b2 := &pki.Bundle{CACertPEM: b1.CACertPEM, CAKeyPEM: b1.CAKeyPEM, NodeCertPEM: leaf2, NodeKeyPEM: key2, CASHA256: b1.CASHA256}
+	st2, _ := store.Open(filepath.Join(dir, "n2.db"))
+	defer st2.Close()
+	_ = st2.SetMeta(ctx, "jwt_secret", string(jwtSecret))
+	tls2, _ := pki.NewSNITLSConfig(b2, "", "")
+	ln2, _ := tls.Listen("tcp", "127.0.0.1:0", tls2)
+	defer ln2.Close()
+
+	addr1, addr2 := ln1.Addr().String(), ln2.Addr().String()
+	mgr1 := cluster.NewManager(st1, b1, "n1", "c1", "ns1", addr1, config.RoleRPZPuller, 800*time.Millisecond)
+	mgr2 := cluster.NewManager(st2, b2, "n2", "c1", "ns2", addr2, config.RoleRPZMirror, 800*time.Millisecond)
+
+	_ = st1.UpsertPeer(ctx, store.Peer{NodeID: "n1", Name: "ns1", AdvertiseAddr: addr1, Role: "rpz_puller", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
+	_ = st1.UpsertPeer(ctx, store.Peer{NodeID: "n2", Name: "ns2", AdvertiseAddr: addr2, Role: "rpz_mirror", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
+
+	tm := auth.NewTokenManager(jwtSecret, time.Hour)
+	srv1, err := NewServer(st1, b1, tm, mgr1, 800*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv2, err := NewServer(st2, b2, tm, mgr2, 800*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs1 := &http.Server{Handler: srv1.Handler()}
+	hs2 := &http.Server{Handler: srv2.Handler()}
+	go hs1.Serve(ln1)
+	go hs2.Serve(ln2)
+	defer hs1.Close()
+	defer hs2.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+
+	resp, err := client.Post("https://"+addr1+"/api/v1/auth/setup", "application/json", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("setup failed: status=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+	resp, err = client.Post("https://"+addr1+"/api/v1/auth/login", "application/json", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: status=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	// 1. mTLS requests carrying invalid HMAC or >30s-skewed X-Deka-Actor-* headers must be rejected with 401.
+	peerTr, err := pki.NewPeerTransport(b2, "n1", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peerTr.CloseIdleConnections()
+	peerClient := &http.Client{Transport: peerTr}
+	claims := auth.Claims{UserID: "u1", Username: "admin", Role: auth.RoleAdmin}
+
+	// Valid control request.
+	validReq, _ := http.NewRequest(http.MethodGet, "https://"+addr1+"/api/v1/local/info", nil)
+	auth.SignActorHeaders(validReq.Header, jwtSecret, claims, time.Now())
+	resp, err = peerClient.Do(validReq)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for valid mTLS actor headers, got status=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	// Invalid HMAC signature.
+	badHMACReq, _ := http.NewRequest(http.MethodGet, "https://"+addr1+"/api/v1/local/info", nil)
+	auth.SignActorHeaders(badHMACReq.Header, jwtSecret, claims, time.Now())
+	badHMACReq.Header.Set("X-Deka-Actor-Sig", "tampered-invalid-sig")
+	resp, err = peerClient.Do(badHMACReq)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for invalid actor HMAC, got status=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	// >30s skewed timestamp.
+	skewReq, _ := http.NewRequest(http.MethodGet, "https://"+addr1+"/api/v1/local/info", nil)
+	auth.SignActorHeaders(skewReq.Header, jwtSecret, claims, time.Now().Add(-35*time.Second))
+	resp, err = peerClient.Do(skewReq)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for >30s skewed actor timestamp, got status=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	// 2. handleCreateJoinToken rejects negative ttl_seconds/max_uses and trailing JSON with 400.
+	for _, body := range []string{
+		`{"ttl_seconds":-10,"max_uses":1}`,
+		`{"ttl_seconds":60,"max_uses":-1}`,
+		`{"ttl_seconds":60}{"extra":1}`,
+		`{}garbage`,
+	} {
+		resp, err = client.Post("https://"+addr1+"/api/v1/cluster/join-tokens", "application/json", strings.NewReader(body))
+		if err != nil || resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 on create join-token %s, got status=%v err=%v", body, resp, err)
+		}
+		resp.Body.Close()
+	}
+
+	// 3. handlePatchUser trims whitespace around role, and handleCreateUser bumps tombstone lamport on recreation.
+	resp, err = client.Post("https://"+addr1+"/api/v1/cluster/users", "application/json", strings.NewReader(`{"username":"recreated","password":"pw-123456","role":"viewer"}`))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create user failed: status=%v err=%v", resp, err)
+	}
+	var uOrig store.User
+	_ = json.NewDecoder(resp.Body).Decode(&uOrig)
+	resp.Body.Close()
+
+	patchReq, _ := http.NewRequest(http.MethodPatch, "https://"+addr1+"/api/v1/cluster/users/"+uOrig.ID, strings.NewReader(`{"role":" operator "}`))
+	resp, err = client.Do(patchReq)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on trimmed role patch, got status=%v err=%v", resp, err)
+	}
+	var uPatched store.User
+	_ = json.NewDecoder(resp.Body).Decode(&uPatched)
+	resp.Body.Close()
+	if uPatched.Role != "operator" {
+		t.Fatalf("expected trimmed role 'operator', got %q", uPatched.Role)
+	}
+
+	delUserReq, _ := http.NewRequest(http.MethodDelete, "https://"+addr1+"/api/v1/cluster/users/"+uOrig.ID, nil)
+	resp, err = client.Do(delUserReq)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete user failed: status=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+	deletedUser, err := st1.GetUserByID(ctx, uOrig.ID)
+	if err != nil || !deletedUser.Deleted {
+		t.Fatalf("expected deleted user tombstone, got %+v err=%v", deletedUser, err)
+	}
+
+	resp, err = client.Post("https://"+addr1+"/api/v1/cluster/users", "application/json", strings.NewReader(`{"username":"recreated","password":"pw-new-123456","role":"admin"}`))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("recreate deleted username failed: status=%v err=%v", resp, err)
+	}
+	var uNew store.User
+	_ = json.NewDecoder(resp.Body).Decode(&uNew)
+	resp.Body.Close()
+
+	tombstone, err := st1.GetUserByID(ctx, uOrig.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedTombName := "recreated__deleted_" + uOrig.ID
+	if tombstone.Username != expectedTombName || !tombstone.Deleted || tombstone.UpdatedLamport <= deletedUser.UpdatedLamport || tombstone.UpdatedBy != "n1" {
+		t.Fatalf("expected bumped tombstone rename %q with lamport > %d, got %+v", expectedTombName, deletedUser.UpdatedLamport, tombstone)
+	}
+	if uNew.UpdatedLamport <= tombstone.UpdatedLamport {
+		t.Fatalf("expected recreated user lamport (%d) > tombstone lamport (%d)", uNew.UpdatedLamport, tombstone.UpdatedLamport)
+	}
+
+	// 4. handleDeletePeer evicts cached transport from srv1.transports.
+	resp, err = client.Get("https://" + addr1 + "/api/v1/nodes/n2/info")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("proxy to n2 failed: status=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	srv1.trMu.RLock()
+	_, hasTrBefore := srv1.transports["n2"]
+	srv1.trMu.RUnlock()
+	if !hasTrBefore {
+		t.Fatal("expected cached transport for n2 after proxy")
+	}
+
+	delPeerReq, _ := http.NewRequest(http.MethodDelete, "https://"+addr1+"/api/v1/cluster/peers/n2", nil)
+	resp, err = client.Do(delPeerReq)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete peer n2 failed: status=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	srv1.trMu.RLock()
+	_, hasTrAfter := srv1.transports["n2"]
+	srv1.trMu.RUnlock()
+	if hasTrAfter {
+		t.Fatal("expected cached transport for n2 to be evicted on DELETE peer")
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/deka-dns/deka-dns/internal/config"
@@ -54,6 +55,7 @@ type Manager struct {
 	role          config.NodeRole
 	peerTimeout   time.Duration
 	edgeVersion   string
+	mergeMu       sync.Mutex
 }
 
 // NewManager constructs a cluster Manager for the local node.

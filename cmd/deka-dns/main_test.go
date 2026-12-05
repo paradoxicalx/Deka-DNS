@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/cookiejar"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -146,8 +147,25 @@ func TestFourNodeClusterJoinGossipAndSurvivesThreeNodesOffline(t *testing.T) {
 		nodes = append(nodes, rn)
 	}
 
-	// Wait briefly for heartbeat gossip across all 4 nodes.
-	time.Sleep(400 * time.Millisecond)
+	// Wait for heartbeat gossip convergence across all 4 nodes before taking 3 offline.
+	deadline := time.Now().Add(3 * time.Second)
+	var preOv api.ClusterOverview
+	for time.Now().Before(deadline) {
+		r, err := client.Get("https://" + n1.Addr + "/api/v1/cluster/overview")
+		if err == nil && r.StatusCode == http.StatusOK {
+			_ = json.NewDecoder(r.Body).Decode(&preOv)
+			r.Body.Close()
+			if preOv.TotalNodes == 4 && preOv.OnlineNodes == 4 {
+				break
+			}
+		} else if r != nil {
+			r.Body.Close()
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if preOv.TotalNodes != 4 || preOv.OnlineNodes != 4 {
+		t.Fatalf("expected 4 total / 4 online nodes before shutdown, got %+v", preOv)
+	}
 
 	// Kill 3 of 4 nodes (ns2, ns3, ns4).
 	for _, rn := range nodes[1:] {
@@ -311,5 +329,107 @@ func TestCLIValidationErrors(t *testing.T) {
 				t.Fatalf("expected error message on stderr for %v", tc.args)
 			}
 		})
+	}
+}
+
+func TestServeConfigWithoutNodeRolePreservesPersistedRole(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	baseDir := t.TempDir()
+	n1, err := startNode(ctx, config.Config{
+		DataDir: filepath.Join(baseDir, "n1"), ListenAddr: "127.0.0.1:0",
+		NodeName: "ns1", NodeRole: config.RoleRPZPuller,
+		HeartbeatInterval: 100 * time.Millisecond, PeerTimeout: 500 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("start n1: %v", err)
+	}
+	defer n1.Shutdown()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+
+	creds := []byte(`{"username":"admin","password":"admin-password-123"}`)
+	resp, err := client.Post("https://"+n1.Addr+"/api/v1/auth/setup", "application/json", bytes.NewReader(creds))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("setup failed: %v", err)
+	}
+	resp.Body.Close()
+	resp, _ = client.Post("https://"+n1.Addr+"/api/v1/auth/login", "application/json", bytes.NewReader(creds))
+	resp.Body.Close()
+
+	resp, err = client.Post("https://"+n1.Addr+"/api/v1/cluster/join-tokens", "application/json", bytes.NewReader([]byte(`{"ttl_seconds":3600,"max_uses":1}`)))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create join token failed: %v", err)
+	}
+	var tokResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&tokResp)
+	resp.Body.Close()
+
+	ln, err := listenEphemeral()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n2Addr := ln.Addr().String()
+	ln.Close()
+
+	n2Dir := filepath.Join(baseDir, "n2")
+	n2ID, err := cluster.JoinCluster(ctx, tokResp.Token, n2Dir, "ns2", n2Addr, config.RoleRPZMirror)
+	if err != nil {
+		t.Fatalf("JoinCluster failed: %v", err)
+	}
+
+	// Write a YAML config omitting node_role (simulates restarting a joined node with --config).
+	n2ConfigPath := filepath.Join(baseDir, "n2.yaml")
+	yamlContent := "data_dir: " + n2Dir + "\nlisten_addr: " + n2Addr + "\nadvertise_addr: " + n2Addr + "\nnode_name: ns2\n"
+	if err := os.WriteFile(n2ConfigPath, []byte(yamlContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var errBuf bytes.Buffer
+	cfg, code := parseServeConfig([]string{"--config", n2ConfigPath}, &errBuf)
+	if code != 0 {
+		t.Fatalf("parseServeConfig failed: code=%d err=%s", code, errBuf.String())
+	}
+	if cfg.NodeRole != "" {
+		t.Fatalf("expected cfg.NodeRole to be cleared when omitted from --config YAML, got %q", cfg.NodeRole)
+	}
+
+	n2, err := startNode(ctx, cfg)
+	if err != nil {
+		t.Fatalf("startNode n2 failed: %v", err)
+	}
+	defer n2.Shutdown()
+
+	storedRole, ok, err := n2.store.GetMeta(ctx, "node_role")
+	if err != nil || !ok || storedRole != string(config.RoleRPZMirror) {
+		t.Fatalf("expected persisted node_role %q, got %q ok=%v err=%v", config.RoleRPZMirror, storedRole, ok, err)
+	}
+	peer, err := n2.store.GetPeer(ctx, n2ID)
+	if err != nil || peer.Role != string(config.RoleRPZMirror) {
+		t.Fatalf("expected self peer role %q, got %+v err=%v", config.RoleRPZMirror, peer, err)
+	}
+
+	// Verify brand-new node with --config omitting node_role still initializes as default resolver.
+	freshDir := filepath.Join(baseDir, "fresh")
+	freshYAML := filepath.Join(baseDir, "fresh.yaml")
+	if err := os.WriteFile(freshYAML, []byte("data_dir: "+freshDir+"\nlisten_addr: 127.0.0.1:0\nnode_name: fresh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	freshCfg, code := parseServeConfig([]string{"--config", freshYAML}, &errBuf)
+	if code != 0 {
+		t.Fatalf("parseServeConfig fresh failed: code=%d err=%s", code, errBuf.String())
+	}
+	freshNode, err := startNode(ctx, freshCfg)
+	if err != nil {
+		t.Fatalf("startNode fresh failed: %v", err)
+	}
+	defer freshNode.Shutdown()
+	freshRole, ok, err := freshNode.store.GetMeta(ctx, "node_role")
+	if err != nil || !ok || freshRole != string(config.RoleResolver) {
+		t.Fatalf("expected brand-new node fallback role %q, got %q ok=%v err=%v", config.RoleResolver, freshRole, ok, err)
 	}
 }

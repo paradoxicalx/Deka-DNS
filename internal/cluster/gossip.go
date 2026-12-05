@@ -54,15 +54,6 @@ type GossipResponse struct {
 	State                        store.GossipState `json:"state"`
 }
 
-var managerMergeMu sync.Map
-
-func lockManagerMerge(m *Manager) func() {
-	muIface, _ := managerMergeMu.LoadOrStore(m, &sync.Mutex{})
-	mu := muIface.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
-}
-
 // ComputePolicySyncStatus returns PolicyPendingSync when applied < target, and PolicyInSync otherwise.
 func ComputePolicySyncStatus(applied, target int64) PolicySyncStatus {
 	if applied < target {
@@ -86,8 +77,8 @@ func (m *Manager) MergeGossip(ctx context.Context, remote GossipPayload, now tim
 		now = time.Now().UTC()
 	}
 
-	unlock := lockManagerMerge(m)
-	defer unlock()
+	m.mergeMu.Lock()
+	defer m.mergeMu.Unlock()
 
 	lamport, err := m.store.AdvanceLamport(ctx, remote.SenderLamport)
 	if err != nil {
@@ -99,7 +90,7 @@ func (m *Manager) MergeGossip(ctx context.Context, remote GossipPayload, now tim
 		return GossipResponse{}, err
 	}
 	if remote.SenderNodeID != "" && remote.SenderNodeID != m.selfID {
-		if _, known := peerMap[remote.SenderNodeID]; known {
+		if senderPeer, known := peerMap[remote.SenderNodeID]; known && !senderPeer.Deleted {
 			err := m.store.UpdatePeerHeartbeat(
 				ctx,
 				remote.SenderNodeID,
@@ -291,7 +282,7 @@ func (m *Manager) readAppliedPolicyVersion(ctx context.Context) (int64, error) {
 
 // ComputePeerStatus computes a peer's liveness status: "online" for self or when now - last_seen_at <= 30s, else "offline".
 func (m *Manager) ComputePeerStatus(p store.Peer, now time.Time) string {
-	if m != nil && p.NodeID == m.selfID {
+	if m != nil && m.selfID != "" && p.NodeID == m.selfID {
 		return "online"
 	}
 	if p.LastSeenAt <= 0 {
@@ -322,6 +313,21 @@ func (m *Manager) RunHeartbeatOnce(ctx context.Context, now time.Time) {
 		now = time.Now().UTC()
 	}
 
+	peers, err := m.store.ListPeers(ctx, false)
+	if err != nil {
+		return
+	}
+	targets := make([]store.Peer, 0, len(peers))
+	for _, peer := range peers {
+		if peer.Deleted || peer.NodeID == "" || peer.NodeID == m.selfID || strings.TrimSpace(peer.AdvertiseAddr) == "" {
+			continue
+		}
+		targets = append(targets, peer)
+	}
+	if len(targets) == 0 {
+		return
+	}
+
 	lamport, err := m.store.NextLamport(ctx)
 	if err != nil {
 		return
@@ -346,16 +352,8 @@ func (m *Manager) RunHeartbeatOnce(ctx context.Context, now time.Time) {
 		return
 	}
 
-	peers, err := m.store.ListPeers(ctx, false)
-	if err != nil {
-		return
-	}
-
 	var wg sync.WaitGroup
-	for _, peer := range peers {
-		if peer.Deleted || peer.NodeID == "" || peer.NodeID == m.selfID || strings.TrimSpace(peer.AdvertiseAddr) == "" {
-			continue
-		}
+	for _, peer := range targets {
 		wg.Add(1)
 		go func(target store.Peer) {
 			defer wg.Done()
@@ -414,7 +412,7 @@ func (m *Manager) heartbeatPeer(ctx context.Context, peer store.Peer, payloadByt
 		m.markPeerOffline(ctx, peer)
 		return
 	}
-	if gossipResp.ReceiverNodeID != "" && gossipResp.ReceiverNodeID != peer.NodeID {
+	if gossipResp.ReceiverNodeID != peer.NodeID {
 		m.markPeerOffline(ctx, peer)
 		return
 	}
@@ -429,8 +427,8 @@ func (m *Manager) heartbeatPeer(ctx context.Context, peer store.Peer, payloadByt
 }
 
 func (m *Manager) markPeerOffline(ctx context.Context, peer store.Peer) {
-	unlock := lockManagerMerge(m)
-	defer unlock()
+	m.mergeMu.Lock()
+	defer m.mergeMu.Unlock()
 
 	cur, err := m.store.GetPeer(ctx, peer.NodeID)
 	if err != nil {

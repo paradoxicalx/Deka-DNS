@@ -625,3 +625,167 @@ func TestGossipUserUsernameCollisionAcrossUUIDs(t *testing.T) {
 		t.Fatalf("expected cluster_rpz v7 merged after user merge, got %+v err=%v", pol, err)
 	}
 }
+
+func TestRunHeartbeatOnceStandaloneDoesNotIncrementLamport(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "n1.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	b, err := pki.InitClusterCA(filepath.Join(dir, "pki"), "c1", "node-1", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(st, b, "node-1", "c1", "ns1", "127.0.0.1:8443", config.RoleRPZPuller, 500*time.Millisecond)
+
+	// Self peer, a deleted peer, and a peer with blank advertise_addr must all be skipped.
+	_ = st.UpsertPeer(ctx, store.Peer{
+		NodeID: "node-1", Name: "ns1", AdvertiseAddr: "127.0.0.1:8443", Role: string(config.RoleRPZPuller),
+		Status: "online", LastSeenAt: 100, UpdatedLamport: 1, UpdatedBy: "node-1",
+	})
+	_ = st.UpsertPeer(ctx, store.Peer{
+		NodeID: "node-deleted", Name: "ns-del", AdvertiseAddr: "127.0.0.1:9999", Role: string(config.RoleResolver),
+		Deleted: true, UpdatedLamport: 2, UpdatedBy: "node-1",
+	})
+	_ = st.UpsertPeer(ctx, store.Peer{
+		NodeID: "node-noaddr", Name: "ns-noaddr", AdvertiseAddr: "   ", Role: string(config.RoleResolver),
+		UpdatedLamport: 3, UpdatedBy: "node-1",
+	})
+	_ = st.SetMeta(ctx, "lamport_clock", "7")
+
+	mgr.RunHeartbeatOnce(ctx, time.Unix(2000, 0))
+
+	got, ok, err := st.GetMeta(ctx, "lamport_clock")
+	if err != nil || !ok || got != "7" {
+		t.Fatalf("expected standalone RunHeartbeatOnce not to increment lamport_clock (want 7), got %q ok=%v err=%v", got, ok, err)
+	}
+}
+
+func TestRunHeartbeatOnceRejectsEmptyOrMismatchedReceiverNodeID(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	b1, err := pki.InitClusterCA(filepath.Join(dir, "pki1"), "c1", "node-1", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st1, err := store.Open(filepath.Join(dir, "n1.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st1.Close()
+
+	startMockPeer := func(nodeID, respReceiverID string) string {
+		csr, key, err := pki.GenerateNodeCSR(nodeID, "127.0.0.1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := pki.SignNodeCSR(b1.CACertPEM, b1.CAKeyPEM, csr, nodeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := &pki.Bundle{CACertPEM: b1.CACertPEM, NodeCertPEM: cert, NodeKeyPEM: key, CASHA256: b1.CASHA256}
+		tlsCfg, err := pki.NewSNITLSConfig(b, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(GossipResponse{
+				ReceiverNodeID:  respReceiverID,
+				ReceiverLamport: 99,
+				State: store.GossipState{
+					Policies: []store.ClusterPolicy{
+						{Key: "rogue_policy", PayloadJSON: `{"ok":false}`, Version: 1, UpdatedLamport: 99, UpdatedBy: nodeID},
+					},
+				},
+			})
+		}))
+		srv.Listener = ln
+		srv.TLS = tlsCfg
+		srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+		srv.StartTLS()
+		t.Cleanup(srv.Close)
+		return ln.Addr().String()
+	}
+
+	addrEmpty := startMockPeer("node-empty", "")
+	addrWrong := startMockPeer("node-wrong", "someone-else")
+
+	mgr := NewManager(st1, b1, "node-1", "c1", "ns1", "127.0.0.1:8443", config.RoleRPZPuller, 500*time.Millisecond)
+	_ = st1.UpsertPeer(ctx, store.Peer{
+		NodeID: "node-empty", Name: "ns-empty", AdvertiseAddr: addrEmpty, Role: string(config.RoleRPZMirror),
+		Status: "online", LastSeenAt: 1000, UpdatedLamport: 1, UpdatedBy: "node-1",
+	})
+	_ = st1.UpsertPeer(ctx, store.Peer{
+		NodeID: "node-wrong", Name: "ns-wrong", AdvertiseAddr: addrWrong, Role: string(config.RoleRPZMirror),
+		Status: "online", LastSeenAt: 1000, UpdatedLamport: 1, UpdatedBy: "node-1",
+	})
+
+	mgr.RunHeartbeatOnce(ctx, time.Unix(2000, 0))
+
+	for _, id := range []string{"node-empty", "node-wrong"} {
+		p, err := st1.GetPeer(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Status != "offline" {
+			t.Fatalf("expected peer %s with invalid receiver_node_id to be marked offline, got %+v", id, p)
+		}
+	}
+	if _, err := st1.GetClusterPolicy(ctx, "rogue_policy"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected rogue_policy from unverified receiver_node_id not to be merged, got err=%v", err)
+	}
+}
+
+func TestMergeGossipSkipsHeartbeatForDeletedSenderPeer(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "n1.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	b, err := pki.InitClusterCA(filepath.Join(dir, "pki"), "c1", "node-a", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(st, b, "node-a", "c1", "ns1", "127.0.0.1:8443", config.RoleRPZPuller, 2*time.Second)
+
+	_ = st.UpsertPeer(ctx, store.Peer{
+		NodeID: "node-dead", Name: "dead", AdvertiseAddr: "10.0.0.9:8443", Role: string(config.RoleResolver),
+		Status: "offline", LastSeenAt: 500, EdgeVersion: "0.1.0", AppliedPolicyVersion: 1,
+		Deleted: true, UpdatedLamport: 10, UpdatedBy: "node-a",
+	})
+
+	_, err = mgr.MergeGossip(ctx, GossipPayload{
+		SenderNodeID:               "node-dead",
+		SenderLamport:              12,
+		SenderEdgeVersion:          "9.9.9",
+		SenderAppliedPolicyVersion: 42,
+	}, time.Unix(2000, 0))
+	if err != nil {
+		t.Fatalf("MergeGossip failed: %v", err)
+	}
+
+	p, err := st.GetPeer(ctx, "node-dead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Deleted || p.Status != "offline" || p.LastSeenAt != 500 || p.EdgeVersion != "0.1.0" || p.AppliedPolicyVersion != 1 {
+		t.Fatalf("expected deleted sender peer heartbeat to be skipped, got %+v", p)
+	}
+}
+
+func TestComputePeerStatusEmptySelfID(t *testing.T) {
+	mgr := &Manager{selfID: ""}
+	if got := mgr.ComputePeerStatus(store.Peer{NodeID: "", LastSeenAt: 0}, time.Unix(1000, 0)); got != "offline" {
+		t.Fatalf("expected empty selfID not to match empty peer NodeID as online, got %q", got)
+	}
+}

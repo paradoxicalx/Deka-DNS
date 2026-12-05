@@ -46,8 +46,9 @@ type Server struct {
 	trMu       sync.RWMutex
 	transports map[string]*http.Transport
 
-	setupMu sync.Mutex
-	userMu  sync.Mutex
+	setupMu  sync.Mutex
+	userMu   sync.Mutex
+	policyMu sync.Mutex
 }
 
 // NewServer constructs an API Server wired with authentication, RBAC, mTLS proxy,

@@ -12,6 +12,7 @@ import (
 	"github.com/deka-dns/deka-dns/internal/auth"
 	"github.com/deka-dns/deka-dns/internal/pki"
 	"github.com/deka-dns/deka-dns/internal/store"
+	"github.com/gorilla/websocket"
 )
 
 func (s *Server) peerTransport(nodeID string) (*http.Transport, error) {
@@ -54,6 +55,10 @@ func (s *Server) handleNodeProxy(w http.ResponseWriter, r *http.Request) {
 	claims, ok := auth.ClaimsFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "missing authentication claims")
+		return
+	}
+	if (websocket.IsWebSocketUpgrade(r) || strings.EqualFold(r.Header.Get("Upgrade"), "websocket")) && !checkWebSocketOrigin(r) {
+		writeError(w, http.StatusForbidden, "FORBIDDEN", "cross-origin WebSocket upgrade rejected")
 		return
 	}
 

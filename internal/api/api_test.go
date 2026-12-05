@@ -6,11 +6,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -672,4 +674,148 @@ func TestTokensJoinGossipPeersAuditAndUnreachableProxy(t *testing.T) {
 		t.Fatalf("expected 401 after logout, got %d", resp.StatusCode)
 	}
 	resp.Body.Close()
+}
+
+func TestCrossOriginWSRejectionAcrossProxyAndConcurrentPolicyPut(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	jwtSecret := []byte("0123456789abcdef0123456789abcdef")
+
+	st1, _ := store.Open(filepath.Join(dir, "n1.db"))
+	defer st1.Close()
+	_ = st1.SetMeta(ctx, "jwt_secret", string(jwtSecret))
+	b1, err := pki.InitClusterCA(filepath.Join(dir, "pki1"), "c1", "n1", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tls1, _ := pki.NewSNITLSConfig(b1, "", "")
+	ln1, _ := tls.Listen("tcp", "127.0.0.1:0", tls1)
+	defer ln1.Close()
+
+	csr2, key2, _ := pki.GenerateNodeCSR("n2", "127.0.0.1")
+	leaf2, _ := pki.SignNodeCSR(b1.CACertPEM, b1.CAKeyPEM, csr2, "n2")
+	b2 := &pki.Bundle{CACertPEM: b1.CACertPEM, CAKeyPEM: b1.CAKeyPEM, NodeCertPEM: leaf2, NodeKeyPEM: key2, CASHA256: b1.CASHA256}
+	st2, _ := store.Open(filepath.Join(dir, "n2.db"))
+	defer st2.Close()
+	_ = st2.SetMeta(ctx, "jwt_secret", string(jwtSecret))
+	tls2, _ := pki.NewSNITLSConfig(b2, "", "")
+	ln2, _ := tls.Listen("tcp", "127.0.0.1:0", tls2)
+	defer ln2.Close()
+
+	addr1, addr2 := ln1.Addr().String(), ln2.Addr().String()
+	mgr1 := cluster.NewManager(st1, b1, "n1", "c1", "ns1", addr1, config.RoleRPZPuller, 800*time.Millisecond)
+	mgr2 := cluster.NewManager(st2, b2, "n2", "c1", "ns2", addr2, config.RoleRPZMirror, 800*time.Millisecond)
+
+	_ = st1.UpsertPeer(ctx, store.Peer{NodeID: "n1", Name: "ns1", AdvertiseAddr: addr1, Role: "rpz_puller", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
+	_ = st1.UpsertPeer(ctx, store.Peer{NodeID: "n2", Name: "ns2", AdvertiseAddr: addr2, Role: "rpz_mirror", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
+
+	tm := auth.NewTokenManager(jwtSecret, time.Hour)
+	srv1, err := NewServer(st1, b1, tm, mgr1, 800*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv2, err := NewServer(st2, b2, tm, mgr2, 800*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs1 := &http.Server{Handler: srv1.Handler()}
+	hs2 := &http.Server{Handler: srv2.Handler()}
+	go hs1.Serve(ln1)
+	go hs2.Serve(ln2)
+	defer hs1.Close()
+	defer hs2.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+
+	resp, err := client.Post("https://"+addr1+"/api/v1/auth/setup", "application/json", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("setup failed: status=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+	resp, err = client.Post("https://"+addr1+"/api/v1/auth/login", "application/json", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: status=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	// 1. Cross-origin WebSocket upgrades must be rejected (403) on local, self-proxy, and remote-proxy routes.
+	dialer := websocket.Dialer{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		Jar:             jar,
+	}
+	evilHdr := http.Header{"Origin": []string{"https://evil.example"}}
+	for _, wsPath := range []string{
+		"/api/v1/local/ws/ping",
+		"/api/v1/nodes/n1/ws/ping",
+		"/api/v1/nodes/n2/ws/ping",
+	} {
+		conn, wsResp, dialErr := dialer.Dial("wss://"+addr1+wsPath, evilHdr)
+		if conn != nil {
+			conn.Close()
+		}
+		if dialErr == nil {
+			t.Fatalf("expected cross-origin WS dial to %s to fail", wsPath)
+		}
+		if wsResp == nil || wsResp.StatusCode != http.StatusForbidden {
+			status := 0
+			if wsResp != nil {
+				status = wsResp.StatusCode
+			}
+			t.Fatalf("expected 403 on cross-origin WS dial to %s, got %d (err=%v)", wsPath, status, dialErr)
+		}
+	}
+
+	// Same-origin WebSocket upgrade through the remote proxy succeeds.
+	goodHdr := http.Header{"Origin": []string{"https://" + addr1}}
+	conn, _, err := dialer.Dial("wss://"+addr1+"/api/v1/nodes/n2/ws/ping", goodHdr)
+	if err != nil {
+		t.Fatalf("expected same-origin WS dial through remote proxy to succeed: %v", err)
+	}
+	conn.Close()
+
+	// 2. Concurrent PUT /api/v1/cluster/policies/{key} calls produce strictly distinct monotonic versions.
+	const workers = 12
+	var wg sync.WaitGroup
+	versions := make([]int64, workers)
+	errs := make([]error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			key := fmt.Sprintf("policy_%d", idx%3)
+			req, _ := http.NewRequest(http.MethodPut, "https://"+addr1+"/api/v1/cluster/policies/"+key, strings.NewReader(fmt.Sprintf(`{"seq":%d}`, idx)))
+			r, err := client.Do(req)
+			if err != nil {
+				errs[idx] = err
+				return
+			}
+			defer r.Body.Close()
+			if r.StatusCode != http.StatusOK {
+				errs[idx] = fmt.Errorf("unexpected status %d", r.StatusCode)
+				return
+			}
+			var pol store.ClusterPolicy
+			if err := json.NewDecoder(r.Body).Decode(&pol); err != nil {
+				errs[idx] = err
+				return
+			}
+			versions[idx] = pol.Version
+		}(i)
+	}
+	wg.Wait()
+
+	seen := make(map[int64]bool, workers)
+	for i := 0; i < workers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("concurrent policy put %d failed: %v", i, errs[i])
+		}
+		if versions[i] < 1 || versions[i] > workers {
+			t.Fatalf("unexpected policy version %d (expected 1..%d)", versions[i], workers)
+		}
+		if seen[versions[i]] {
+			t.Fatalf("duplicate policy version %d observed under concurrent PUTs: %v", versions[i], versions)
+		}
+		seen[versions[i]] = true
+	}
 }

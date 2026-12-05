@@ -1,0 +1,86 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// NodeRole identifies a node's cluster replication role.
+type NodeRole string
+
+const (
+	RoleRPZPuller NodeRole = "rpz_puller"
+	RoleRPZMirror NodeRole = "rpz_mirror"
+	RoleResolver  NodeRole = "resolver"
+)
+
+// Config holds control-plane runtime settings loaded from YAML and defaults.
+type Config struct {
+	DataDir           string        `yaml:"data_dir"`
+	ListenAddr        string        `yaml:"listen_addr"`
+	AdvertiseAddr     string        `yaml:"advertise_addr"`
+	NodeName          string        `yaml:"node_name"`
+	NodeRole          NodeRole      `yaml:"node_role"`
+	CustomTLSCert     string        `yaml:"custom_tls_cert"`
+	CustomTLSKey      string        `yaml:"custom_tls_key"`
+	HeartbeatInterval time.Duration `yaml:"heartbeat_interval"`
+	PeerTimeout       time.Duration `yaml:"peer_timeout"`
+}
+
+// Default returns a Config populated with safe default values.
+func Default() Config {
+	return Config{
+		DataDir:           "/var/lib/deka-dns",
+		ListenAddr:        ":8443",
+		NodeRole:          RoleResolver,
+		HeartbeatInterval: 10 * time.Second,
+		PeerTimeout:       3 * time.Second,
+	}
+}
+
+// Load starts from Default() and overlays values from the YAML file at path when non-empty.
+func Load(path string) (Config, error) {
+	cfg := Default()
+	if path == "" {
+		return cfg, nil
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("read config %q: %w", path, err)
+	}
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		return Config{}, fmt.Errorf("parse config %q: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// Validate checks that all required fields and invariants in Config are satisfied.
+func (c Config) Validate() error {
+	if strings.TrimSpace(c.DataDir) == "" {
+		return errors.New("data_dir must not be empty")
+	}
+	if strings.TrimSpace(c.ListenAddr) == "" {
+		return errors.New("listen_addr must not be empty")
+	}
+	switch c.NodeRole {
+	case RoleRPZPuller, RoleRPZMirror, RoleResolver:
+	default:
+		return fmt.Errorf("invalid node_role %q: must be rpz_puller, rpz_mirror, or resolver", c.NodeRole)
+	}
+	if c.HeartbeatInterval <= 0 {
+		return errors.New("heartbeat_interval must be > 0")
+	}
+	if c.PeerTimeout <= 0 {
+		return errors.New("peer_timeout must be > 0")
+	}
+	if (c.CustomTLSCert == "") != (c.CustomTLSKey == "") {
+		return errors.New("custom_tls_cert and custom_tls_key must either both be set or both be empty")
+	}
+	return nil
+}

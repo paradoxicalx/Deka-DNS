@@ -3,12 +3,14 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -442,5 +444,184 @@ func TestStartHeartbeatCancellation(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("StartHeartbeat did not exit promptly after context cancellation")
+	}
+}
+
+func TestRunHeartbeatOnceDoesNotClobberConcurrentInboundMerge(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	b1, err := pki.InitClusterCA(filepath.Join(dir, "pki1"), "c1", "node-1", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st1, err := store.Open(filepath.Join(dir, "n1.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st1.Close()
+
+	csr2, key2, err := pki.GenerateNodeCSR("node-2", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert2, err := pki.SignNodeCSR(b1.CACertPEM, b1.CAKeyPEM, csr2, "node-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2 := &pki.Bundle{CACertPEM: b1.CACertPEM, NodeCertPEM: cert2, NodeKeyPEM: key2, CASHA256: b1.CASHA256}
+	tlsCfg2, err := pki.NewSNITLSConfig(b2, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inFlight := make(chan struct{})
+	release := make(chan struct{})
+	ln2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv2 := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-inFlight:
+		default:
+			close(inFlight)
+		}
+		<-release
+		// Fail the outbound heartbeat RPC after the concurrent inbound MergeGossip has already landed.
+		http.Error(w, "simulated transient error", http.StatusServiceUnavailable)
+	}))
+	srv2.Listener = ln2
+	srv2.TLS = tlsCfg2
+	srv2.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv2.StartTLS()
+	defer srv2.Close()
+
+	mgr1 := NewManager(st1, b1, "node-1", "c1", "ns1", "127.0.0.1:8443", config.RoleRPZPuller, time.Second)
+	if err := st1.UpsertPeer(ctx, store.Peer{
+		NodeID: "node-2", Name: "ns2", AdvertiseAddr: ln2.Addr().String(), Role: string(config.RoleRPZMirror),
+		EdgeVersion: "0.1.0", Status: "online", LastSeenAt: 1000, AppliedPolicyVersion: 1,
+		UpdatedLamport: 1, UpdatedBy: "node-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		mgr1.RunHeartbeatOnce(ctx, time.Unix(1500, 0))
+	}()
+
+	// Wait until the outbound heartbeat RPC is actively in flight with the stale snapshot (LastSeenAt=1000).
+	select {
+	case <-inFlight:
+	case <-time.After(2 * time.Second):
+		close(release)
+		wg.Wait()
+		t.Fatal("timed out waiting for outbound heartbeat RPC")
+	}
+
+	// Simulate an inbound MergeGossip from node-2 arriving concurrently with a newer timestamp & telemetry.
+	if _, err := mgr1.MergeGossip(ctx, GossipPayload{
+		SenderNodeID:               "node-2",
+		SenderLamport:              10,
+		SenderEdgeVersion:          "0.2.0",
+		SenderAppliedPolicyVersion: 5,
+	}, time.Unix(2000, 0)); err != nil {
+		close(release)
+		wg.Wait()
+		t.Fatalf("inbound MergeGossip failed: %v", err)
+	}
+
+	close(release)
+	wg.Wait()
+
+	p2, err := st1.GetPeer(ctx, "node-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p2.Status != "online" || p2.LastSeenAt != 2000 || p2.EdgeVersion != "0.2.0" || p2.AppliedPolicyVersion != 5 {
+		t.Fatalf("stale outbound markPeerOffline clobbered newer inbound MergeGossip state: %+v", p2)
+	}
+}
+
+func TestGossipUserUsernameCollisionAcrossUUIDs(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "n1.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	b, err := pki.InitClusterCA(filepath.Join(dir, "pki"), "c1", "node-a", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(st, b, "node-a", "c1", "ns1", "127.0.0.1:8443", config.RoleRPZPuller, 2*time.Second)
+
+	// Local users: "alice" (lower Lamport, will lose to incoming) and "bob" (higher Lamport, will win over incoming).
+	if err := st.UpsertUser(ctx, store.User{
+		ID: "u-alice-old", Username: "alice", PasswordHash: "hOld", Role: "viewer",
+		UpdatedLamport: 5, UpdatedBy: "node-a",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertUser(ctx, store.User{
+		ID: "u-bob-win", Username: "bob", PasswordHash: "hBobWin", Role: "operator",
+		UpdatedLamport: 10, UpdatedBy: "node-a",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = mgr.MergeGossip(ctx, GossipPayload{
+		SenderNodeID:  "node-b",
+		SenderLamport: 12,
+		State: store.GossipState{
+			Users: []store.User{
+				{
+					ID: "u-alice-new", Username: "alice", PasswordHash: "hNew", Role: "admin",
+					UpdatedLamport: 8, UpdatedBy: "node-b",
+				},
+				{
+					ID: "u-bob-lose", Username: "bob", PasswordHash: "hBobLose", Role: "viewer",
+					UpdatedLamport: 6, UpdatedBy: "node-b",
+				},
+			},
+			Policies: []store.ClusterPolicy{
+				{
+					Key: "cluster_rpz", PayloadJSON: `{"domains":["converged.test"]}`, Version: 7,
+					UpdatedLamport: 12, UpdatedBy: "node-b",
+				},
+			},
+		},
+	}, time.Unix(2000, 0))
+	if err != nil {
+		t.Fatalf("MergeGossip failed on username collision: %v", err)
+	}
+
+	// Incoming winner for "alice" is active, and superseded UUID is tombstoned & disambiguated.
+	alice, err := st.GetUserByUsername(ctx, "alice")
+	if err != nil || alice.ID != "u-alice-new" || alice.Role != "admin" || alice.Deleted {
+		t.Fatalf("expected u-alice-new to hold username alice, got %+v err=%v", alice, err)
+	}
+	aliceOld, err := st.GetUserByID(ctx, "u-alice-old")
+	if err != nil || !aliceOld.Deleted || aliceOld.Username != "alice__superseded_u-alice-old" {
+		t.Fatalf("expected u-alice-old tombstoned & disambiguated, got %+v err=%v", aliceOld, err)
+	}
+
+	// Local winner for "bob" stayed intact and losing UUID was skipped.
+	bob, err := st.GetUserByUsername(ctx, "bob")
+	if err != nil || bob.ID != "u-bob-win" || bob.Role != "operator" || bob.Deleted {
+		t.Fatalf("expected u-bob-win to remain owner of bob, got %+v err=%v", bob, err)
+	}
+	if _, err := st.GetUserByID(ctx, "u-bob-lose"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected losing u-bob-lose not to be inserted, got err=%v", err)
+	}
+
+	// Policy merge still completed despite username collisions in the same gossip payload.
+	pol, err := st.GetClusterPolicy(ctx, "cluster_rpz")
+	if err != nil || pol.Version != 7 {
+		t.Fatalf("expected cluster_rpz v7 merged after user merge, got %+v err=%v", pol, err)
 	}
 }

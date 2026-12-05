@@ -201,8 +201,12 @@ func (m *Manager) mergeUsers(ctx context.Context, incoming []store.User) error {
 		return fmt.Errorf("list users for merge: %w", err)
 	}
 	userMap := make(map[string]store.User, len(existing))
+	byUsername := make(map[string]store.User, len(existing))
 	for _, u := range existing {
 		userMap[u.ID] = u
+		if u.Username != "" {
+			byUsername[u.Username] = u
+		}
 	}
 
 	for _, ru := range incoming {
@@ -210,11 +214,36 @@ func (m *Manager) mergeUsers(ctx context.Context, incoming []store.User) error {
 			continue
 		}
 		cur, exists := userMap[ru.ID]
-		if !exists || lwwWins(ru.UpdatedLamport, ru.UpdatedBy, cur.UpdatedLamport, cur.UpdatedBy) {
-			if err := m.store.UpsertUser(ctx, ru); err != nil {
-				return fmt.Errorf("upsert merged user %q: %w", ru.ID, err)
+		if exists && !lwwWins(ru.UpdatedLamport, ru.UpdatedBy, cur.UpdatedLamport, cur.UpdatedBy) {
+			continue
+		}
+
+		if ru.Username != "" {
+			if cu, taken := byUsername[ru.Username]; taken && cu.ID != ru.ID {
+				if !lwwWins(ru.UpdatedLamport, ru.UpdatedBy, cu.UpdatedLamport, cu.UpdatedBy) {
+					continue
+				}
+				disambiguated := cu
+				disambiguated.Deleted = true
+				disambiguated.Username = cu.Username + "__superseded_" + cu.ID
+				if err := m.store.UpsertUser(ctx, disambiguated); err != nil {
+					return fmt.Errorf("disambiguate colliding user %q: %w", cu.ID, err)
+				}
+				delete(byUsername, cu.Username)
+				userMap[disambiguated.ID] = disambiguated
+				byUsername[disambiguated.Username] = disambiguated
 			}
-			userMap[ru.ID] = ru
+		}
+
+		if exists && cur.Username != "" && cur.Username != ru.Username {
+			delete(byUsername, cur.Username)
+		}
+		if err := m.store.UpsertUser(ctx, ru); err != nil {
+			return fmt.Errorf("upsert merged user %q: %w", ru.ID, err)
+		}
+		userMap[ru.ID] = ru
+		if ru.Username != "" {
+			byUsername[ru.Username] = ru
 		}
 	}
 	return nil
@@ -400,7 +429,17 @@ func (m *Manager) heartbeatPeer(ctx context.Context, peer store.Peer, payloadByt
 }
 
 func (m *Manager) markPeerOffline(ctx context.Context, peer store.Peer) {
-	_ = m.store.UpdatePeerHeartbeat(ctx, peer.NodeID, "offline", peer.EdgeVersion, peer.AppliedPolicyVersion, peer.LastSeenAt)
+	unlock := lockManagerMerge(m)
+	defer unlock()
+
+	cur, err := m.store.GetPeer(ctx, peer.NodeID)
+	if err != nil {
+		return
+	}
+	if cur.Deleted || cur.LastSeenAt > peer.LastSeenAt {
+		return
+	}
+	_ = m.store.UpdatePeerHeartbeat(ctx, peer.NodeID, "offline", cur.EdgeVersion, cur.AppliedPolicyVersion, cur.LastSeenAt)
 }
 
 // StartHeartbeat runs an initial gossip heartbeat and then repeats on interval until ctx is canceled.

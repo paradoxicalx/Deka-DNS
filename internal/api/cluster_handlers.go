@@ -1,0 +1,649 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/deka-dns/deka-dns/internal/auth"
+	"github.com/deka-dns/deka-dns/internal/cluster"
+	"github.com/deka-dns/deka-dns/internal/pki"
+	"github.com/deka-dns/deka-dns/internal/store"
+	"github.com/gorilla/websocket"
+)
+
+// LocalInfo describes the runtime status and policy sync state of a single cluster node.
+type LocalInfo struct {
+	NodeID               string                   `json:"node_id"`
+	ClusterID            string                   `json:"cluster_id"`
+	Name                 string                   `json:"name"`
+	Role                 string                   `json:"role"`
+	AdvertiseAddr        string                   `json:"advertise_addr"`
+	EdgeVersion          string                   `json:"edge_version"`
+	Status               string                   `json:"status"`
+	AppliedPolicyVersion int64                    `json:"applied_policy_version"`
+	TargetPolicyVersion  int64                    `json:"target_policy_version"`
+	PolicySyncStatus     cluster.PolicySyncStatus `json:"policy_sync_status"`
+}
+
+func (s *Server) localInfo(ctx context.Context) (LocalInfo, error) {
+	var appliedVer int64
+	if raw, ok, err := s.store.GetMeta(ctx, "applied_policy_version"); err != nil {
+		return LocalInfo{}, err
+	} else if ok && strings.TrimSpace(raw) != "" {
+		parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err != nil {
+			return LocalInfo{}, fmt.Errorf("parse applied_policy_version: %w", err)
+		}
+		appliedVer = parsed
+	}
+
+	targetVer, err := s.store.MaxTargetPolicyVersion(ctx)
+	if err != nil {
+		return LocalInfo{}, err
+	}
+
+	return LocalInfo{
+		NodeID:               s.mgr.SelfID(),
+		ClusterID:            s.mgr.ClusterID(),
+		Name:                 s.mgr.NodeName(),
+		Role:                 string(s.mgr.Role()),
+		AdvertiseAddr:        s.mgr.AdvertiseAddr(),
+		EdgeVersion:          s.mgr.EdgeVersion(),
+		Status:               "online",
+		AppliedPolicyVersion: appliedVer,
+		TargetPolicyVersion:  targetVer,
+		PolicySyncStatus:     cluster.ComputePolicySyncStatus(appliedVer, targetVer),
+	}, nil
+}
+
+func (s *Server) handleLocalInfo(w http.ResponseWriter, r *http.Request) {
+	info, err := s.localInfo(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleLocalHealth(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.store.CountActiveUsers(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"status":  "ok",
+		"node_id": s.mgr.SelfID(),
+	})
+}
+
+var wsPingUpgrader = websocket.Upgrader{
+	CheckOrigin: func(r *http.Request) bool {
+		if isPeerMTLS(r) {
+			return true
+		}
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			return true
+		}
+		u, err := url.Parse(origin)
+		if err != nil {
+			return false
+		}
+		return strings.EqualFold(u.Host, r.Host)
+	},
+}
+
+func (s *Server) handleLocalWSPing(w http.ResponseWriter, r *http.Request) {
+	conn, err := wsPingUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+
+	prefix := s.mgr.SelfID() + ":"
+	for {
+		msgType, msg, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		if msgType != websocket.TextMessage && msgType != websocket.BinaryMessage {
+			continue
+		}
+		reply := append([]byte(prefix), msg...)
+		if err := conn.WriteMessage(msgType, reply); err != nil {
+			return
+		}
+	}
+}
+
+func (s *Server) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
+	if !isBootstrapSNI(r) {
+		writeError(w, http.StatusForbidden, "FORBIDDEN", "cluster join requires bootstrap SNI")
+		return
+	}
+
+	var req cluster.JoinRequest
+	if err := decodeJSONBody(w, r, maxJoinBodyBytes, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+
+	resp, err := s.mgr.HandleJoin(r.Context(), req)
+	if err != nil {
+		if errors.Is(err, store.ErrInvalidJoinToken) {
+			writeError(w, http.StatusUnauthorized, "INVALID_JOIN_TOKEN", err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, "JOIN_REJECTED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleInternalGossip(w http.ResponseWriter, r *http.Request) {
+	peerID, ok := pki.ExtractPeerNodeID(r.TLS)
+	if !ok {
+		writeError(w, http.StatusForbidden, "FORBIDDEN", "peer mTLS client certificate required")
+		return
+	}
+
+	var payload cluster.GossipPayload
+	if err := decodeJSONBody(w, r, maxGossipBodyBytes, &payload); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	if payload.SenderNodeID != "" && payload.SenderNodeID != peerID {
+		writeError(w, http.StatusForbidden, "NODE_MISMATCH", "sender_node_id does not match mTLS client certificate")
+		return
+	}
+
+	resp, err := s.mgr.MergeGossip(r.Context(), payload, time.Now().UTC())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "GOSSIP_ERROR", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleListPeers(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	peers, err := s.store.ListPeers(ctx, false)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+
+	now := time.Now().UTC()
+	var appliedSelf int64
+	if raw, ok, err := s.store.GetMeta(ctx, "applied_policy_version"); err == nil && ok && strings.TrimSpace(raw) != "" {
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil {
+			appliedSelf = parsed
+		}
+	}
+
+	for i := range peers {
+		peers[i].Status = s.mgr.ComputePeerStatus(peers[i], now)
+		if peers[i].NodeID == s.mgr.SelfID() {
+			peers[i].AppliedPolicyVersion = appliedSelf
+			peers[i].EdgeVersion = s.mgr.EdgeVersion()
+		}
+	}
+	writeJSON(w, http.StatusOK, peers)
+}
+
+func (s *Server) handleDeletePeer(w http.ResponseWriter, r *http.Request) {
+	nodeID := strings.TrimSpace(r.PathValue("nodeId"))
+	if nodeID == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "nodeId is required")
+		return
+	}
+	if nodeID == s.mgr.SelfID() {
+		writeError(w, http.StatusConflict, "CANNOT_DELETE_SELF", "cannot delete local node from cluster")
+		return
+	}
+
+	ctx := r.Context()
+	peer, err := s.store.GetPeer(ctx, nodeID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "NOT_FOUND", "peer not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	if peer.Deleted {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "peer not found")
+		return
+	}
+
+	lamport, err := s.store.NextLamport(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	peer.Deleted = true
+	peer.UpdatedLamport = lamport
+	peer.UpdatedBy = s.mgr.SelfID()
+	if err := s.store.UpsertPeer(ctx, peer); err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+
+	claims, _ := auth.ClaimsFromContext(ctx)
+	s.recordAudit(ctx, claims, s.mgr.SelfID(), "cluster.peer_delete", nodeID, map[string]string{
+		"node_id": nodeID,
+		"name":    peer.Name,
+	})
+	writeJSON(w, http.StatusOK, peer)
+}
+
+func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
+	limit := 100
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+		parsed, err := strconv.Atoi(rawLimit)
+		if err != nil || parsed <= 0 {
+			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "limit must be a positive integer")
+			return
+		}
+		if parsed > 1000 {
+			parsed = 1000
+		}
+		limit = parsed
+	}
+
+	logs, err := s.store.ListAuditLogs(r.Context(), limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, logs)
+}
+
+func (s *Server) handleListPolicies(w http.ResponseWriter, r *http.Request) {
+	policies, err := s.store.ListClusterPolicies(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, policies)
+}
+
+func (s *Server) handlePutPolicy(w http.ResponseWriter, r *http.Request) {
+	key := strings.TrimSpace(r.PathValue("key"))
+	if key == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "policy key is required")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_BODY", err.Error())
+		return
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "policy payload must be valid JSON")
+		return
+	}
+
+	ctx := r.Context()
+	maxVer, err := s.store.MaxTargetPolicyVersion(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	lamport, err := s.store.NextLamport(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+
+	pol := store.ClusterPolicy{
+		Key:            key,
+		PayloadJSON:    string(trimmed),
+		Version:        maxVer + 1,
+		UpdatedLamport: lamport,
+		UpdatedBy:      s.mgr.SelfID(),
+	}
+	if err := s.store.UpsertClusterPolicy(ctx, pol); err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+
+	claims, _ := auth.ClaimsFromContext(ctx)
+	s.recordAudit(ctx, claims, s.mgr.SelfID(), "cluster.policy_update", key, map[string]any{
+		"key":     key,
+		"version": pol.Version,
+	})
+	writeJSON(w, http.StatusOK, pol)
+}
+
+type createJoinTokenRequest struct {
+	TTLSeconds int64 `json:"ttl_seconds"`
+	MaxUses    int   `json:"max_uses"`
+}
+
+func (s *Server) handleCreateJoinToken(w http.ResponseWriter, r *http.Request) {
+	var req createJoinTokenRequest
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	if req.TTLSeconds <= 0 {
+		req.TTLSeconds = 3600
+	}
+	if req.MaxUses <= 0 {
+		req.MaxUses = 1
+	}
+
+	ctx := r.Context()
+	claims, _ := auth.ClaimsFromContext(ctx)
+	tokStr, meta, err := s.mgr.CreateJoinToken(ctx, claims.Username, time.Duration(req.TTLSeconds)*time.Second, req.MaxUses)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "TOKEN_ERROR", err.Error())
+		return
+	}
+
+	s.recordAudit(ctx, claims, s.mgr.SelfID(), "cluster.join_token_create", meta.ID, map[string]any{
+		"token_id":    meta.ID,
+		"ttl_seconds": req.TTLSeconds,
+		"max_uses":    req.MaxUses,
+	})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"token": tokStr,
+		"meta":  meta,
+	})
+}
+
+func (s *Server) handleListJoinTokens(w http.ResponseWriter, r *http.Request) {
+	tokens, err := s.store.ListJoinTokens(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, tokens)
+}
+
+func (s *Server) handleRevokeJoinToken(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "token id is required")
+		return
+	}
+	ctx := r.Context()
+	if err := s.store.RevokeJoinToken(ctx, id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "NOT_FOUND", "join token not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+
+	claims, _ := auth.ClaimsFromContext(ctx)
+	s.recordAudit(ctx, claims, s.mgr.SelfID(), "cluster.join_token_revoke", id, map[string]string{"token_id": id})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
+	users, err := s.store.ListUsers(r.Context(), false)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	for i := range users {
+		users[i].PasswordHash = ""
+	}
+	writeJSON(w, http.StatusOK, users)
+}
+
+type createUserRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Role     string `json:"role"`
+}
+
+func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
+	var req createUserRequest
+	if err := decodeJSONBody(w, r, maxJSONBodyBytes, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	username := strings.TrimSpace(req.Username)
+	role := auth.Role(strings.TrimSpace(req.Role))
+	if username == "" || req.Password == "" || !role.IsValid() {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "valid username, password, and role (admin|operator|viewer) are required")
+		return
+	}
+
+	s.userMu.Lock()
+	defer s.userMu.Unlock()
+
+	ctx := r.Context()
+	existing, err := s.store.GetUserByUsername(ctx, username)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	if err == nil {
+		if !existing.Deleted {
+			writeError(w, http.StatusConflict, "USERNAME_EXISTS", "username already exists")
+			return
+		}
+		// Disambiguate soft-deleted tombstone so UNIQUE(username) permits recreation.
+		existing.Username = existing.Username + "__deleted_" + existing.ID
+		if err := s.store.UpsertUser(ctx, existing); err != nil {
+			writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+			return
+		}
+	}
+
+	userID, err := newUUIDv4()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		return
+	}
+	hash, err := auth.HashPassword(req.Password)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		return
+	}
+	lamport, err := s.store.NextLamport(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+
+	user := store.User{
+		ID:             userID,
+		Username:       username,
+		PasswordHash:   hash,
+		Role:           string(role),
+		UpdatedLamport: lamport,
+		UpdatedBy:      s.mgr.SelfID(),
+	}
+	if err := s.store.UpsertUser(ctx, user); err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+
+	claims, _ := auth.ClaimsFromContext(ctx)
+	s.recordAudit(ctx, claims, s.mgr.SelfID(), "cluster.user_create", userID, map[string]string{
+		"username": username,
+		"role":     string(role),
+	})
+
+	user.PasswordHash = ""
+	writeJSON(w, http.StatusCreated, user)
+}
+
+type patchUserRequest struct {
+	Role     *string `json:"role"`
+	Disabled *bool   `json:"disabled"`
+	Password *string `json:"password"`
+}
+
+func (s *Server) handlePatchUser(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "user id is required")
+		return
+	}
+
+	var req patchUserRequest
+	if err := decodeJSONBody(w, r, maxJSONBodyBytes, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	if req.Role != nil && !auth.Role(*req.Role).IsValid() {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "invalid role")
+		return
+	}
+	if req.Password != nil && *req.Password == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "password must not be empty")
+		return
+	}
+
+	s.userMu.Lock()
+	defer s.userMu.Unlock()
+
+	ctx := r.Context()
+	u, err := s.store.GetUserByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "NOT_FOUND", "user not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	if u.Deleted {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "user not found")
+		return
+	}
+
+	newRole := u.Role
+	if req.Role != nil {
+		newRole = *req.Role
+	}
+	newDisabled := u.Disabled
+	if req.Disabled != nil {
+		newDisabled = *req.Disabled
+	}
+
+	isActiveAdmin := u.Role == string(auth.RoleAdmin) && !u.Deleted && !u.Disabled
+	losesActiveAdmin := newRole != string(auth.RoleAdmin) || newDisabled
+	if isActiveAdmin && losesActiveAdmin {
+		admins, err := s.store.CountActiveAdmins(ctx)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+			return
+		}
+		if admins <= 1 {
+			writeError(w, http.StatusConflict, "LAST_ADMIN", "cannot disable or demote the last active admin")
+			return
+		}
+	}
+
+	if req.Password != nil {
+		hash, err := auth.HashPassword(*req.Password)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+			return
+		}
+		u.PasswordHash = hash
+	}
+	lamport, err := s.store.NextLamport(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+
+	u.Role = newRole
+	u.Disabled = newDisabled
+	u.UpdatedLamport = lamport
+	u.UpdatedBy = s.mgr.SelfID()
+	if err := s.store.UpsertUser(ctx, u); err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+
+	claims, _ := auth.ClaimsFromContext(ctx)
+	s.recordAudit(ctx, claims, s.mgr.SelfID(), "cluster.user_update", id, map[string]any{
+		"role":     u.Role,
+		"disabled": u.Disabled,
+	})
+
+	u.PasswordHash = ""
+	writeJSON(w, http.StatusOK, u)
+}
+
+func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "user id is required")
+		return
+	}
+
+	s.userMu.Lock()
+	defer s.userMu.Unlock()
+
+	ctx := r.Context()
+	u, err := s.store.GetUserByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "NOT_FOUND", "user not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	if u.Deleted {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "user not found")
+		return
+	}
+
+	if u.Role == string(auth.RoleAdmin) && !u.Deleted && !u.Disabled {
+		admins, err := s.store.CountActiveAdmins(ctx)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+			return
+		}
+		if admins <= 1 {
+			writeError(w, http.StatusConflict, "LAST_ADMIN", "cannot delete the last active admin")
+			return
+		}
+	}
+
+	lamport, err := s.store.NextLamport(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	u.Deleted = true
+	u.UpdatedLamport = lamport
+	u.UpdatedBy = s.mgr.SelfID()
+	if err := s.store.UpsertUser(ctx, u); err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+
+	claims, _ := auth.ClaimsFromContext(ctx)
+	s.recordAudit(ctx, claims, s.mgr.SelfID(), "cluster.user_delete", id, map[string]string{
+		"username": u.Username,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}

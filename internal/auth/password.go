@@ -1,0 +1,79 @@
+package auth
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strings"
+
+	"golang.org/x/crypto/argon2"
+)
+
+const (
+	argonTime    uint32 = 3
+	argonMemory  uint32 = 65536
+	argonThreads uint8  = 2
+	argonKeyLen  uint32 = 32
+	argonSaltLen        = 16
+)
+
+// HashPassword hashes a plaintext password using Argon2id (t=3, m=65536, p=2, keyLen=32)
+// and returns it encoded in standard PHC string format.
+func HashPassword(plain string) (string, error) {
+	if plain == "" {
+		return "", errors.New("password must not be empty")
+	}
+	salt := make([]byte, argonSaltLen)
+	if _, err := rand.Read(salt); err != nil {
+		return "", fmt.Errorf("generate salt: %w", err)
+	}
+
+	hash := argon2.IDKey([]byte(plain), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	encoded := fmt.Sprintf(
+		"$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
+		argon2.Version,
+		argonMemory,
+		argonTime,
+		argonThreads,
+		base64.RawStdEncoding.EncodeToString(salt),
+		base64.RawStdEncoding.EncodeToString(hash),
+	)
+	return encoded, nil
+}
+
+// VerifyPassword performs constant-time verification of a plaintext password against
+// an Argon2id PHC-encoded hash string.
+func VerifyPassword(plain, encoded string) (bool, error) {
+	parts := strings.Split(encoded, "$")
+	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" {
+		return false, errors.New("invalid argon2id PHC format")
+	}
+
+	var version int
+	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version || fmt.Sprintf("v=%d", version) != parts[2] {
+		return false, errors.New("unsupported argon2id version")
+	}
+
+	var mem, timeCost, threads uint32
+	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &mem, &timeCost, &threads); err != nil || fmt.Sprintf("m=%d,t=%d,p=%d", mem, timeCost, threads) != parts[3] {
+		return false, errors.New("invalid argon2id parameters")
+	}
+	if mem == 0 || timeCost == 0 || threads == 0 || threads > 255 {
+		return false, errors.New("argon2id parameters out of range")
+	}
+
+	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
+	if err != nil || len(salt) == 0 {
+		return false, errors.New("invalid argon2id salt")
+	}
+
+	expectedHash, err := base64.RawStdEncoding.DecodeString(parts[5])
+	if err != nil || len(expectedHash) == 0 || len(expectedHash) > 1024 {
+		return false, errors.New("invalid argon2id hash")
+	}
+
+	derived := argon2.IDKey([]byte(plain), salt, timeCost, mem, uint8(threads), uint32(len(expectedHash)))
+	return subtle.ConstantTimeCompare(derived, expectedHash) == 1, nil
+}

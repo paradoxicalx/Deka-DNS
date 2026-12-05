@@ -1,0 +1,702 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+const lamportMetaKey = "lamport_clock"
+
+var (
+	// ErrNotFound indicates a requested record does not exist.
+	ErrNotFound = sql.ErrNoRows
+	// ErrInvalidJoinToken indicates a token is missing, revoked, expired, exhausted, or mismatched.
+	ErrInvalidJoinToken = errors.New("store: invalid, expired, revoked, or exhausted join token")
+)
+
+//go:embed migrations/*.sql
+var migrationsFS embed.FS
+
+// Store manages the local SQLite WAL database and cluster state repositories.
+type Store struct {
+	db *sql.DB
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+// Open initializes the SQLite WAL database at dbPath and applies any pending embedded migrations.
+func Open(dbPath string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+		return nil, fmt.Errorf("create store dir: %w", err)
+	}
+
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite %q: %w", dbPath, err)
+	}
+	// Single connection eliminates SQLITE_BUSY across concurrent goroutines while preserving WAL readers.
+	db.SetMaxOpenConns(1)
+
+	pragmas := []string{
+		"PRAGMA journal_mode=WAL;",
+		"PRAGMA foreign_keys=ON;",
+		"PRAGMA busy_timeout=5000;",
+		"PRAGMA synchronous=NORMAL;",
+	}
+	for _, p := range pragmas {
+		if _, err := db.Exec(p); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("apply %s: %w", p, err)
+		}
+	}
+
+	if err := applyMigrations(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	return &Store{db: db}, nil
+}
+
+// Close closes the underlying SQLite connection.
+func (s *Store) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+func applyMigrations(db *sql.DB) error {
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+		version TEXT PRIMARY KEY,
+		applied_at INTEGER NOT NULL
+	);`); err != nil {
+		return fmt.Errorf("create schema_migrations: %w", err)
+	}
+
+	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	if err != nil {
+		return fmt.Errorf("read embedded migrations: %w", err)
+	}
+
+	var versions []string
+	for _, entry := range entries {
+		if !entry.IsDir() && filepath.Ext(entry.Name()) == ".sql" {
+			versions = append(versions, entry.Name())
+		}
+	}
+	sort.Strings(versions)
+
+	for _, ver := range versions {
+		var exists int
+		err := db.QueryRow("SELECT 1 FROM schema_migrations WHERE version = ?", ver).Scan(&exists)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("check migration %s: %w", ver, err)
+		}
+
+		sqlBytes, err := migrationsFS.ReadFile("migrations/" + ver)
+		if err != nil {
+			return fmt.Errorf("read migration %s: %w", ver, err)
+		}
+
+		tx, err := db.Begin()
+		if err != nil {
+			return fmt.Errorf("begin migration %s: %w", ver, err)
+		}
+		if _, err := tx.Exec(string(sqlBytes)); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("exec migration %s: %w", ver, err)
+		}
+		if _, err := tx.Exec("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", ver, time.Now().Unix()); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("record migration %s: %w", ver, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit migration %s: %w", ver, err)
+		}
+	}
+	return nil
+}
+
+// GetMeta retrieves a node_meta key-value entry.
+func (s *Store) GetMeta(ctx context.Context, key string) (string, bool, error) {
+	var val string
+	err := s.db.QueryRowContext(ctx, "SELECT value FROM node_meta WHERE key = ?", key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("get meta %q: %w", key, err)
+	}
+	return val, true, nil
+}
+
+// SetMeta inserts or updates a node_meta key-value entry.
+func (s *Store) SetMeta(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO node_meta (key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		key, value,
+	)
+	if err != nil {
+		return fmt.Errorf("set meta %q: %w", key, err)
+	}
+	return nil
+}
+
+// NextLamport atomically increments and returns the local Lamport clock.
+func (s *Store) NextLamport(ctx context.Context) (int64, error) {
+	return s.bumpLamport(ctx, 0)
+}
+
+// AdvanceLamport atomically advances the local Lamport clock past max(local, remote).
+func (s *Store) AdvanceLamport(ctx context.Context, remote int64) (int64, error) {
+	return s.bumpLamport(ctx, remote)
+}
+
+func (s *Store) bumpLamport(ctx context.Context, minRemote int64) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin lamport tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var cur int64
+	var raw string
+	err = tx.QueryRowContext(ctx, "SELECT value FROM node_meta WHERE key = ?", lamportMetaKey).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("read lamport clock: %w", err)
+	}
+	if err == nil {
+		parsed, parseErr := strconv.ParseInt(raw, 10, 64)
+		if parseErr != nil {
+			return 0, fmt.Errorf("parse lamport clock %q: %w", raw, parseErr)
+		}
+		cur = parsed
+	}
+
+	if minRemote > cur {
+		cur = minRemote
+	}
+	next := cur + 1
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO node_meta (key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		lamportMetaKey, strconv.FormatInt(next, 10),
+	); err != nil {
+		return 0, fmt.Errorf("write lamport clock: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit lamport clock: %w", err)
+	}
+	return next, nil
+}
+
+// UpsertPeer inserts or replaces a peer record in the cluster roster.
+func (s *Store) UpsertPeer(ctx context.Context, p Peer) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO peers (
+			node_id, name, advertise_addr, role, edge_version, status,
+			last_seen_at, applied_policy_version, target_policy_version,
+			updated_lamport, updated_by, deleted
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(node_id) DO UPDATE SET
+			name = excluded.name,
+			advertise_addr = excluded.advertise_addr,
+			role = excluded.role,
+			edge_version = excluded.edge_version,
+			status = excluded.status,
+			last_seen_at = excluded.last_seen_at,
+			applied_policy_version = excluded.applied_policy_version,
+			target_policy_version = excluded.target_policy_version,
+			updated_lamport = excluded.updated_lamport,
+			updated_by = excluded.updated_by,
+			deleted = excluded.deleted`,
+		p.NodeID, p.Name, p.AdvertiseAddr, p.Role, p.EdgeVersion, p.Status,
+		p.LastSeenAt, p.AppliedPolicyVersion, p.TargetPolicyVersion,
+		p.UpdatedLamport, p.UpdatedBy, boolToInt(p.Deleted),
+	)
+	if err != nil {
+		return fmt.Errorf("upsert peer %q: %w", p.NodeID, err)
+	}
+	return nil
+}
+
+// GetPeer retrieves a peer by node ID.
+func (s *Store) GetPeer(ctx context.Context, nodeID string) (Peer, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT node_id, name, advertise_addr, role, edge_version, status,
+			last_seen_at, applied_policy_version, target_policy_version,
+			updated_lamport, updated_by, deleted
+		 FROM peers WHERE node_id = ?`,
+		nodeID,
+	)
+	p, err := scanPeer(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Peer{}, ErrNotFound
+		}
+		return Peer{}, fmt.Errorf("get peer %q: %w", nodeID, err)
+	}
+	return p, nil
+}
+
+// ListPeers returns cluster peers, optionally including soft-deleted tombstones.
+func (s *Store) ListPeers(ctx context.Context, includeDeleted bool) ([]Peer, error) {
+	query := `SELECT node_id, name, advertise_addr, role, edge_version, status,
+		last_seen_at, applied_policy_version, target_policy_version,
+		updated_lamport, updated_by, deleted
+	 FROM peers`
+	if !includeDeleted {
+		query += " WHERE deleted = 0"
+	}
+	query += " ORDER BY node_id ASC"
+
+	rows, err := s.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("list peers: %w", err)
+	}
+	defer rows.Close()
+
+	peers := make([]Peer, 0)
+	for rows.Next() {
+		p, err := scanPeer(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan peer: %w", err)
+		}
+		peers = append(peers, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate peers: %w", err)
+	}
+	return peers, nil
+}
+
+// UpdatePeerHeartbeat updates local liveness and applied-policy telemetry for an existing peer.
+func (s *Store) UpdatePeerHeartbeat(ctx context.Context, nodeID, status, edgeVersion string, appliedPolicyVer, seenAt int64) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE peers
+		 SET status = ?, edge_version = ?, applied_policy_version = ?, last_seen_at = ?
+		 WHERE node_id = ?`,
+		status, edgeVersion, appliedPolicyVer, seenAt, nodeID,
+	)
+	if err != nil {
+		return fmt.Errorf("update peer heartbeat %q: %w", nodeID, err)
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("peer heartbeat rows affected %q: %w", nodeID, err)
+	}
+	if rows == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpsertUser inserts or updates a cluster RBAC user.
+func (s *Store) UpsertUser(ctx context.Context, u User) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO users (
+			id, username, password_hash, role, disabled, updated_lamport, updated_by, deleted
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			username = excluded.username,
+			password_hash = excluded.password_hash,
+			role = excluded.role,
+			disabled = excluded.disabled,
+			updated_lamport = excluded.updated_lamport,
+			updated_by = excluded.updated_by,
+			deleted = excluded.deleted`,
+		u.ID, u.Username, u.PasswordHash, u.Role,
+		boolToInt(u.Disabled), u.UpdatedLamport, u.UpdatedBy, boolToInt(u.Deleted),
+	)
+	if err != nil {
+		return fmt.Errorf("upsert user %q: %w", u.ID, err)
+	}
+	return nil
+}
+
+// GetUserByUsername fetches a user by unique username.
+func (s *Store) GetUserByUsername(ctx context.Context, username string) (User, error) {
+	return s.getUserBy(ctx, "username", username)
+}
+
+// GetUserByID fetches a user by ID.
+func (s *Store) GetUserByID(ctx context.Context, id string) (User, error) {
+	return s.getUserBy(ctx, "id", id)
+}
+
+func (s *Store) getUserBy(ctx context.Context, col, val string) (User, error) {
+	query := fmt.Sprintf(
+		`SELECT id, username, password_hash, role, disabled, updated_lamport, updated_by, deleted
+		 FROM users WHERE %s = ?`,
+		col,
+	)
+	u, err := scanUser(s.db.QueryRowContext(ctx, query, val))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return User{}, ErrNotFound
+		}
+		return User{}, fmt.Errorf("get user by %s: %w", col, err)
+	}
+	return u, nil
+}
+
+// ListUsers returns cluster users, optionally including soft-deleted tombstones.
+func (s *Store) ListUsers(ctx context.Context, includeDeleted bool) ([]User, error) {
+	query := `SELECT id, username, password_hash, role, disabled, updated_lamport, updated_by, deleted FROM users`
+	if !includeDeleted {
+		query += " WHERE deleted = 0"
+	}
+	query += " ORDER BY id ASC"
+
+	rows, err := s.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("list users: %w", err)
+	}
+	defer rows.Close()
+
+	users := make([]User, 0)
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan user: %w", err)
+		}
+		users = append(users, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate users: %w", err)
+	}
+	return users, nil
+}
+
+// CountActiveUsers counts non-deleted users (WHERE deleted = 0).
+func (s *Store) CountActiveUsers(ctx context.Context) (int, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE deleted = 0").Scan(&count); err != nil {
+		return 0, fmt.Errorf("count active users: %w", err)
+	}
+	return count, nil
+}
+
+// CountActiveAdmins counts enabled, non-deleted admin users.
+func (s *Store) CountActiveAdmins(ctx context.Context) (int, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM users WHERE role = 'admin' AND deleted = 0 AND disabled = 0",
+	).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count active admins: %w", err)
+	}
+	return count, nil
+}
+
+// CreateJoinToken persists a new bootstrap join token.
+func (s *Store) CreateJoinToken(ctx context.Context, tok JoinToken) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO join_tokens (
+			id, secret_hash, created_by, created_at, expires_at, max_uses, used_count, revoked
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		tok.ID, tok.SecretHash, tok.CreatedBy, tok.CreatedAt, tok.ExpiresAt,
+		tok.MaxUses, tok.UsedCount, boolToInt(tok.Revoked),
+	)
+	if err != nil {
+		return fmt.Errorf("create join token %q: %w", tok.ID, err)
+	}
+	return nil
+}
+
+// ListJoinTokens returns all join tokens ordered newest first.
+func (s *Store) ListJoinTokens(ctx context.Context) ([]JoinToken, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, secret_hash, created_by, created_at, expires_at, max_uses, used_count, revoked
+		 FROM join_tokens ORDER BY created_at DESC, id ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list join tokens: %w", err)
+	}
+	defer rows.Close()
+
+	tokens := make([]JoinToken, 0)
+	for rows.Next() {
+		tok, err := scanJoinToken(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan join token: %w", err)
+		}
+		tokens = append(tokens, tok)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate join tokens: %w", err)
+	}
+	return tokens, nil
+}
+
+// RevokeJoinToken marks a join token as revoked.
+func (s *Store) RevokeJoinToken(ctx context.Context, tokenID string) error {
+	res, err := s.db.ExecContext(ctx, "UPDATE join_tokens SET revoked = 1 WHERE id = ?", tokenID)
+	if err != nil {
+		return fmt.Errorf("revoke join token %q: %w", tokenID, err)
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("revoke join token rows affected %q: %w", tokenID, err)
+	}
+	if rows == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ConsumeJoinToken atomically validates and consumes one use of a join token.
+func (s *Store) ConsumeJoinToken(ctx context.Context, tokenID, secretHash string, nowUnix int64) (*JoinToken, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin consume join token tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx,
+		`UPDATE join_tokens
+		 SET used_count = used_count + 1
+		 WHERE id = ? AND secret_hash = ? AND revoked = 0 AND expires_at > ? AND used_count < max_uses`,
+		tokenID, secretHash, nowUnix,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("consume join token %q: %w", tokenID, err)
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("consume join token rows affected %q: %w", tokenID, err)
+	}
+	if rows != 1 {
+		return nil, ErrInvalidJoinToken
+	}
+
+	tok, err := scanJoinToken(tx.QueryRowContext(ctx,
+		`SELECT id, secret_hash, created_by, created_at, expires_at, max_uses, used_count, revoked
+		 FROM join_tokens WHERE id = ?`,
+		tokenID,
+	))
+	if err != nil {
+		return nil, fmt.Errorf("reload consumed join token %q: %w", tokenID, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit consume join token %q: %w", tokenID, err)
+	}
+	return &tok, nil
+}
+
+// UpsertClusterPolicy inserts or updates a versioned cluster policy entry.
+func (s *Store) UpsertClusterPolicy(ctx context.Context, p ClusterPolicy) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO cluster_policies (key, payload_json, version, updated_lamport, updated_by)
+		 VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET
+			payload_json = excluded.payload_json,
+			version = excluded.version,
+			updated_lamport = excluded.updated_lamport,
+			updated_by = excluded.updated_by`,
+		p.Key, p.PayloadJSON, p.Version, p.UpdatedLamport, p.UpdatedBy,
+	)
+	if err != nil {
+		return fmt.Errorf("upsert cluster policy %q: %w", p.Key, err)
+	}
+	return nil
+}
+
+// GetClusterPolicy retrieves a cluster policy by key.
+func (s *Store) GetClusterPolicy(ctx context.Context, key string) (ClusterPolicy, error) {
+	var p ClusterPolicy
+	err := s.db.QueryRowContext(ctx,
+		`SELECT key, payload_json, version, updated_lamport, updated_by
+		 FROM cluster_policies WHERE key = ?`,
+		key,
+	).Scan(&p.Key, &p.PayloadJSON, &p.Version, &p.UpdatedLamport, &p.UpdatedBy)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ClusterPolicy{}, ErrNotFound
+		}
+		return ClusterPolicy{}, fmt.Errorf("get cluster policy %q: %w", key, err)
+	}
+	return p, nil
+}
+
+// ListClusterPolicies returns all stored cluster policies ordered by key.
+func (s *Store) ListClusterPolicies(ctx context.Context) ([]ClusterPolicy, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT key, payload_json, version, updated_lamport, updated_by
+		 FROM cluster_policies ORDER BY key ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list cluster policies: %w", err)
+	}
+	defer rows.Close()
+
+	policies := make([]ClusterPolicy, 0)
+	for rows.Next() {
+		var p ClusterPolicy
+		if err := rows.Scan(&p.Key, &p.PayloadJSON, &p.Version, &p.UpdatedLamport, &p.UpdatedBy); err != nil {
+			return nil, fmt.Errorf("scan cluster policy: %w", err)
+		}
+		policies = append(policies, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate cluster policies: %w", err)
+	}
+	return policies, nil
+}
+
+// MaxTargetPolicyVersion returns the highest policy version across cluster_policies, or 0 if empty.
+func (s *Store) MaxTargetPolicyVersion(ctx context.Context) (int64, error) {
+	var maxVer int64
+	if err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(version), 0) FROM cluster_policies").Scan(&maxVer); err != nil {
+		return 0, fmt.Errorf("max target policy version: %w", err)
+	}
+	return maxVer, nil
+}
+
+// InsertAuditLog inserts an audit log entry idempotently (ignoring duplicate IDs).
+func (s *Store) InsertAuditLog(ctx context.Context, entry AuditLog) error {
+	detail := entry.DetailJSON
+	if detail == "" {
+		detail = "{}"
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO audit_logs (
+			id, ts, actor, actor_role, node_id, action, target, detail_json, origin_node_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.ID, entry.TS, entry.Actor, entry.ActorRole, entry.NodeID,
+		entry.Action, entry.Target, detail, entry.OriginNodeID,
+	)
+	if err != nil {
+		return fmt.Errorf("insert audit log %q: %w", entry.ID, err)
+	}
+	return nil
+}
+
+// ListAuditLogs returns recent audit logs ordered newest first, capped at limit (default 100 if <= 0).
+func (s *Store) ListAuditLogs(ctx context.Context, limit int) ([]AuditLog, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, ts, actor, actor_role, node_id, action, target, detail_json, origin_node_id
+		 FROM audit_logs ORDER BY ts DESC, id ASC LIMIT ?`,
+		limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list audit logs: %w", err)
+	}
+	defer rows.Close()
+
+	logs := make([]AuditLog, 0)
+	for rows.Next() {
+		var l AuditLog
+		if err := rows.Scan(&l.ID, &l.TS, &l.Actor, &l.ActorRole, &l.NodeID, &l.Action, &l.Target, &l.DetailJSON, &l.OriginNodeID); err != nil {
+			return nil, fmt.Errorf("scan audit log: %w", err)
+		}
+		logs = append(logs, l)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate audit logs: %w", err)
+	}
+	return logs, nil
+}
+
+// ExportGossipState exports full cluster state including peer/user tombstones for join and gossip sync.
+func (s *Store) ExportGossipState(ctx context.Context, auditLimit int) (GossipState, error) {
+	peers, err := s.ListPeers(ctx, true)
+	if err != nil {
+		return GossipState{}, err
+	}
+	users, err := s.ListUsers(ctx, true)
+	if err != nil {
+		return GossipState{}, err
+	}
+	policies, err := s.ListClusterPolicies(ctx)
+	if err != nil {
+		return GossipState{}, err
+	}
+	logs := make([]AuditLog, 0)
+	if auditLimit > 0 {
+		logs, err = s.ListAuditLogs(ctx, auditLimit)
+		if err != nil {
+			return GossipState{}, err
+		}
+	}
+	return GossipState{
+		Peers:     peers,
+		Users:     users,
+		Policies:  policies,
+		AuditLogs: logs,
+	}, nil
+}
+
+func scanPeer(sc rowScanner) (Peer, error) {
+	var p Peer
+	var deletedInt int
+	err := sc.Scan(
+		&p.NodeID, &p.Name, &p.AdvertiseAddr, &p.Role, &p.EdgeVersion, &p.Status,
+		&p.LastSeenAt, &p.AppliedPolicyVersion, &p.TargetPolicyVersion,
+		&p.UpdatedLamport, &p.UpdatedBy, &deletedInt,
+	)
+	if err != nil {
+		return Peer{}, err
+	}
+	p.Deleted = deletedInt != 0
+	return p, nil
+}
+
+func scanUser(sc rowScanner) (User, error) {
+	var u User
+	var disabledInt, deletedInt int
+	err := sc.Scan(
+		&u.ID, &u.Username, &u.PasswordHash, &u.Role,
+		&disabledInt, &u.UpdatedLamport, &u.UpdatedBy, &deletedInt,
+	)
+	if err != nil {
+		return User{}, err
+	}
+	u.Disabled = disabledInt != 0
+	u.Deleted = deletedInt != 0
+	return u, nil
+}
+
+func scanJoinToken(sc rowScanner) (JoinToken, error) {
+	var tok JoinToken
+	var revokedInt int
+	err := sc.Scan(
+		&tok.ID, &tok.SecretHash, &tok.CreatedBy, &tok.CreatedAt, &tok.ExpiresAt,
+		&tok.MaxUses, &tok.UsedCount, &revokedInt,
+	)
+	if err != nil {
+		return JoinToken{}, err
+	}
+	tok.Revoked = revokedInt != 0
+	return tok, nil
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

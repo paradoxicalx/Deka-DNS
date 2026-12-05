@@ -1,0 +1,662 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/deka-dns/deka-dns/internal/api"
+	"github.com/deka-dns/deka-dns/internal/auth"
+	"github.com/deka-dns/deka-dns/internal/cluster"
+	"github.com/deka-dns/deka-dns/internal/config"
+	"github.com/deka-dns/deka-dns/internal/pki"
+	"github.com/deka-dns/deka-dns/internal/store"
+)
+
+// Version is overridden at build time via -ldflags "-X main.Version=...".
+var Version = "0.1.0-dev"
+
+const defaultSessionTTL = 24 * time.Hour
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		printUsage(stderr)
+		return 2
+	}
+
+	switch args[0] {
+	case "serve":
+		return runServe(args[1:], stdout, stderr)
+	case "join":
+		return runJoin(args[1:], stdout, stderr)
+	case "reset-admin":
+		return runResetAdmin(args[1:], stdout, stderr)
+	case "version":
+		fmt.Fprintf(stdout, "deka-dns %s\n", Version)
+		return 0
+	case "-h", "--help", "help":
+		printUsage(stdout)
+		return 0
+	default:
+		fmt.Fprintf(stderr, "unknown subcommand %q\n", args[0])
+		printUsage(stderr)
+		return 2
+	}
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, "Usage: deka-dns <subcommand> [flags]")
+	fmt.Fprintln(w, "Subcommands:")
+	fmt.Fprintln(w, "  serve        Start the control-plane HTTPS/mTLS server and cluster gossip")
+	fmt.Fprintln(w, "  join         Join an existing cluster using a bootstrap join token")
+	fmt.Fprintln(w, "  reset-admin  Create or reset an admin user password in the local store")
+	fmt.Fprintln(w, "  version      Print version information")
+}
+
+func runServe(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		configPath string
+		dataDir    string
+		listenAddr string
+		advAddr    string
+		nodeName   string
+		nodeRole   string
+	)
+	fs.StringVar(&configPath, "config", "", "path to YAML configuration file")
+	fs.StringVar(&dataDir, "data-dir", "", "data directory for SQLite DB and PKI material")
+	fs.StringVar(&listenAddr, "listen", "", "control-plane HTTPS/mTLS listen address (default :8443)")
+	fs.StringVar(&advAddr, "advertise", "", "cluster-reachable host:port address for peer gossip")
+	fs.StringVar(&nodeName, "name", "", "human-readable node hostname")
+	fs.StringVar(&nodeRole, "role", "", "node replication role (rpz_puller|rpz_mirror|resolver)")
+
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	roleSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "role" {
+			roleSet = true
+		}
+	})
+
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "load config: %v\n", err)
+		return 1
+	}
+	if dataDir != "" {
+		cfg.DataDir = dataDir
+	}
+	if listenAddr != "" {
+		cfg.ListenAddr = listenAddr
+	}
+	if advAddr != "" {
+		cfg.AdvertiseAddr = advAddr
+	}
+	if nodeName != "" {
+		cfg.NodeName = nodeName
+	}
+	if nodeRole != "" {
+		cfg.NodeRole = config.NodeRole(nodeRole)
+	}
+
+	if err := cfg.Validate(); err != nil {
+		fmt.Fprintf(stderr, "invalid config: %v\n", err)
+		return 1
+	}
+	if configPath == "" && !roleSet {
+		if _, statErr := os.Stat(filepath.Join(cfg.DataDir, "pki", "ca.crt")); statErr == nil {
+			cfg.NodeRole = ""
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	node, err := startNode(ctx, cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "start node: %v\n", err)
+		return 1
+	}
+	defer node.Shutdown()
+
+	fmt.Fprintf(stdout, "deka-dns %s listening on https://%s (node_id=%s, cluster_id=%s)\n",
+		Version, node.Addr, node.NodeID, node.ClusterID)
+
+	<-ctx.Done()
+	node.Shutdown()
+	return 0
+}
+
+func runJoin(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("join", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	def := config.Default()
+	var (
+		token    string
+		dataDir  string
+		nodeName string
+		advAddr  string
+		nodeRole string
+	)
+	fs.StringVar(&token, "token", "", "bootstrap cluster join token (deka_join_...)")
+	fs.StringVar(&dataDir, "data-dir", def.DataDir, "data directory for SQLite DB and PKI material")
+	fs.StringVar(&nodeName, "name", "", "human-readable node hostname (defaults to system hostname)")
+	fs.StringVar(&advAddr, "advertise", "", "cluster-reachable host:port address for this node")
+	fs.StringVar(&nodeRole, "role", string(def.NodeRole), "node replication role (rpz_puller|rpz_mirror|resolver)")
+
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(token) == "" {
+		fmt.Fprintln(stderr, "join failed: --token is required")
+		return 2
+	}
+	if strings.TrimSpace(nodeName) == "" {
+		nodeName = defaultNodeName()
+	}
+	if strings.TrimSpace(advAddr) == "" {
+		fmt.Fprintln(stderr, "join failed: --advertise is required")
+		return 2
+	}
+
+	nodeID, err := cluster.JoinCluster(
+		context.Background(),
+		strings.TrimSpace(token),
+		strings.TrimSpace(dataDir),
+		strings.TrimSpace(nodeName),
+		strings.TrimSpace(advAddr),
+		config.NodeRole(strings.TrimSpace(nodeRole)),
+	)
+	if err != nil {
+		fmt.Fprintf(stderr, "join failed: %v\n", err)
+		return 1
+	}
+
+	fmt.Fprintf(stdout, "joined cluster successfully (node_id=%s, data_dir=%s)\n", nodeID, dataDir)
+	return 0
+}
+
+func runResetAdmin(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("reset-admin", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		dataDir  string
+		username string
+		password string
+	)
+	fs.StringVar(&dataDir, "data-dir", config.Default().DataDir, "data directory containing deka-dns.db")
+	fs.StringVar(&username, "username", "admin", "admin username to create or reset")
+	fs.StringVar(&password, "password", "", "new plaintext password for the admin user")
+
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	dataDir = strings.TrimSpace(dataDir)
+	username = strings.TrimSpace(username)
+	if dataDir == "" {
+		fmt.Fprintln(stderr, "reset-admin failed: --data-dir must not be empty")
+		return 2
+	}
+	if username == "" {
+		fmt.Fprintln(stderr, "reset-admin failed: --username must not be empty")
+		return 2
+	}
+	if password == "" {
+		fmt.Fprintln(stderr, "reset-admin failed: --password must not be empty")
+		return 2
+	}
+
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(dataDir, "deka-dns.db"))
+	if err != nil {
+		fmt.Fprintf(stderr, "reset-admin failed: open store: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+
+	user, err := resetAdminUser(ctx, st, username, password)
+	if err != nil {
+		fmt.Fprintf(stderr, "reset-admin failed: %v\n", err)
+		return 1
+	}
+
+	fmt.Fprintf(stdout, "admin user %q updated (id=%s)\n", user.Username, user.ID)
+	return 0
+}
+
+func resetAdminUser(ctx context.Context, st *store.Store, username, password string) (store.User, error) {
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return store.User{}, fmt.Errorf("hash password: %w", err)
+	}
+	lamport, err := st.NextLamport(ctx)
+	if err != nil {
+		return store.User{}, fmt.Errorf("advance lamport clock: %w", err)
+	}
+
+	updatedBy := "cli-reset-admin"
+	if nodeID, ok, err := st.GetMeta(ctx, "node_id"); err == nil && ok && strings.TrimSpace(nodeID) != "" {
+		updatedBy = strings.TrimSpace(nodeID)
+	}
+
+	existing, err := st.GetUserByUsername(ctx, username)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return store.User{}, fmt.Errorf("lookup user %q: %w", username, err)
+	}
+
+	userID := existing.ID
+	if errors.Is(err, store.ErrNotFound) || userID == "" {
+		userID, err = newUUIDv4()
+		if err != nil {
+			return store.User{}, err
+		}
+	}
+
+	u := store.User{
+		ID:             userID,
+		Username:       username,
+		PasswordHash:   hash,
+		Role:           string(auth.RoleAdmin),
+		Disabled:       false,
+		UpdatedLamport: lamport,
+		UpdatedBy:      updatedBy,
+		Deleted:        false,
+	}
+	if err := st.UpsertUser(ctx, u); err != nil {
+		return store.User{}, fmt.Errorf("upsert user %q: %w", username, err)
+	}
+	return u, nil
+}
+
+type runningNode struct {
+	Addr      string
+	NodeID    string
+	ClusterID string
+
+	store    *store.Store
+	listener net.Listener
+	httpSrv  *http.Server
+	hbCancel context.CancelFunc
+	wg       sync.WaitGroup
+	stopOnce sync.Once
+}
+
+func (n *runningNode) Shutdown() {
+	if n == nil {
+		return
+	}
+	n.stopOnce.Do(func() {
+		if n.hbCancel != nil {
+			n.hbCancel()
+		}
+		if n.httpSrv != nil {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = n.httpSrv.Shutdown(shutCtx)
+			cancel()
+		}
+		if n.listener != nil {
+			_ = n.listener.Close()
+		}
+		n.wg.Wait()
+		if n.store != nil {
+			_ = n.store.Close()
+		}
+	})
+}
+
+func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
+	cfg = applyConfigDefaults(cfg)
+	checkCfg := cfg
+	if checkCfg.NodeRole == "" {
+		checkCfg.NodeRole = config.Default().NodeRole
+	}
+	if err := checkCfg.Validate(); err != nil {
+		return nil, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	st, err := store.Open(filepath.Join(cfg.DataDir, "deka-dns.db"))
+	if err != nil {
+		return nil, err
+	}
+	cleanupStore := true
+	defer func() {
+		if cleanupStore {
+			_ = st.Close()
+		}
+	}()
+
+	pkiDir := filepath.Join(cfg.DataDir, "pki")
+	bundle, nodeID, clusterID, jwtSecret, nodeName, role, err := ensureNodeIdentity(ctx, st, pkiDir, cfg)
+	if err != nil {
+		return nil, err
+	}
+	cfg.NodeRole = role
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+
+	tlsCfg, err := pki.NewSNITLSConfig(bundle, cfg.CustomTLSCert, cfg.CustomTLSKey)
+	if err != nil {
+		return nil, fmt.Errorf("build SNI TLS config: %w", err)
+	}
+
+	ln, err := tls.Listen("tcp", cfg.ListenAddr, tlsCfg)
+	if err != nil {
+		return nil, fmt.Errorf("listen TLS %q: %w", cfg.ListenAddr, err)
+	}
+	cleanupListener := true
+	defer func() {
+		if cleanupListener {
+			_ = ln.Close()
+		}
+	}()
+
+	advertiseAddr, err := resolveAndPersistAdvertiseAddr(ctx, st, cfg.AdvertiseAddr, ln.Addr().String())
+	if err != nil {
+		return nil, err
+	}
+	if err := upsertSelfPeer(ctx, st, nodeID, nodeName, advertiseAddr, role); err != nil {
+		return nil, err
+	}
+
+	tm := auth.NewTokenManager([]byte(jwtSecret), defaultSessionTTL)
+	mgr := cluster.NewManager(st, bundle, nodeID, clusterID, nodeName, advertiseAddr, role, cfg.PeerTimeout)
+	srv, err := api.NewServer(st, bundle, tm, mgr, cfg.PeerTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("init API server: %w", err)
+	}
+
+	hs := &http.Server{Handler: srv.Handler()}
+	hbCtx, hbCancel := context.WithCancel(ctx)
+
+	rn := &runningNode{
+		Addr:      ln.Addr().String(),
+		NodeID:    nodeID,
+		ClusterID: clusterID,
+		store:     st,
+		listener:  ln,
+		httpSrv:   hs,
+		hbCancel:  hbCancel,
+	}
+
+	rn.wg.Add(2)
+	go func() {
+		defer rn.wg.Done()
+		if serveErr := hs.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && !errors.Is(serveErr, net.ErrClosed) {
+			_ = serveErr
+		}
+	}()
+	go func() {
+		defer rn.wg.Done()
+		mgr.StartHeartbeat(hbCtx, cfg.HeartbeatInterval)
+	}()
+
+	cleanupListener = false
+	cleanupStore = false
+	return rn, nil
+}
+
+func applyConfigDefaults(cfg config.Config) config.Config {
+	def := config.Default()
+	if strings.TrimSpace(cfg.DataDir) == "" {
+		cfg.DataDir = def.DataDir
+	}
+	if strings.TrimSpace(cfg.ListenAddr) == "" {
+		cfg.ListenAddr = def.ListenAddr
+	}
+	if cfg.HeartbeatInterval <= 0 {
+		cfg.HeartbeatInterval = def.HeartbeatInterval
+	}
+	if cfg.PeerTimeout <= 0 {
+		cfg.PeerTimeout = def.PeerTimeout
+	}
+	return cfg
+}
+
+func ensureNodeIdentity(
+	ctx context.Context,
+	st *store.Store,
+	pkiDir string,
+	cfg config.Config,
+) (bundle *pki.Bundle, nodeID, clusterID, jwtSecret, nodeName string, role config.NodeRole, err error) {
+	caPath := filepath.Join(pkiDir, "ca.crt")
+	_, statErr := os.Stat(caPath)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return nil, "", "", "", "", "", fmt.Errorf("stat %s: %w", caPath, statErr)
+	}
+
+	nodeName = strings.TrimSpace(cfg.NodeName)
+	role = cfg.NodeRole
+
+	if errors.Is(statErr, os.ErrNotExist) {
+		if role == "" {
+			role = config.Default().NodeRole
+		}
+		clusterID, err = newUUIDv4()
+		if err != nil {
+			return nil, "", "", "", "", "", err
+		}
+		nodeID, err = newUUIDv4()
+		if err != nil {
+			return nil, "", "", "", "", "", err
+		}
+		jwtSecret, err = generateRandomHex(32)
+		if err != nil {
+			return nil, "", "", "", "", "", err
+		}
+		if nodeName == "" {
+			nodeName = defaultNodeName()
+		}
+
+		advHost := strings.TrimSpace(cfg.AdvertiseAddr)
+		if advHost == "" {
+			advHost = cfg.ListenAddr
+		}
+		bundle, err = pki.InitClusterCA(pkiDir, clusterID, nodeID, advHost)
+		if err != nil {
+			return nil, "", "", "", "", "", fmt.Errorf("init cluster CA: %w", err)
+		}
+
+		meta := map[string]string{
+			"node_id":                nodeID,
+			"cluster_id":             clusterID,
+			"jwt_secret":             jwtSecret,
+			"node_name":              nodeName,
+			"node_role":              string(role),
+			"applied_policy_version": "0",
+		}
+		for k, v := range meta {
+			if err := st.SetMeta(ctx, k, v); err != nil {
+				return nil, "", "", "", "", "", err
+			}
+		}
+		return bundle, nodeID, clusterID, jwtSecret, nodeName, role, nil
+	}
+
+	var ok bool
+	nodeID, ok, err = st.GetMeta(ctx, "node_id")
+	if err != nil || !ok || strings.TrimSpace(nodeID) == "" {
+		return nil, "", "", "", "", "", fmt.Errorf("missing node_id in store metadata (err=%v)", err)
+	}
+	clusterID, ok, err = st.GetMeta(ctx, "cluster_id")
+	if err != nil || !ok || strings.TrimSpace(clusterID) == "" {
+		return nil, "", "", "", "", "", fmt.Errorf("missing cluster_id in store metadata (err=%v)", err)
+	}
+	jwtSecret, ok, err = st.GetMeta(ctx, "jwt_secret")
+	if err != nil || !ok || strings.TrimSpace(jwtSecret) == "" {
+		return nil, "", "", "", "", "", fmt.Errorf("missing jwt_secret in store metadata (err=%v)", err)
+	}
+
+	if nodeName == "" {
+		if storedName, nameOK, nameErr := st.GetMeta(ctx, "node_name"); nameErr == nil && nameOK && strings.TrimSpace(storedName) != "" {
+			nodeName = strings.TrimSpace(storedName)
+		} else {
+			nodeName = defaultNodeName()
+		}
+	}
+	_ = st.SetMeta(ctx, "node_name", nodeName)
+
+	if role == "" {
+		if storedRole, roleOK, roleErr := st.GetMeta(ctx, "node_role"); roleErr == nil && roleOK && strings.TrimSpace(storedRole) != "" {
+			role = config.NodeRole(strings.TrimSpace(storedRole))
+		} else {
+			role = config.RoleResolver
+		}
+	}
+	_ = st.SetMeta(ctx, "node_role", string(role))
+
+	bundle, err = pki.LoadBundle(pkiDir)
+	if err != nil {
+		return nil, "", "", "", "", "", fmt.Errorf("load PKI bundle: %w", err)
+	}
+	return bundle, nodeID, clusterID, jwtSecret, nodeName, role, nil
+}
+
+func resolveAndPersistAdvertiseAddr(ctx context.Context, st *store.Store, cfgAdv, boundAddr string) (string, error) {
+	adv := strings.TrimSpace(cfgAdv)
+	if adv == "" {
+		if stored, ok, err := st.GetMeta(ctx, "advertise_addr"); err == nil && ok && strings.TrimSpace(stored) != "" {
+			adv = strings.TrimSpace(stored)
+		}
+	}
+	if adv == "" {
+		adv = normalizeBoundAddr(boundAddr)
+	}
+	if err := st.SetMeta(ctx, "advertise_addr", adv); err != nil {
+		return "", err
+	}
+	return adv, nil
+}
+
+func normalizeBoundAddr(boundAddr string) string {
+	host, port, err := net.SplitHostPort(boundAddr)
+	if err != nil {
+		return boundAddr
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		return net.JoinHostPort("127.0.0.1", port)
+	}
+	return boundAddr
+}
+
+func upsertSelfPeer(ctx context.Context, st *store.Store, nodeID, nodeName, advertiseAddr string, role config.NodeRole) error {
+	now := time.Now().UTC().Unix()
+	var appliedVer int64
+	if raw, ok, err := st.GetMeta(ctx, "applied_policy_version"); err == nil && ok && strings.TrimSpace(raw) != "" {
+		if parsed, parseErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); parseErr == nil {
+			appliedVer = parsed
+		}
+	}
+	targetVer, err := st.MaxTargetPolicyVersion(ctx)
+	if err != nil {
+		return err
+	}
+
+	existing, err := st.GetPeer(ctx, nodeID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+
+	if errors.Is(err, store.ErrNotFound) {
+		lamport, err := st.NextLamport(ctx)
+		if err != nil {
+			return err
+		}
+		return st.UpsertPeer(ctx, store.Peer{
+			NodeID:               nodeID,
+			Name:                 nodeName,
+			AdvertiseAddr:        advertiseAddr,
+			Role:                 string(role),
+			Status:               "online",
+			LastSeenAt:           now,
+			AppliedPolicyVersion: appliedVer,
+			TargetPolicyVersion:  targetVer,
+			UpdatedLamport:       lamport,
+			UpdatedBy:            nodeID,
+			Deleted:              false,
+		})
+	}
+
+	lamport := existing.UpdatedLamport
+	updatedBy := existing.UpdatedBy
+	if existing.Name != nodeName || existing.AdvertiseAddr != advertiseAddr || existing.Role != string(role) || existing.Deleted {
+		next, err := st.NextLamport(ctx)
+		if err != nil {
+			return err
+		}
+		lamport = next
+		updatedBy = nodeID
+	}
+
+	existing.Name = nodeName
+	existing.AdvertiseAddr = advertiseAddr
+	existing.Role = string(role)
+	existing.Status = "online"
+	existing.LastSeenAt = now
+	existing.AppliedPolicyVersion = appliedVer
+	existing.TargetPolicyVersion = targetVer
+	existing.UpdatedLamport = lamport
+	existing.UpdatedBy = updatedBy
+	existing.Deleted = false
+	return st.UpsertPeer(ctx, existing)
+}
+
+func defaultNodeName() string {
+	h, err := os.Hostname()
+	if err != nil || strings.TrimSpace(h) == "" {
+		return "deka-node"
+	}
+	return strings.TrimSpace(h)
+}
+
+func listenEphemeral() (net.Listener, error) {
+	return net.Listen("tcp", "127.0.0.1:0")
+}
+
+func generateRandomHex(numBytes int) (string, error) {
+	buf := make([]byte, numBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate random bytes: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+func newUUIDv4() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate uuid: %w", err)
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}

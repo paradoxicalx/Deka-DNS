@@ -1,0 +1,1093 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+)
+
+// InsertNodeMetricsRaw inserts or replaces a 5-second point-in-time node metrics sample.
+func (s *Store) InsertNodeMetricsRaw(ctx context.Context, m NodeMetricsRaw) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO node_metrics_raw (
+			ts, qps, l1_hit_ratio, unbound_hit_ratio, avg_latency_ms,
+			blocked_count, rrl_drops, servfail_count, dropped_events,
+			cpu_pct, mem_used_mb, mem_total_mb, disk_used_pct
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(ts) DO UPDATE SET
+			qps = excluded.qps,
+			l1_hit_ratio = excluded.l1_hit_ratio,
+			unbound_hit_ratio = excluded.unbound_hit_ratio,
+			avg_latency_ms = excluded.avg_latency_ms,
+			blocked_count = excluded.blocked_count,
+			rrl_drops = excluded.rrl_drops,
+			servfail_count = excluded.servfail_count,
+			dropped_events = excluded.dropped_events,
+			cpu_pct = excluded.cpu_pct,
+			mem_used_mb = excluded.mem_used_mb,
+			mem_total_mb = excluded.mem_total_mb,
+			disk_used_pct = excluded.disk_used_pct`,
+		m.TS, m.QPS, m.L1HitRatio, m.UnboundHitRatio, m.AvgLatencyMs,
+		m.BlockedCount, m.RRLDrops, m.ServfailCount, m.DroppedEvents,
+		m.CPUPct, m.MemUsedMB, m.MemTotalMB, m.DiskUsedPct,
+	)
+	if err != nil {
+		return fmt.Errorf("insert node_metrics_raw ts=%d: %w", m.TS, err)
+	}
+	return nil
+}
+
+// UpsertNodeMetrics5m inserts or updates a 5-minute node metrics rollup bucket.
+func (s *Store) UpsertNodeMetrics5m(ctx context.Context, m NodeMetrics5m) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO node_metrics_5m (
+			bucket_ts, qps_avg, qps_max, l1_hit_ratio, unbound_hit_ratio, avg_latency_ms,
+			blocked_count, rrl_drops, servfail_count, cpu_pct, mem_used_mb, disk_used_pct
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(bucket_ts) DO UPDATE SET
+			qps_avg = excluded.qps_avg,
+			qps_max = excluded.qps_max,
+			l1_hit_ratio = excluded.l1_hit_ratio,
+			unbound_hit_ratio = excluded.unbound_hit_ratio,
+			avg_latency_ms = excluded.avg_latency_ms,
+			blocked_count = excluded.blocked_count,
+			rrl_drops = excluded.rrl_drops,
+			servfail_count = excluded.servfail_count,
+			cpu_pct = excluded.cpu_pct,
+			mem_used_mb = excluded.mem_used_mb,
+			disk_used_pct = excluded.disk_used_pct`,
+		m.BucketTS, m.QPSAvg, m.QPSMax, m.L1HitRatio, m.UnboundHitRatio, m.AvgLatencyMs,
+		m.BlockedCount, m.RRLDrops, m.ServfailCount, m.CPUPct, m.MemUsedMB, m.DiskUsedPct,
+	)
+	if err != nil {
+		return fmt.Errorf("upsert node_metrics_5m bucket=%d: %w", m.BucketTS, err)
+	}
+	return nil
+}
+
+// ListNodeMetricsRaw returns raw 5-second node metrics ordered chronologically.
+func (s *Store) ListNodeMetricsRaw(ctx context.Context, fromTS, toTS int64, limit int) ([]NodeMetricsRaw, error) {
+	if limit <= 0 {
+		limit = 1000
+	}
+	where, args := buildRangeWhere("ts", fromTS, toTS)
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT ts, qps, l1_hit_ratio, unbound_hit_ratio, avg_latency_ms,
+			blocked_count, rrl_drops, servfail_count, dropped_events,
+			cpu_pct, mem_used_mb, mem_total_mb, disk_used_pct
+		 FROM node_metrics_raw`+where+` ORDER BY ts ASC LIMIT ?`,
+		args...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list node_metrics_raw: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]NodeMetricsRaw, 0)
+	for rows.Next() {
+		var m NodeMetricsRaw
+		if err := rows.Scan(
+			&m.TS, &m.QPS, &m.L1HitRatio, &m.UnboundHitRatio, &m.AvgLatencyMs,
+			&m.BlockedCount, &m.RRLDrops, &m.ServfailCount, &m.DroppedEvents,
+			&m.CPUPct, &m.MemUsedMB, &m.MemTotalMB, &m.DiskUsedPct,
+		); err != nil {
+			return nil, fmt.Errorf("scan node_metrics_raw: %w", err)
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate node_metrics_raw: %w", err)
+	}
+	return out, nil
+}
+
+// ListNodeMetrics5m returns 5-minute node metric buckets ordered chronologically.
+func (s *Store) ListNodeMetrics5m(ctx context.Context, fromTS, toTS int64, limit int) ([]NodeMetrics5m, error) {
+	if limit <= 0 {
+		limit = 1000
+	}
+	where, args := buildRangeWhere("bucket_ts", fromTS, toTS)
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT bucket_ts, qps_avg, qps_max, l1_hit_ratio, unbound_hit_ratio, avg_latency_ms,
+			blocked_count, rrl_drops, servfail_count, cpu_pct, mem_used_mb, disk_used_pct
+		 FROM node_metrics_5m`+where+` ORDER BY bucket_ts ASC LIMIT ?`,
+		args...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list node_metrics_5m: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]NodeMetrics5m, 0)
+	for rows.Next() {
+		var m NodeMetrics5m
+		if err := rows.Scan(
+			&m.BucketTS, &m.QPSAvg, &m.QPSMax, &m.L1HitRatio, &m.UnboundHitRatio, &m.AvgLatencyMs,
+			&m.BlockedCount, &m.RRLDrops, &m.ServfailCount, &m.CPUPct, &m.MemUsedMB, &m.DiskUsedPct,
+		); err != nil {
+			return nil, fmt.Errorf("scan node_metrics_5m: %w", err)
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate node_metrics_5m: %w", err)
+	}
+	return out, nil
+}
+
+// ListNodeMetrics queries either "raw" (5s) or "5m" node metrics series.
+func (s *Store) ListNodeMetrics(ctx context.Context, fromTS, toTS int64, resolution string, limit int) (NodeMetricsSeries, error) {
+	res := strings.ToLower(strings.TrimSpace(resolution))
+	if res == "5m" {
+		m5, err := s.ListNodeMetrics5m(ctx, fromTS, toTS, limit)
+		if err != nil {
+			return NodeMetricsSeries{}, err
+		}
+		return NodeMetricsSeries{
+			Resolution: "5m",
+			Raw:        make([]NodeMetricsRaw, 0),
+			Rollup5m:   m5,
+		}, nil
+	}
+	raw, err := s.ListNodeMetricsRaw(ctx, fromTS, toTS, limit)
+	if err != nil {
+		return NodeMetricsSeries{}, err
+	}
+	return NodeMetricsSeries{
+		Resolution: "raw",
+		Raw:        raw,
+		Rollup5m:   make([]NodeMetrics5m, 0),
+	}, nil
+}
+
+// UpsertHourlyRollups atomically adds hourly domain, client, subnet, and qtype/rcode deltas in one transaction.
+func (s *Store) UpsertHourlyRollups(
+	ctx context.Context,
+	domains []DomainHourlyStat,
+	clients []ClientHourlyStat,
+	subnets []SubnetHourlyStat,
+	qtypes []QTypeHourlyStat,
+) error {
+	if len(domains) == 0 && len(clients) == 0 && len(subnets) == 0 && len(qtypes) == 0 {
+		return nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin upsert hourly rollups tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if len(domains) > 0 {
+		stmt, err := tx.PrepareContext(ctx,
+			`INSERT INTO domain_hourly_stats (
+				hour_ts, domain, total_count, blocked_count, cache_hit_count, error_count, latency_sum_us
+			) VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(hour_ts, domain) DO UPDATE SET
+				total_count = total_count + excluded.total_count,
+				blocked_count = blocked_count + excluded.blocked_count,
+				cache_hit_count = cache_hit_count + excluded.cache_hit_count,
+				error_count = error_count + excluded.error_count,
+				latency_sum_us = latency_sum_us + excluded.latency_sum_us`,
+		)
+		if err != nil {
+			return fmt.Errorf("prepare domain_hourly_stats upsert: %w", err)
+		}
+		defer stmt.Close()
+		for _, d := range domains {
+			if _, err := stmt.ExecContext(ctx,
+				d.HourTS, d.Domain, d.TotalCount, d.BlockedCount, d.CacheHitCount, d.ErrorCount, d.LatencySumUs,
+			); err != nil {
+				return fmt.Errorf("upsert domain_hourly_stats (%d,%s): %w", d.HourTS, d.Domain, err)
+			}
+		}
+	}
+
+	if len(clients) > 0 {
+		stmt, err := tx.PrepareContext(ctx,
+			`INSERT INTO client_hourly_stats (
+				hour_ts, client_ip, subnet_group, total_count, blocked_count, error_count
+			) VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT(hour_ts, client_ip) DO UPDATE SET
+				subnet_group = CASE WHEN excluded.subnet_group != '' THEN excluded.subnet_group ELSE client_hourly_stats.subnet_group END,
+				total_count = total_count + excluded.total_count,
+				blocked_count = blocked_count + excluded.blocked_count,
+				error_count = error_count + excluded.error_count`,
+		)
+		if err != nil {
+			return fmt.Errorf("prepare client_hourly_stats upsert: %w", err)
+		}
+		defer stmt.Close()
+		for _, c := range clients {
+			if _, err := stmt.ExecContext(ctx,
+				c.HourTS, c.ClientIP, c.SubnetGroup, c.TotalCount, c.BlockedCount, c.ErrorCount,
+			); err != nil {
+				return fmt.Errorf("upsert client_hourly_stats (%d,%s): %w", c.HourTS, c.ClientIP, err)
+			}
+		}
+	}
+
+	if len(subnets) > 0 {
+		stmt, err := tx.PrepareContext(ctx,
+			`INSERT INTO subnet_hourly_stats (
+				hour_ts, subnet_group, total_count, blocked_count, error_count
+			) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(hour_ts, subnet_group) DO UPDATE SET
+				total_count = total_count + excluded.total_count,
+				blocked_count = blocked_count + excluded.blocked_count,
+				error_count = error_count + excluded.error_count`,
+		)
+		if err != nil {
+			return fmt.Errorf("prepare subnet_hourly_stats upsert: %w", err)
+		}
+		defer stmt.Close()
+		for _, sn := range subnets {
+			if _, err := stmt.ExecContext(ctx,
+				sn.HourTS, sn.SubnetGroup, sn.TotalCount, sn.BlockedCount, sn.ErrorCount,
+			); err != nil {
+				return fmt.Errorf("upsert subnet_hourly_stats (%d,%s): %w", sn.HourTS, sn.SubnetGroup, err)
+			}
+		}
+	}
+
+	if len(qtypes) > 0 {
+		stmt, err := tx.PrepareContext(ctx,
+			`INSERT INTO qtype_hourly_stats (
+				hour_ts, qtype, rcode, total_count
+			) VALUES (?, ?, ?, ?)
+			ON CONFLICT(hour_ts, qtype, rcode) DO UPDATE SET
+				total_count = total_count + excluded.total_count`,
+		)
+		if err != nil {
+			return fmt.Errorf("prepare qtype_hourly_stats upsert: %w", err)
+		}
+		defer stmt.Close()
+		for _, q := range qtypes {
+			if _, err := stmt.ExecContext(ctx,
+				q.HourTS, q.QType, q.Rcode, q.TotalCount,
+			); err != nil {
+				return fmt.Errorf("upsert qtype_hourly_stats (%d,%s,%s): %w", q.HourTS, q.QType, q.Rcode, err)
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit hourly rollups: %w", err)
+	}
+	return nil
+}
+
+// InsertQueryEventsBatch inserts sampled raw query events inside a single prepared SQLite transaction.
+func (s *Store) InsertQueryEventsBatch(ctx context.Context, events []QueryEventRow) error {
+	if len(events) == 0 {
+		return nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin insert query_events tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO query_events (
+			ts, client_ip, subnet_group, domain, qtype, rcode, action, rule_source, latency_us, cache_hit
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	)
+	if err != nil {
+		return fmt.Errorf("prepare query_events insert: %w", err)
+	}
+	defer stmt.Close()
+
+	for _, ev := range events {
+		if _, err := stmt.ExecContext(ctx,
+			ev.TS, ev.ClientIP, ev.SubnetGroup, ev.Domain, ev.QType, ev.Rcode,
+			ev.Action, ev.RuleSource, ev.LatencyUs, boolToInt(ev.CacheHit),
+		); err != nil {
+			return fmt.Errorf("insert query_event domain=%q: %w", ev.Domain, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit query_events batch: %w", err)
+	}
+	return nil
+}
+
+// QueryTelemetrySummary aggregates KPIs, top breakdowns, and hourly time-series over [floorHour(fromTS), toTS].
+func (s *Store) QueryTelemetrySummary(ctx context.Context, fromTS, toTS int64, topLimit int) (TelemetrySummary, error) {
+	if topLimit <= 0 {
+		topLimit = 20
+	}
+
+	summary := TelemetrySummary{
+		FromTS:            fromTS,
+		ToTS:              toTS,
+		TopDomains:        make([]DomainHourlyStat, 0),
+		TopBlockedDomains: make([]DomainHourlyStat, 0),
+		TopClients:        make([]ClientHourlyStat, 0),
+		TopSubnets:        make([]SubnetHourlyStat, 0),
+		QTypeBreakdown:    make([]QTypeHourlyStat, 0),
+		HourlySeries:      make([]TelemetryHourlyPoint, 0),
+	}
+
+	where, args := buildHourRangeWhere("hour_ts", fromTS, toTS)
+
+	var latencySumUs int64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT
+			COALESCE(SUM(total_count), 0),
+			COALESCE(SUM(blocked_count), 0),
+			COALESCE(SUM(cache_hit_count), 0),
+			COALESCE(SUM(error_count), 0),
+			COALESCE(SUM(latency_sum_us), 0),
+			COUNT(DISTINCT domain)
+		 FROM domain_hourly_stats`+where,
+		args...,
+	).Scan(
+		&summary.TotalQueries,
+		&summary.BlockedQueries,
+		&summary.CacheHitQueries,
+		&summary.ErrorQueries,
+		&latencySumUs,
+		&summary.UniqueDomains,
+	); err != nil {
+		return TelemetrySummary{}, fmt.Errorf("query summary totals: %w", err)
+	}
+	if summary.TotalQueries > 0 {
+		summary.AvgLatencyMs = float64(latencySumUs) / float64(summary.TotalQueries) / 1000.0
+	}
+
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(DISTINCT client_ip) FROM client_hourly_stats`+where,
+		args...,
+	).Scan(&summary.UniqueClients); err != nil {
+		return TelemetrySummary{}, fmt.Errorf("query unique clients: %w", err)
+	}
+
+	topDomainArgs := append(append([]any(nil), args...), topLimit)
+	topDomains, err := s.queryGroupedDomainStats(ctx,
+		`SELECT 0, domain, SUM(total_count), SUM(blocked_count), SUM(cache_hit_count), SUM(error_count), SUM(latency_sum_us)
+		 FROM domain_hourly_stats`+where+` GROUP BY domain ORDER BY SUM(total_count) DESC, domain ASC LIMIT ?`,
+		topDomainArgs...,
+	)
+	if err != nil {
+		return TelemetrySummary{}, fmt.Errorf("query top domains: %w", err)
+	}
+	summary.TopDomains = topDomains
+
+	topBlocked, err := s.queryGroupedDomainStats(ctx,
+		`SELECT 0, domain, SUM(total_count), SUM(blocked_count), SUM(cache_hit_count), SUM(error_count), SUM(latency_sum_us)
+		 FROM domain_hourly_stats`+where+` GROUP BY domain HAVING SUM(blocked_count) > 0 ORDER BY SUM(blocked_count) DESC, domain ASC LIMIT ?`,
+		topDomainArgs...,
+	)
+	if err != nil {
+		return TelemetrySummary{}, fmt.Errorf("query top blocked domains: %w", err)
+	}
+	summary.TopBlockedDomains = topBlocked
+
+	clientRows, err := s.db.QueryContext(ctx,
+		`SELECT 0, client_ip, MAX(subnet_group), SUM(total_count), SUM(blocked_count), SUM(error_count)
+		 FROM client_hourly_stats`+where+` GROUP BY client_ip ORDER BY SUM(total_count) DESC, client_ip ASC LIMIT ?`,
+		topDomainArgs...,
+	)
+	if err != nil {
+		return TelemetrySummary{}, fmt.Errorf("query top clients: %w", err)
+	}
+	defer clientRows.Close()
+	for clientRows.Next() {
+		var c ClientHourlyStat
+		if err := clientRows.Scan(&c.HourTS, &c.ClientIP, &c.SubnetGroup, &c.TotalCount, &c.BlockedCount, &c.ErrorCount); err != nil {
+			return TelemetrySummary{}, fmt.Errorf("scan top client: %w", err)
+		}
+		summary.TopClients = append(summary.TopClients, c)
+	}
+	if err := clientRows.Err(); err != nil {
+		return TelemetrySummary{}, fmt.Errorf("iterate top clients: %w", err)
+	}
+
+	subnetRows, err := s.db.QueryContext(ctx,
+		`SELECT 0, subnet_group, SUM(total_count), SUM(blocked_count), SUM(error_count)
+		 FROM subnet_hourly_stats`+where+` GROUP BY subnet_group ORDER BY SUM(total_count) DESC, subnet_group ASC LIMIT ?`,
+		topDomainArgs...,
+	)
+	if err != nil {
+		return TelemetrySummary{}, fmt.Errorf("query top subnets: %w", err)
+	}
+	defer subnetRows.Close()
+	for subnetRows.Next() {
+		var sn SubnetHourlyStat
+		if err := subnetRows.Scan(&sn.HourTS, &sn.SubnetGroup, &sn.TotalCount, &sn.BlockedCount, &sn.ErrorCount); err != nil {
+			return TelemetrySummary{}, fmt.Errorf("scan top subnet: %w", err)
+		}
+		summary.TopSubnets = append(summary.TopSubnets, sn)
+	}
+	if err := subnetRows.Err(); err != nil {
+		return TelemetrySummary{}, fmt.Errorf("iterate top subnets: %w", err)
+	}
+
+	qtypeRows, err := s.db.QueryContext(ctx,
+		`SELECT 0, qtype, rcode, SUM(total_count)
+		 FROM qtype_hourly_stats`+where+` GROUP BY qtype, rcode ORDER BY SUM(total_count) DESC, qtype ASC, rcode ASC`,
+		args...,
+	)
+	if err != nil {
+		return TelemetrySummary{}, fmt.Errorf("query qtype breakdown: %w", err)
+	}
+	defer qtypeRows.Close()
+	for qtypeRows.Next() {
+		var q QTypeHourlyStat
+		if err := qtypeRows.Scan(&q.HourTS, &q.QType, &q.Rcode, &q.TotalCount); err != nil {
+			return TelemetrySummary{}, fmt.Errorf("scan qtype breakdown: %w", err)
+		}
+		summary.QTypeBreakdown = append(summary.QTypeBreakdown, q)
+	}
+	if err := qtypeRows.Err(); err != nil {
+		return TelemetrySummary{}, fmt.Errorf("iterate qtype breakdown: %w", err)
+	}
+
+	seriesRows, err := s.db.QueryContext(ctx,
+		`SELECT hour_ts, SUM(total_count), SUM(blocked_count), SUM(cache_hit_count), SUM(error_count), SUM(latency_sum_us)
+		 FROM domain_hourly_stats`+where+` GROUP BY hour_ts ORDER BY hour_ts ASC`,
+		args...,
+	)
+	if err != nil {
+		return TelemetrySummary{}, fmt.Errorf("query hourly series: %w", err)
+	}
+	defer seriesRows.Close()
+	for seriesRows.Next() {
+		var pt TelemetryHourlyPoint
+		if err := seriesRows.Scan(&pt.HourTS, &pt.TotalCount, &pt.BlockedCount, &pt.CacheHitCount, &pt.ErrorCount, &pt.LatencySumUs); err != nil {
+			return TelemetrySummary{}, fmt.Errorf("scan hourly series: %w", err)
+		}
+		summary.HourlySeries = append(summary.HourlySeries, pt)
+	}
+	if err := seriesRows.Err(); err != nil {
+		return TelemetrySummary{}, fmt.Errorf("iterate hourly series: %w", err)
+	}
+
+	return summary, nil
+}
+
+// ListDomainRollups returns grouped domain statistics over [floorHour(fromTS), toTS] with optional search and blocked filter.
+func (s *Store) ListDomainRollups(
+	ctx context.Context,
+	fromTS, toTS int64,
+	search string,
+	onlyBlocked bool,
+	limit, offset int,
+) ([]DomainHourlyStat, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	clauses, args := buildHourRangeClauses("hour_ts", fromTS, toTS)
+	if trimmed := strings.ToLower(strings.TrimSpace(search)); trimmed != "" {
+		clauses = append(clauses, `domain LIKE ? ESCAPE '\'`)
+		args = append(args, domainLikePattern(trimmed))
+	}
+
+	where := ""
+	if len(clauses) > 0 {
+		where = " WHERE " + strings.Join(clauses, " AND ")
+	}
+	having := ""
+	orderBy := " ORDER BY SUM(total_count) DESC, domain ASC"
+	if onlyBlocked {
+		having = " HAVING SUM(blocked_count) > 0"
+		orderBy = " ORDER BY SUM(blocked_count) DESC, SUM(total_count) DESC, domain ASC"
+	}
+
+	args = append(args, limit, offset)
+	query := `SELECT 0, domain, SUM(total_count), SUM(blocked_count), SUM(cache_hit_count), SUM(error_count), SUM(latency_sum_us)
+		 FROM domain_hourly_stats` + where + ` GROUP BY domain` + having + orderBy + ` LIMIT ? OFFSET ?`
+
+	return s.queryGroupedDomainStats(ctx, query, args...)
+}
+
+// GetDomainDrilldown returns hourly history, top clients, qtype breakdown, and recent raw hits for a single domain.
+func (s *Store) GetDomainDrilldown(ctx context.Context, domain string, fromTS, toTS int64, rawLimit int) (DomainDrilldown, error) {
+	norm := normalizeDomainName(domain)
+	if rawLimit <= 0 {
+		rawLimit = 50
+	}
+
+	dd := DomainDrilldown{
+		Domain:       norm,
+		Hourly:       make([]DomainHourlyStat, 0),
+		TopClients:   make([]ClientHourlyStat, 0),
+		QTypes:       make([]QTypeHourlyStat, 0),
+		RecentEvents: make([]QueryEventRow, 0),
+	}
+
+	hClauses := []string{"domain = ?"}
+	hArgs := []any{norm}
+	rangeClauses, rangeArgs := buildHourRangeClauses("hour_ts", fromTS, toTS)
+	hClauses = append(hClauses, rangeClauses...)
+	hArgs = append(hArgs, rangeArgs...)
+	hWhere := " WHERE " + strings.Join(hClauses, " AND ")
+
+	hourly, err := s.queryGroupedDomainStats(ctx,
+		`SELECT hour_ts, domain, total_count, blocked_count, cache_hit_count, error_count, latency_sum_us
+		 FROM domain_hourly_stats`+hWhere+` ORDER BY hour_ts ASC`,
+		hArgs...,
+	)
+	if err != nil {
+		return DomainDrilldown{}, fmt.Errorf("drilldown hourly %q: %w", norm, err)
+	}
+	dd.Hourly = hourly
+
+	var latencySumUs int64
+	for _, h := range hourly {
+		dd.TotalCount += h.TotalCount
+		dd.BlockedCount += h.BlockedCount
+		dd.CacheHitCount += h.CacheHitCount
+		dd.ErrorCount += h.ErrorCount
+		latencySumUs += h.LatencySumUs
+	}
+	if dd.TotalCount > 0 {
+		dd.AvgLatencyMs = float64(latencySumUs) / float64(dd.TotalCount) / 1000.0
+	}
+
+	rClauses := []string{"domain = ?"}
+	rArgs := []any{norm}
+	tsClauses, tsArgs := buildRangeClauses("ts", fromTS, toTS)
+	rClauses = append(rClauses, tsClauses...)
+	rArgs = append(rArgs, tsArgs...)
+	rWhere := " WHERE " + strings.Join(rClauses, " AND ")
+
+	clientRows, err := s.db.QueryContext(ctx,
+		`SELECT 0, client_ip, MAX(subnet_group), COUNT(*),
+			SUM(CASE WHEN `+blockedActionSQL()+` THEN 1 ELSE 0 END),
+			SUM(CASE WHEN rcode IN ('SERVFAIL', 'REFUSED') THEN 1 ELSE 0 END)
+		 FROM query_events`+rWhere+` GROUP BY client_ip ORDER BY COUNT(*) DESC, client_ip ASC LIMIT 20`,
+		rArgs...,
+	)
+	if err != nil {
+		return DomainDrilldown{}, fmt.Errorf("drilldown top clients %q: %w", norm, err)
+	}
+	defer clientRows.Close()
+	for clientRows.Next() {
+		var c ClientHourlyStat
+		if err := clientRows.Scan(&c.HourTS, &c.ClientIP, &c.SubnetGroup, &c.TotalCount, &c.BlockedCount, &c.ErrorCount); err != nil {
+			return DomainDrilldown{}, fmt.Errorf("scan drilldown client: %w", err)
+		}
+		dd.TopClients = append(dd.TopClients, c)
+	}
+	if err := clientRows.Err(); err != nil {
+		return DomainDrilldown{}, fmt.Errorf("iterate drilldown clients: %w", err)
+	}
+
+	qtypeRows, err := s.db.QueryContext(ctx,
+		`SELECT 0, qtype, rcode, COUNT(*)
+		 FROM query_events`+rWhere+` GROUP BY qtype, rcode ORDER BY COUNT(*) DESC, qtype ASC, rcode ASC`,
+		rArgs...,
+	)
+	if err != nil {
+		return DomainDrilldown{}, fmt.Errorf("drilldown qtypes %q: %w", norm, err)
+	}
+	defer qtypeRows.Close()
+	for qtypeRows.Next() {
+		var q QTypeHourlyStat
+		if err := qtypeRows.Scan(&q.HourTS, &q.QType, &q.Rcode, &q.TotalCount); err != nil {
+			return DomainDrilldown{}, fmt.Errorf("scan drilldown qtype: %w", err)
+		}
+		dd.QTypes = append(dd.QTypes, q)
+	}
+	if err := qtypeRows.Err(); err != nil {
+		return DomainDrilldown{}, fmt.Errorf("iterate drilldown qtypes: %w", err)
+	}
+
+	recentArgs := append(append([]any(nil), rArgs...), rawLimit)
+	recent, err := s.scanQueryEvents(ctx,
+		`SELECT id, ts, client_ip, subnet_group, domain, qtype, rcode, action, rule_source, latency_us, cache_hit
+		 FROM query_events`+rWhere+` ORDER BY ts DESC, id DESC LIMIT ?`,
+		recentArgs...,
+	)
+	if err != nil {
+		return DomainDrilldown{}, fmt.Errorf("drilldown recent events %q: %w", norm, err)
+	}
+	dd.RecentEvents = recent
+
+	return dd, nil
+}
+
+// QueryRawEvents returns paginated sampled raw query events matching filter plus the total match count.
+func (s *Store) QueryRawEvents(ctx context.Context, filter TelemetryQueryFilter) ([]QueryEventRow, int, error) {
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	clauses, args := buildRangeClauses("ts", filter.FromTS, filter.ToTS)
+	if d := normalizeDomainName(filter.Domain); d != "" {
+		clauses = append(clauses, `domain LIKE ? ESCAPE '\'`)
+		args = append(args, domainLikePattern(d))
+	}
+	if ip := strings.TrimSpace(filter.ClientIP); ip != "" {
+		if strings.Contains(ip, "*") {
+			clauses = append(clauses, `client_ip LIKE ? ESCAPE '\'`)
+			args = append(args, wildcardToLike(ip))
+		} else {
+			clauses = append(clauses, "client_ip = ?")
+			args = append(args, ip)
+		}
+	}
+	if sg := strings.TrimSpace(filter.SubnetGroup); sg != "" {
+		clauses = append(clauses, "subnet_group = ?")
+		args = append(args, sg)
+	}
+	if qt := strings.ToUpper(strings.TrimSpace(filter.QType)); qt != "" {
+		clauses = append(clauses, "qtype = ?")
+		args = append(args, qt)
+	}
+	if rc := strings.ToUpper(strings.TrimSpace(filter.Rcode)); rc != "" {
+		clauses = append(clauses, "rcode = ?")
+		args = append(args, rc)
+	}
+	if act := strings.ToLower(strings.TrimSpace(filter.Action)); act != "" {
+		clauses = append(clauses, "action = ?")
+		args = append(args, act)
+	}
+	if rs := strings.ToLower(strings.TrimSpace(filter.RuleSource)); rs != "" {
+		clauses = append(clauses, "rule_source = ?")
+		args = append(args, rs)
+	}
+	if filter.OnlyBlocked {
+		clauses = append(clauses, blockedActionSQL())
+	}
+
+	where := ""
+	if len(clauses) > 0 {
+		where = " WHERE " + strings.Join(clauses, " AND ")
+	}
+
+	var total int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM query_events"+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count raw query_events: %w", err)
+	}
+
+	qArgs := append(append([]any(nil), args...), limit, offset)
+	rows, err := s.scanQueryEvents(ctx,
+		`SELECT id, ts, client_ip, subnet_group, domain, qtype, rcode, action, rule_source, latency_us, cache_hit
+		 FROM query_events`+where+` ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`,
+		qArgs...,
+	)
+	if err != nil {
+		return nil, 0, fmt.Errorf("query raw query_events: %w", err)
+	}
+	return rows, total, nil
+}
+
+// PruneTelemetryBefore deletes rows older than the supplied Unix timestamp cutoffs (any cutoff <= 0 is skipped).
+func (s *Store) PruneTelemetryBefore(
+	ctx context.Context,
+	rawBeforeTS, metricsRawBeforeTS, metrics5mBeforeTS, rollupsBeforeTS int64,
+) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin prune telemetry tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if rawBeforeTS > 0 {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM query_events WHERE ts < ?", rawBeforeTS); err != nil {
+			return fmt.Errorf("prune query_events: %w", err)
+		}
+	}
+	if metricsRawBeforeTS > 0 {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM node_metrics_raw WHERE ts < ?", metricsRawBeforeTS); err != nil {
+			return fmt.Errorf("prune node_metrics_raw: %w", err)
+		}
+	}
+	if metrics5mBeforeTS > 0 {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM node_metrics_5m WHERE bucket_ts < ?", metrics5mBeforeTS); err != nil {
+			return fmt.Errorf("prune node_metrics_5m: %w", err)
+		}
+	}
+	if rollupsBeforeTS > 0 {
+		for _, tbl := range []string{
+			"domain_hourly_stats",
+			"client_hourly_stats",
+			"subnet_hourly_stats",
+			"qtype_hourly_stats",
+		} {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+tbl+" WHERE hour_ts < ?", rollupsBeforeTS); err != nil {
+				return fmt.Errorf("prune %s: %w", tbl, err)
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit prune telemetry: %w", err)
+	}
+	return nil
+}
+
+// DatabaseSizeBytes returns the total on-disk bytes across .db, -wal, and -shm files,
+// or SQLite page_count * page_size when running in-memory.
+func (s *Store) DatabaseSizeBytes(ctx context.Context) (int64, error) {
+	if p, ok := fileBackedPath(s.dbPath); ok {
+		var total int64
+		for _, path := range []string{p, p + "-wal", p + "-shm"} {
+			info, err := os.Stat(path)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				return 0, fmt.Errorf("stat %q: %w", path, err)
+			}
+			total += info.Size()
+		}
+		return total, nil
+	}
+
+	var pageCount, pageSize int64
+	if err := s.db.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pageCount); err != nil {
+		return 0, fmt.Errorf("pragma page_count: %w", err)
+	}
+	if err := s.db.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); err != nil {
+		return 0, fmt.Errorf("pragma page_size: %w", err)
+	}
+	return pageCount * pageSize, nil
+}
+
+// LogicalUsedBytes returns SQLite active page bytes excluding freelist pages.
+func (s *Store) LogicalUsedBytes(ctx context.Context) (int64, error) {
+	var pageCount, freelistCount, pageSize int64
+	if err := s.db.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pageCount); err != nil {
+		return 0, fmt.Errorf("pragma page_count: %w", err)
+	}
+	if err := s.db.QueryRowContext(ctx, "PRAGMA freelist_count").Scan(&freelistCount); err != nil {
+		return 0, fmt.Errorf("pragma freelist_count: %w", err)
+	}
+	if err := s.db.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); err != nil {
+		return 0, fmt.Errorf("pragma page_size: %w", err)
+	}
+	active := pageCount - freelistCount
+	if active < 0 {
+		active = 0
+	}
+	return active * pageSize, nil
+}
+
+// CheckpointWAL truncates the SQLite WAL file back into the main database file.
+func (s *Store) CheckpointWAL(ctx context.Context) error {
+	var busy, logFrames, checkpointed int64
+	if err := s.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return fmt.Errorf("wal_checkpoint truncate: %w", err)
+	}
+	return nil
+}
+
+// Compact reclaims deleted SQLite freelist pages via VACUUM and truncates the WAL file.
+func (s *Store) Compact(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, "VACUUM"); err != nil {
+		return fmt.Errorf("vacuum db: %w", err)
+	}
+	if _, ok := fileBackedPath(s.dbPath); ok {
+		return s.CheckpointWAL(ctx)
+	}
+	return nil
+}
+
+// PruneOldestQueryEvents deletes up to batchSize oldest query_events rows and checkpoints WAL if rows were removed.
+func (s *Store) PruneOldestQueryEvents(ctx context.Context, batchSize int) (int64, error) {
+	if batchSize <= 0 {
+		return 0, nil
+	}
+
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM query_events
+		 WHERE id IN (
+			SELECT id FROM query_events
+			ORDER BY ts ASC, id ASC
+			LIMIT ?
+		 )`,
+		batchSize,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("prune oldest query_events: %w", err)
+	}
+	deleted, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("prune oldest query_events rows affected: %w", err)
+	}
+	if deleted > 0 {
+		if _, ok := fileBackedPath(s.dbPath); ok {
+			if err := s.CheckpointWAL(ctx); err != nil {
+				return deleted, err
+			}
+		}
+	}
+	return deleted, nil
+}
+
+// UpsertAlertEvent inserts or updates an alert lifecycle record.
+func (s *Store) UpsertAlertEvent(ctx context.Context, ev AlertEvent) error {
+	detail := ev.DetailJSON
+	if detail == "" {
+		detail = "{}"
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO alert_events (
+			id, rule_id, rule_type, node_id, severity, status, message,
+			detail_json, triggered_at, resolved_at, acked_by, acked_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			rule_id = excluded.rule_id,
+			rule_type = excluded.rule_type,
+			node_id = excluded.node_id,
+			severity = excluded.severity,
+			status = excluded.status,
+			message = excluded.message,
+			detail_json = excluded.detail_json,
+			triggered_at = excluded.triggered_at,
+			resolved_at = excluded.resolved_at,
+			acked_by = excluded.acked_by,
+			acked_at = excluded.acked_at`,
+		ev.ID, ev.RuleID, ev.RuleType, ev.NodeID, ev.Severity, ev.Status, ev.Message,
+		detail, ev.TriggeredAt, ev.ResolvedAt, ev.AckedBy, ev.AckedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("upsert alert_event %q: %w", ev.ID, err)
+	}
+	return nil
+}
+
+// GetActiveAlertByKey fetches the currently firing alert for (ruleType, nodeID), or ErrNotFound.
+func (s *Store) GetActiveAlertByKey(ctx context.Context, ruleType, nodeID string) (AlertEvent, error) {
+	ev, err := scanAlertEvent(s.db.QueryRowContext(ctx,
+		`SELECT id, rule_id, rule_type, node_id, severity, status, message,
+			detail_json, triggered_at, resolved_at, acked_by, acked_at
+		 FROM alert_events
+		 WHERE rule_type = ? AND node_id = ? AND status = 'firing'
+		 ORDER BY triggered_at DESC, id ASC
+		 LIMIT 1`,
+		ruleType, nodeID,
+	))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return AlertEvent{}, ErrNotFound
+		}
+		return AlertEvent{}, fmt.Errorf("get active alert (%s,%s): %w", ruleType, nodeID, err)
+	}
+	return ev, nil
+}
+
+// ListAlertEvents lists alerts optionally filtered by status, ordered newest triggered first.
+func (s *Store) ListAlertEvents(ctx context.Context, status string, limit int) ([]AlertEvent, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	query := `SELECT id, rule_id, rule_type, node_id, severity, status, message,
+		detail_json, triggered_at, resolved_at, acked_by, acked_at
+		FROM alert_events`
+	var args []any
+	if st := strings.TrimSpace(status); st != "" {
+		query += " WHERE status = ?"
+		args = append(args, st)
+	}
+	query += " ORDER BY triggered_at DESC, id ASC LIMIT ?"
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list alert_events: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]AlertEvent, 0)
+	for rows.Next() {
+		ev, err := scanAlertEvent(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan alert_event: %w", err)
+		}
+		out = append(out, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate alert_events: %w", err)
+	}
+	return out, nil
+}
+
+// AckAlertEvent records acknowledgement metadata on an alert event.
+func (s *Store) AckAlertEvent(ctx context.Context, id, actor string, ackedAt int64) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE alert_events SET acked_by = ?, acked_at = ? WHERE id = ?`,
+		actor, ackedAt, id,
+	)
+	if err != nil {
+		return fmt.Errorf("ack alert_event %q: %w", id, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("ack alert_event rows affected %q: %w", id, err)
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) queryGroupedDomainStats(ctx context.Context, query string, args ...any) ([]DomainHourlyStat, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]DomainHourlyStat, 0)
+	for rows.Next() {
+		var d DomainHourlyStat
+		if err := rows.Scan(
+			&d.HourTS, &d.Domain, &d.TotalCount, &d.BlockedCount,
+			&d.CacheHitCount, &d.ErrorCount, &d.LatencySumUs,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Store) scanQueryEvents(ctx context.Context, query string, args ...any) ([]QueryEventRow, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]QueryEventRow, 0)
+	for rows.Next() {
+		var ev QueryEventRow
+		var cacheHitInt int
+		if err := rows.Scan(
+			&ev.ID, &ev.TS, &ev.ClientIP, &ev.SubnetGroup, &ev.Domain,
+			&ev.QType, &ev.Rcode, &ev.Action, &ev.RuleSource, &ev.LatencyUs, &cacheHitInt,
+		); err != nil {
+			return nil, err
+		}
+		ev.CacheHit = cacheHitInt != 0
+		out = append(out, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func scanAlertEvent(sc rowScanner) (AlertEvent, error) {
+	var ev AlertEvent
+	err := sc.Scan(
+		&ev.ID, &ev.RuleID, &ev.RuleType, &ev.NodeID, &ev.Severity, &ev.Status, &ev.Message,
+		&ev.DetailJSON, &ev.TriggeredAt, &ev.ResolvedAt, &ev.AckedBy, &ev.AckedAt,
+	)
+	if err != nil {
+		return AlertEvent{}, err
+	}
+	return ev, nil
+}
+
+func fileBackedPath(dbPath string) (string, bool) {
+	if dbPath == "" || dbPath == ":memory:" || strings.HasPrefix(dbPath, "file::memory:") || strings.Contains(dbPath, "mode=memory") {
+		return "", false
+	}
+	p := dbPath
+	if strings.HasPrefix(p, "file:") {
+		p = strings.TrimPrefix(p, "file:")
+		if idx := strings.IndexByte(p, '?'); idx >= 0 {
+			p = p[:idx]
+		}
+	}
+	if p == "" || p == ":memory:" {
+		return "", false
+	}
+	return p, true
+}
+
+func buildRangeWhere(col string, fromTS, toTS int64) (string, []any) {
+	clauses, args := buildRangeClauses(col, fromTS, toTS)
+	if len(clauses) == 0 {
+		return "", nil
+	}
+	return " WHERE " + strings.Join(clauses, " AND "), args
+}
+
+func buildRangeClauses(col string, fromTS, toTS int64) ([]string, []any) {
+	var clauses []string
+	var args []any
+	if fromTS > 0 {
+		clauses = append(clauses, col+" >= ?")
+		args = append(args, fromTS)
+	}
+	if toTS > 0 {
+		clauses = append(clauses, col+" <= ?")
+		args = append(args, toTS)
+	}
+	return clauses, args
+}
+
+func buildHourRangeWhere(col string, fromTS, toTS int64) (string, []any) {
+	clauses, args := buildHourRangeClauses(col, fromTS, toTS)
+	if len(clauses) == 0 {
+		return "", nil
+	}
+	return " WHERE " + strings.Join(clauses, " AND "), args
+}
+
+func buildHourRangeClauses(col string, fromTS, toTS int64) ([]string, []any) {
+	var floored int64
+	if fromTS > 0 {
+		floored = fromTS - (fromTS % 3600)
+		if floored == 0 {
+			// Preserve lower-bound semantics when fromTS falls within hour 0 (1..3599).
+			return buildRangeClauses(col, 0, toTS)
+		}
+	}
+	return buildRangeClauses(col, floored, toTS)
+}
+
+func normalizeDomainName(domain string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
+}
+
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return s
+}
+
+func wildcardToLike(pattern string) string {
+	escaped := escapeLike(pattern)
+	return strings.ReplaceAll(escaped, `*`, `%`)
+}
+
+func domainLikePattern(pattern string) string {
+	if strings.Contains(pattern, "*") {
+		return wildcardToLike(pattern)
+	}
+	return "%" + escapeLike(pattern) + "%"
+}
+
+func blockedActionSQL() string {
+	return `(action IN ('block', 'blocked', 'block_page_redirect', 'nx_domain', 'no_data', 'cname_block') OR rule_source IN ('komdigi', 'custom_blocklist'))`
+}

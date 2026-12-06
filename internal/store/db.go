@@ -30,7 +30,8 @@ var migrationsFS embed.FS
 
 // Store manages the local SQLite WAL database and cluster state repositories.
 type Store struct {
-	db *sql.DB
+	db     *sql.DB
+	dbPath string
 }
 
 type rowScanner interface {
@@ -39,8 +40,10 @@ type rowScanner interface {
 
 // Open initializes the SQLite WAL database at dbPath and applies any pending embedded migrations.
 func Open(dbPath string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
-		return nil, fmt.Errorf("create store dir: %w", err)
+	if p, ok := fileBackedPath(dbPath); ok {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			return nil, fmt.Errorf("create store dir: %w", err)
+		}
 	}
 
 	db, err := sql.Open("sqlite", dbPath)
@@ -68,7 +71,7 @@ func Open(dbPath string) (*Store, error) {
 		return nil, err
 	}
 
-	return &Store{db: db}, nil
+	return &Store{db: db, dbPath: dbPath}, nil
 }
 
 // Close closes the underlying SQLite connection.

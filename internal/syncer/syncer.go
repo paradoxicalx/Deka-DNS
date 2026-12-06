@@ -1,0 +1,598 @@
+package syncer
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/deka-dns/deka-dns/internal/blockpage"
+	"github.com/deka-dns/deka-dns/internal/cluster"
+	"github.com/deka-dns/deka-dns/internal/config"
+	"github.com/deka-dns/deka-dns/internal/edge"
+	"github.com/deka-dns/deka-dns/internal/pki"
+	"github.com/deka-dns/deka-dns/internal/rpz"
+	"github.com/deka-dns/deka-dns/internal/store"
+)
+
+// Canonical cluster_policies keys synchronized via cluster gossip and compiled into DEKASNAP v1.
+const (
+	KeyRRL             = "rrl"
+	KeyReverseZones    = "reverse_zones"
+	KeySubnetPolicies  = "subnet_policies"
+	KeyLocalOverrides  = "local_overrides"
+	KeyWhitelist       = "whitelist"
+	KeyCustomBlocklist = "custom_blocklist"
+	KeyKomdigiConfig   = "komdigi_config"
+	KeyBlockPageConfig = "blockpage_config"
+	KeyUnboundConfig   = "unbound_config"
+)
+
+const (
+	defaultBlockTTL          uint32 = 60
+	defaultPeerTimeout              = 5 * time.Second
+	minBundleTransferTimeout        = 60 * time.Second
+	maxMirrorErrorBytes             = 4096
+)
+
+// SyncNodeResult describes the outcome of applying policies and hot-swapping deka-edge on a node.
+type SyncNodeResult struct {
+	NodeID         string `json:"node_id"`
+	AppliedVersion uint64 `json:"applied_version"`
+	KomdigiSerial  uint32 `json:"komdigi_serial"`
+	RPZDomainCount int    `json:"rpz_domain_count"`
+	ReloadMs       uint64 `json:"reload_ms"`
+	Status         string `json:"status"`
+	Error          string `json:"error,omitempty"`
+}
+
+// PolicyDiff summarizes the drift between a node's applied policy version and the cluster target version.
+type PolicyDiff struct {
+	NodeID         string                   `json:"node_id"`
+	AppliedVersion int64                    `json:"applied_version"`
+	TargetVersion  int64                    `json:"target_version"`
+	SyncStatus     cluster.PolicySyncStatus `json:"sync_status"`
+	Policies       []store.ClusterPolicy    `json:"policies"`
+}
+
+// Coordinator orchestrates imperative policy compilation, DEKASNAP hot-swap,
+// Komdigi RPZ direct pull / mTLS cluster mirroring, and Pending Sync inspection.
+type Coordinator struct {
+	dataDir     string
+	store       *store.Store
+	mgr         *cluster.Manager
+	bundle      *pki.Bundle
+	edgeClient  *edge.Client
+	komdigi     *rpz.KomdigiSyncer
+	bp          *blockpage.Server
+	peerTimeout time.Duration
+
+	applyMu sync.Mutex
+}
+
+// NewCoordinator constructs a Coordinator for the local node.
+func NewCoordinator(
+	dataDir string,
+	st *store.Store,
+	mgr *cluster.Manager,
+	bundle *pki.Bundle,
+	edgeClient *edge.Client,
+	komdigi *rpz.KomdigiSyncer,
+	bp *blockpage.Server,
+	peerTimeout time.Duration,
+) *Coordinator {
+	if peerTimeout <= 0 {
+		peerTimeout = defaultPeerTimeout
+	}
+	return &Coordinator{
+		dataDir:     dataDir,
+		store:       st,
+		mgr:         mgr,
+		bundle:      bundle,
+		edgeClient:  edgeClient,
+		komdigi:     komdigi,
+		bp:          bp,
+		peerTimeout: peerTimeout,
+	}
+}
+
+type blockPageSnapshotOverlay struct {
+	DefaultBlockIPv4 *string `json:"default_block_ipv4"`
+	DefaultBlockIPv6 *string `json:"default_block_ipv6"`
+	BlockTTL         uint32  `json:"block_ttl"`
+}
+
+type compiledPolicyInput struct {
+	targetVersion int64
+	meta          edge.SnapshotMeta
+	komdigiCfg    rpz.KomdigiConfig
+	bpCfg         blockpage.Config
+	hasBlockPage  bool
+}
+
+// ApplyLocalNow compiles all cluster_policies + local Komdigi RPZ domains into
+// <DataDir>/snapshots/active-edge.bin, hot-swaps deka-edge over Unix IPC, updates
+// the blockpage server, and advances applied_policy_version ONLY if every step succeeds.
+func (c *Coordinator) ApplyLocalNow(ctx context.Context, actor string) (SyncNodeResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	nodeID := ""
+	if c != nil && c.mgr != nil {
+		nodeID = c.mgr.SelfID()
+	}
+	fail := func(err error) (SyncNodeResult, error) {
+		return SyncNodeResult{
+			NodeID: nodeID,
+			Status: "failed",
+			Error:  err.Error(),
+		}, err
+	}
+
+	if c == nil || c.store == nil || c.mgr == nil {
+		return fail(errors.New("syncer: coordinator is not initialized"))
+	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
+
+	c.applyMu.Lock()
+	defer c.applyMu.Unlock()
+
+	input, err := c.loadPolicyInput(ctx)
+	if err != nil {
+		return fail(err)
+	}
+
+	if input.hasBlockPage && c.bp != nil {
+		if _, err := c.bp.RenderPreview(input.bpCfg, "", ""); err != nil {
+			return fail(fmt.Errorf("syncer: validate blockpage config: %w", err))
+		}
+	}
+
+	appliedVer := uint64(0)
+	if input.targetVersion > 0 {
+		appliedVer = uint64(input.targetVersion)
+	}
+
+	komdigiSerial, rpzCount, reloadMs, err := c.compileAndReloadEdgeLocked(ctx, appliedVer, input.komdigiCfg.Zone, input.meta)
+	if err != nil {
+		return fail(err)
+	}
+
+	if input.hasBlockPage && c.bp != nil {
+		if err := c.bp.UpdateConfig(input.bpCfg); err != nil {
+			return fail(fmt.Errorf("syncer: update blockpage config: %w", err))
+		}
+	}
+
+	if err := c.store.SetMeta(ctx, "applied_policy_version", strconv.FormatInt(input.targetVersion, 10)); err != nil {
+		return fail(fmt.Errorf("syncer: persist applied_policy_version: %w", err))
+	}
+
+	nowUnix := time.Now().UTC().Unix()
+	if hbErr := c.store.UpdatePeerHeartbeat(ctx, nodeID, "online", c.mgr.EdgeVersion(), input.targetVersion, nowUnix); hbErr != nil && !errors.Is(hbErr, store.ErrNotFound) {
+		return fail(fmt.Errorf("syncer: update self peer heartbeat: %w", hbErr))
+	}
+
+	c.recordAudit(ctx, actor, nodeID, "policy.sync_now", nodeID, map[string]any{
+		"applied_version":  appliedVer,
+		"komdigi_serial":   komdigiSerial,
+		"rpz_domain_count": rpzCount,
+		"reload_ms":        reloadMs,
+	})
+
+	return SyncNodeResult{
+		NodeID:         nodeID,
+		AppliedVersion: appliedVer,
+		KomdigiSerial:  komdigiSerial,
+		RPZDomainCount: rpzCount,
+		ReloadMs:       reloadMs,
+		Status:         "ok",
+	}, nil
+}
+
+// PullKomdigiOrMirror updates the local Komdigi RPZ bundle either directly from Komdigi primaries
+// (rpz_puller / direct_pull) or by mirroring over mTLS from an online rpz_puller peer (rpz_mirror / cluster_mirror),
+// then recompiles active-edge.bin and hot-swaps deka-edge without altering applied_policy_version.
+func (c *Coordinator) PullKomdigiOrMirror(ctx context.Context, actor string) (rpz.SyncResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if c == nil || c.store == nil || c.mgr == nil || c.komdigi == nil {
+		return rpz.SyncResult{}, errors.New("syncer: coordinator or komdigi syncer is not initialized")
+	}
+	if err := ctx.Err(); err != nil {
+		return rpz.SyncResult{}, err
+	}
+
+	komdigiCfg, err := c.loadKomdigiConfig(ctx)
+	if err != nil {
+		return rpz.SyncResult{}, err
+	}
+
+	useMirror := c.mgr.Role() == config.RoleRPZMirror ||
+		(c.mgr.Role() != config.RoleRPZPuller && komdigiCfg.Mode == rpz.ModeClusterMirror)
+
+	var res rpz.SyncResult
+	if useMirror {
+		res, err = c.pullFromRPZPuller(ctx, komdigiCfg.Zone)
+	} else {
+		res, err = c.komdigi.SyncOnce(ctx, komdigiCfg)
+	}
+	if err != nil {
+		return rpz.SyncResult{}, err
+	}
+
+	snapPath := c.snapshotPath()
+	_, statErr := os.Stat(snapPath)
+	snapMissing := errors.Is(statErr, os.ErrNotExist)
+
+	if res.Changed || snapMissing {
+		c.applyMu.Lock()
+		err := c.reloadSnapshotWithAppliedVersionLocked(ctx, komdigiCfg.Zone)
+		c.applyMu.Unlock()
+		if err != nil {
+			return res, err
+		}
+	}
+
+	if res.Changed {
+		c.recordAudit(ctx, actor, c.mgr.SelfID(), "komdigi.sync", komdigiCfg.Zone, map[string]any{
+			"zone":          komdigiCfg.Zone,
+			"serial":        res.Serial,
+			"domain_count":  res.DomainCount,
+			"transfer_mode": res.TransferMode,
+			"bundle_sha256": res.BundleSHA256,
+		})
+	}
+
+	return res, nil
+}
+
+// PolicyDiff returns the local node's applied vs target policy versions, sync status, and policy rows.
+func (c *Coordinator) PolicyDiff(ctx context.Context) (PolicyDiff, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if c == nil || c.store == nil || c.mgr == nil {
+		return PolicyDiff{}, errors.New("syncer: coordinator is not initialized")
+	}
+
+	appliedVer, err := c.readAppliedPolicyVersion(ctx)
+	if err != nil {
+		return PolicyDiff{}, err
+	}
+	targetVer, err := c.store.MaxTargetPolicyVersion(ctx)
+	if err != nil {
+		return PolicyDiff{}, fmt.Errorf("syncer: read target policy version: %w", err)
+	}
+	policies, err := c.store.ListClusterPolicies(ctx)
+	if err != nil {
+		return PolicyDiff{}, fmt.Errorf("syncer: list cluster policies: %w", err)
+	}
+
+	return PolicyDiff{
+		NodeID:         c.mgr.SelfID(),
+		AppliedVersion: appliedVer,
+		TargetVersion:  targetVer,
+		SyncStatus:     cluster.ComputePolicySyncStatus(appliedVer, targetVer),
+		Policies:       policies,
+	}, nil
+}
+
+func (c *Coordinator) reloadSnapshotWithAppliedVersionLocked(ctx context.Context, zone string) error {
+	appliedVer, err := c.readAppliedPolicyVersion(ctx)
+	if err != nil {
+		return err
+	}
+	input, err := c.loadPolicyInput(ctx)
+	if err != nil {
+		return err
+	}
+	snapVer := uint64(0)
+	if appliedVer > 0 {
+		snapVer = uint64(appliedVer)
+	}
+	_, _, _, err = c.compileAndReloadEdgeLocked(ctx, snapVer, zone, input.meta)
+	return err
+}
+
+func (c *Coordinator) compileAndReloadEdgeLocked(
+	ctx context.Context,
+	snapVersion uint64,
+	komdigiZone string,
+	meta edge.SnapshotMeta,
+) (uint32, int, uint64, error) {
+	var (
+		rpzDomains    []string
+		komdigiSerial uint32
+	)
+	if c.komdigi != nil {
+		domains, serial, err := c.komdigi.LoadDomains(komdigiZone)
+		if err != nil {
+			return 0, 0, 0, fmt.Errorf("syncer: load Komdigi RPZ domains (%s): %w", komdigiZone, err)
+		}
+		rpzDomains = domains
+		komdigiSerial = serial
+	}
+
+	snapPath := c.snapshotPath()
+	nowUnix := time.Now().UTC().Unix()
+	if _, err := edge.WriteSnapshotFile(snapPath, snapVersion, komdigiSerial, nowUnix, meta, rpzDomains, true); err != nil {
+		return 0, 0, 0, fmt.Errorf("syncer: write edge snapshot: %w", err)
+	}
+
+	var reloadMs uint64
+	if c.edgeClient != nil {
+		resp, err := c.edgeClient.ReloadSnapshot(ctx, snapPath)
+		if err != nil {
+			return 0, 0, 0, fmt.Errorf("syncer: reload edge snapshot: %w", err)
+		}
+		reloadMs = resp.ReloadMs
+	}
+	return komdigiSerial, len(rpzDomains), reloadMs, nil
+}
+
+func (c *Coordinator) snapshotPath() string {
+	return filepath.Join(c.dataDir, "snapshots", "active-edge.bin")
+}
+
+func (c *Coordinator) loadPolicyInput(ctx context.Context) (compiledPolicyInput, error) {
+	targetVer, err := c.store.MaxTargetPolicyVersion(ctx)
+	if err != nil {
+		return compiledPolicyInput{}, fmt.Errorf("syncer: read target policy version: %w", err)
+	}
+	policies, err := c.store.ListClusterPolicies(ctx)
+	if err != nil {
+		return compiledPolicyInput{}, fmt.Errorf("syncer: list cluster policies: %w", err)
+	}
+
+	out := compiledPolicyInput{
+		targetVersion: targetVer,
+		meta: edge.SnapshotMeta{
+			BlockTTL: defaultBlockTTL,
+		},
+		komdigiCfg: rpz.DefaultKomdigiConfig(),
+	}
+
+	for _, pol := range policies {
+		raw := []byte(pol.PayloadJSON)
+		switch pol.Key {
+		case KeyRRL:
+			if err := json.Unmarshal(raw, &out.meta.RRL); err != nil {
+				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
+			}
+		case KeyReverseZones:
+			if err := json.Unmarshal(raw, &out.meta.ReverseZones); err != nil {
+				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
+			}
+		case KeySubnetPolicies:
+			if err := json.Unmarshal(raw, &out.meta.SubnetPolicies); err != nil {
+				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
+			}
+		case KeyLocalOverrides:
+			if err := json.Unmarshal(raw, &out.meta.LocalOverrides); err != nil {
+				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
+			}
+		case KeyWhitelist:
+			if err := json.Unmarshal(raw, &out.meta.WhitelistDomains); err != nil {
+				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
+			}
+		case KeyCustomBlocklist:
+			if err := json.Unmarshal(raw, &out.meta.CustomBlocklist); err != nil {
+				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
+			}
+		case KeyKomdigiConfig:
+			if err := json.Unmarshal(raw, &out.komdigiCfg); err != nil {
+				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
+			}
+		case KeyBlockPageConfig:
+			if err := json.Unmarshal(raw, &out.bpCfg); err != nil {
+				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
+			}
+			var overlay blockPageSnapshotOverlay
+			if err := json.Unmarshal(raw, &overlay); err != nil {
+				return compiledPolicyInput{}, fmt.Errorf("syncer: parse blockpage snapshot fields: %w", err)
+			}
+			out.meta.DefaultBlockIPv4 = overlay.DefaultBlockIPv4
+			out.meta.DefaultBlockIPv6 = overlay.DefaultBlockIPv6
+			if overlay.BlockTTL > 0 {
+				out.meta.BlockTTL = overlay.BlockTTL
+			}
+			out.hasBlockPage = true
+		case KeyUnboundConfig:
+			var check any
+			if err := json.Unmarshal(raw, &check); err != nil {
+				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
+			}
+		}
+	}
+
+	if strings.TrimSpace(out.komdigiCfg.Zone) == "" {
+		out.komdigiCfg.Zone = rpz.DefaultKomdigiZone
+	}
+	return out, nil
+}
+
+func (c *Coordinator) loadKomdigiConfig(ctx context.Context) (rpz.KomdigiConfig, error) {
+	cfg := rpz.DefaultKomdigiConfig()
+	pol, err := c.store.GetClusterPolicy(ctx, KeyKomdigiConfig)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return cfg, nil
+		}
+		return rpz.KomdigiConfig{}, fmt.Errorf("syncer: read %q: %w", KeyKomdigiConfig, err)
+	}
+	if err := json.Unmarshal([]byte(pol.PayloadJSON), &cfg); err != nil {
+		return rpz.KomdigiConfig{}, fmt.Errorf("syncer: parse %q: %w", KeyKomdigiConfig, err)
+	}
+	if strings.TrimSpace(cfg.Zone) == "" {
+		cfg.Zone = rpz.DefaultKomdigiZone
+	}
+	return cfg, nil
+}
+
+func (c *Coordinator) pullFromRPZPuller(ctx context.Context, zone string) (rpz.SyncResult, error) {
+	if c.bundle == nil {
+		return rpz.SyncResult{}, errors.New("syncer: pki bundle is required for cluster_mirror")
+	}
+
+	peers, err := c.store.ListPeers(ctx, false)
+	if err != nil {
+		return rpz.SyncResult{}, fmt.Errorf("syncer: list peers: %w", err)
+	}
+
+	now := time.Now().UTC()
+	var pullers []store.Peer
+	for _, p := range peers {
+		if p.Deleted || p.NodeID == "" || p.NodeID == c.mgr.SelfID() {
+			continue
+		}
+		if p.Role != string(config.RoleRPZPuller) || strings.TrimSpace(p.AdvertiseAddr) == "" {
+			continue
+		}
+		if c.mgr.ComputePeerStatus(p, now) != "online" {
+			continue
+		}
+		pullers = append(pullers, p)
+	}
+	if len(pullers) == 0 {
+		return rpz.SyncResult{}, errors.New("syncer: no online rpz_puller peer available for cluster_mirror")
+	}
+
+	var lastErr error
+	for _, puller := range pullers {
+		res, err := c.pullFromSinglePuller(ctx, puller, zone)
+		if err == nil {
+			return res, nil
+		}
+		lastErr = err
+	}
+	return rpz.SyncResult{}, fmt.Errorf("syncer: cluster_mirror pull failed: %w", lastErr)
+}
+
+func (c *Coordinator) pullFromSinglePuller(ctx context.Context, puller store.Peer, zone string) (rpz.SyncResult, error) {
+	tr, err := pki.NewPeerTransport(c.bundle, puller.NodeID, c.peerTimeout)
+	if err != nil {
+		return rpz.SyncResult{}, fmt.Errorf("peer %s transport: %w", puller.NodeID, err)
+	}
+	defer tr.CloseIdleConnections()
+
+	addr := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(puller.AdvertiseAddr), "https://"), "http://")
+	addr = strings.TrimSuffix(addr, "/")
+	endpoint := "https://" + addr + "/api/v1/internal/rpz/bundle?zone=" + url.QueryEscape(zone)
+
+	transferTimeout := c.peerTimeout
+	if transferTimeout < minBundleTransferTimeout {
+		transferTimeout = minBundleTransferTimeout
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, transferTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return rpz.SyncResult{}, fmt.Errorf("peer %s request: %w", puller.NodeID, err)
+	}
+
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   transferTimeout,
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return rpz.SyncResult{}, fmt.Errorf("peer %s get bundle: %w", puller.NodeID, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxMirrorErrorBytes))
+		return rpz.SyncResult{}, fmt.Errorf("peer %s bundle HTTP %d: %s", puller.NodeID, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	expectedSHA := strings.TrimSpace(resp.Header.Get("X-Deka-RPZ-SHA256"))
+	var serial uint32
+	if rawSerial := strings.TrimSpace(resp.Header.Get("X-Deka-RPZ-Serial")); rawSerial != "" {
+		parsed, err := strconv.ParseUint(rawSerial, 10, 32)
+		if err != nil {
+			return rpz.SyncResult{}, fmt.Errorf("peer %s invalid X-Deka-RPZ-Serial %q: %w", puller.NodeID, rawSerial, err)
+		}
+		serial = uint32(parsed)
+	}
+
+	return c.komdigi.ApplyMirroredBundle(ctx, zone, serial, expectedSHA, puller.NodeID, resp.Body)
+}
+
+func (c *Coordinator) readAppliedPolicyVersion(ctx context.Context) (int64, error) {
+	raw, ok, err := c.store.GetMeta(ctx, "applied_policy_version")
+	if err != nil {
+		return 0, fmt.Errorf("syncer: read applied_policy_version: %w", err)
+	}
+	if !ok || strings.TrimSpace(raw) == "" {
+		return 0, nil
+	}
+	ver, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("syncer: parse applied_policy_version %q: %w", raw, err)
+	}
+	return ver, nil
+}
+
+func (c *Coordinator) recordAudit(ctx context.Context, actor, target, action, auditTarget string, detail any) {
+	if c.store == nil || c.mgr == nil {
+		return
+	}
+	cleanActor := strings.TrimSpace(actor)
+	if cleanActor == "" {
+		cleanActor = "system"
+	}
+	actorRole := "operator"
+	if cleanActor == "system" {
+		actorRole = "admin"
+	} else if u, err := c.store.GetUserByUsername(ctx, cleanActor); err == nil && u.Role != "" {
+		actorRole = u.Role
+	}
+
+	detailBytes, err := json.Marshal(detail)
+	if err != nil || string(detailBytes) == "null" {
+		detailBytes = []byte("{}")
+	}
+	id, err := newUUIDv4()
+	if err != nil {
+		return
+	}
+
+	_ = c.store.InsertAuditLog(ctx, store.AuditLog{
+		ID:           id,
+		TS:           time.Now().UTC().Unix(),
+		Actor:        cleanActor,
+		ActorRole:    actorRole,
+		NodeID:       target,
+		Action:       action,
+		Target:       auditTarget,
+		DetailJSON:   string(detailBytes),
+		OriginNodeID: c.mgr.SelfID(),
+	})
+}
+
+func newUUIDv4() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate uuid: %w", err)
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}

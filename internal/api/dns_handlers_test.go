@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +38,7 @@ type mockEdgeDaemon struct {
 	ln       net.Listener
 
 	mu          sync.Mutex
+	reloadDelay time.Duration
 	reloadPaths []string
 	flushCount  int
 	snapVersion uint64
@@ -84,6 +86,12 @@ func (m *mockEdgeDaemon) serveConn(conn net.Conn) {
 
 	switch req.Cmd {
 	case "RELOAD_SNAPSHOT":
+		m.mu.Lock()
+		delay := m.reloadDelay
+		m.mu.Unlock()
+		if delay > 0 {
+			time.Sleep(delay)
+		}
 		m.mu.Lock()
 		m.reloadPaths = append(m.reloadPaths, req.Path)
 		m.snapVersion++
@@ -683,6 +691,23 @@ $ORIGIN 196.180.103.in-addr.arpa.
 		t.Fatalf("expected escaped script tag and sample domain in preview HTML: %s", bpResp.HTML)
 	}
 
+	// Partial nested config in blockpage/preview preserves DefaultConfig() fields (Title/Message).
+	partialBPReq := `{"config":{"brand_name":"Custom ISP"},"sample_domain":"partial.test"}`
+	resp, err = adminClient.Post("https://"+addr1+"/api/v1/cluster/blockpage/preview", "application/json", strings.NewReader(partialBPReq))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("partial blockpage preview failed: status=%v err=%v", resp, err)
+	}
+	var partialBPResp struct {
+		HTML string `json:"html"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&partialBPResp)
+	resp.Body.Close()
+	if !strings.Contains(partialBPResp.HTML, "Custom ISP") ||
+		!strings.Contains(partialBPResp.HTML, blockpage.DefaultConfig().Title) ||
+		!strings.Contains(partialBPResp.HTML, blockpage.DefaultConfig().Message) {
+		t.Fatalf("expected partial nested config to preserve default Title/Message: %s", partialBPResp.HTML)
+	}
+
 	// 5. Nil DNSServices returns clean 503 Service Unavailable (no panics).
 	srv1.SetDNSServices(nil)
 	for _, tc := range []struct {
@@ -708,4 +733,179 @@ $ORIGIN 196.180.103.in-addr.arpa.
 	}
 
 	_ = fmt.Sprintf("verified %s", addr2)
+}
+
+func TestSyncAllPendingSlowSyncAndGossipPushFailure(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	jwtSecret := []byte("0123456789abcdef0123456789abcdef")
+	shortPeerTimeout := 150 * time.Millisecond
+
+	// Node 1 (ns1).
+	n1Dir := filepath.Join(dir, "ns1")
+	st1, err := store.Open(filepath.Join(n1Dir, "deka-dns.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st1.Close()
+	_ = st1.SetMeta(ctx, "jwt_secret", string(jwtSecret))
+	_ = st1.SetMeta(ctx, "applied_policy_version", "0")
+	b1, err := pki.InitClusterCA(filepath.Join(n1Dir, "pki"), "c1", "ns1", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tls1, _ := pki.NewSNITLSConfig(b1, "", "")
+	ln1, err := tls.Listen("tcp", "127.0.0.1:0", tls1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln1.Close()
+	addr1 := ln1.Addr().String()
+
+	// Node 2 (ns2) with configurable gossip failure + sync-now call tracking + slow edge reload (> shortPeerTimeout).
+	n2Dir := filepath.Join(dir, "ns2")
+	st2, err := store.Open(filepath.Join(n2Dir, "deka-dns.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	_ = st2.SetMeta(ctx, "jwt_secret", string(jwtSecret))
+	_ = st2.SetMeta(ctx, "applied_policy_version", "0")
+	csr2, key2, _ := pki.GenerateNodeCSR("ns2", "127.0.0.1")
+	leaf2, _ := pki.SignNodeCSR(b1.CACertPEM, b1.CAKeyPEM, csr2, "ns2")
+	b2 := &pki.Bundle{CACertPEM: b1.CACertPEM, CAKeyPEM: b1.CAKeyPEM, NodeCertPEM: leaf2, NodeKeyPEM: key2, CASHA256: b1.CASHA256}
+	tls2, _ := pki.NewSNITLSConfig(b2, "", "")
+	ln2, err := tls.Listen("tcp", "127.0.0.1:0", tls2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln2.Close()
+	addr2 := ln2.Addr().String()
+
+	mgr1 := cluster.NewManager(st1, b1, "ns1", "c1", "ns1", addr1, config.RoleRPZPuller, shortPeerTimeout)
+	mgr2 := cluster.NewManager(st2, b2, "ns2", "c1", "ns2", addr2, config.RoleRPZMirror, shortPeerTimeout)
+
+	now := time.Now().UTC().Unix()
+	for _, st := range []*store.Store{st1, st2} {
+		_ = st.UpsertPeer(ctx, store.Peer{NodeID: "ns1", Name: "ns1", AdvertiseAddr: addr1, Role: string(config.RoleRPZPuller), Status: "online", LastSeenAt: now, UpdatedLamport: 1, UpdatedBy: "ns1"})
+		_ = st.UpsertPeer(ctx, store.Peer{NodeID: "ns2", Name: "ns2", AdvertiseAddr: addr2, Role: string(config.RoleRPZMirror), Status: "online", LastSeenAt: now, UpdatedLamport: 1, UpdatedBy: "ns1"})
+	}
+
+	edgeMock1 := startMockEdgeDaemon(t)
+	edgeMock2 := startMockEdgeDaemon(t)
+	edgeMock2.mu.Lock()
+	edgeMock2.reloadDelay = 250 * time.Millisecond // > shortPeerTimeout (150ms)
+	edgeMock2.mu.Unlock()
+
+	edgeClient1 := edge.NewClient(edgeMock1.sockPath, time.Second)
+	edgeClient2 := edge.NewClient(edgeMock2.sockPath, time.Second)
+	komdigi1 := rpz.NewKomdigiSyncer(n1Dir, "ns1", st1)
+	komdigi2 := rpz.NewKomdigiSyncer(n2Dir, "ns2", st2)
+	bp1, _ := blockpage.NewServer(blockpage.DefaultConfig())
+	bp2, _ := blockpage.NewServer(blockpage.DefaultConfig())
+	coord1 := syncer.NewCoordinator(n1Dir, st1, mgr1, b1, edgeClient1, komdigi1, bp1, shortPeerTimeout)
+	coord2 := syncer.NewCoordinator(n2Dir, st2, mgr2, b2, edgeClient2, komdigi2, bp2, shortPeerTimeout)
+
+	tm := auth.NewTokenManager(jwtSecret, time.Hour)
+	srv1, err := NewServer(st1, b1, tm, mgr1, shortPeerTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv2, err := NewServer(st2, b2, tm, mgr2, shortPeerTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv1.SetDNSServices(&DNSServices{Edge: edgeClient1, EdgeDNSAddr: "127.0.0.1:53", Komdigi: komdigi1, BlockPage: bp1, Syncer: coord1})
+	srv2.SetDNSServices(&DNSServices{Edge: edgeClient2, EdgeDNSAddr: "127.0.0.1:53", Komdigi: komdigi2, BlockPage: bp2, Syncer: coord2})
+
+	var failGossip atomic.Bool
+	var ns2SyncNowCalls atomic.Int32
+	ns2Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/internal/gossip" && failGossip.Load() {
+			writeError(w, http.StatusInternalServerError, "GOSSIP_REJECTED", "simulated gossip error")
+			return
+		}
+		if r.URL.Path == "/api/v1/local/sync-now" {
+			ns2SyncNowCalls.Add(1)
+		}
+		srv2.Handler().ServeHTTP(w, r)
+	})
+
+	hs1 := &http.Server{Handler: srv1.Handler()}
+	hs2 := &http.Server{Handler: ns2Handler}
+	go hs1.Serve(ln1)
+	go hs2.Serve(ln2)
+	defer hs1.Close()
+	defer hs2.Close()
+
+	jar, _ := cookiejar.New(nil)
+	adminClient := &http.Client{Jar: jar, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	resp, err := adminClient.Post("https://"+addr1+"/api/v1/auth/setup", "application/json", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("setup failed: status=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+	resp, _ = adminClient.Post("https://"+addr1+"/api/v1/auth/login", "application/json", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
+	resp.Body.Close()
+
+	// 1. Update policy without pre-gossip; failGossip=true must fail ns2 cleanly WITHOUT calling sync-now.
+	failGossip.Store(true)
+	putReq, _ := http.NewRequest(http.MethodPut, "https://"+addr1+"/api/v1/cluster/policies/"+syncer.KeyWhitelist, strings.NewReader(`["example.test"]`))
+	resp, err = adminClient.Do(putReq)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("put whitelist failed: status=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	resp, err = adminClient.Post("https://"+addr1+"/api/v1/cluster/sync-all-pending", "application/json", nil)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("sync-all-pending failed: status=%v err=%v", resp, err)
+	}
+	var resFailGossip ClusterSyncAllResponse
+	_ = json.NewDecoder(resp.Body).Decode(&resFailGossip)
+	resp.Body.Close()
+
+	if ns2SyncNowCalls.Load() != 0 {
+		t.Fatalf("expected sync-now NOT to be called on ns2 when gossip push failed, got %d calls", ns2SyncNowCalls.Load())
+	}
+	if len(resFailGossip.Synced) != 2 {
+		t.Fatalf("expected 2 entries in Synced (ns1 ok, ns2 failed), got %+v", resFailGossip)
+	}
+	var ns2Entry *syncer.SyncNodeResult
+	for i := range resFailGossip.Synced {
+		if resFailGossip.Synced[i].NodeID == "ns2" {
+			ns2Entry = &resFailGossip.Synced[i]
+		}
+	}
+	if ns2Entry == nil || ns2Entry.Status != "failed" || !strings.Contains(ns2Entry.Error, "gossip push failed") {
+		t.Fatalf("expected ns2 failed entry with gossip push error, got %+v", ns2Entry)
+	}
+
+	// 2. Clear failGossip: slow sync-now (250ms > 150ms peerTimeout) must succeed cleanly!
+	failGossip.Store(false)
+	resp, err = adminClient.Post("https://"+addr1+"/api/v1/cluster/sync-all-pending", "application/json", nil)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("sync-all-pending slow sync failed: status=%v err=%v", resp, err)
+	}
+	var resSlowSync ClusterSyncAllResponse
+	_ = json.NewDecoder(resp.Body).Decode(&resSlowSync)
+	resp.Body.Close()
+
+	if len(resSlowSync.Unreachable) != 0 || len(resSlowSync.Synced) != 1 || resSlowSync.Synced[0].NodeID != "ns2" || resSlowSync.Synced[0].Status != "ok" {
+		t.Fatalf("expected slow ns2 sync (> peerTimeout) to succeed cleanly and ns1 skipped, got %+v", resSlowSync)
+	}
+
+	// 3. When all peers are in_sync, sync-all-pending skips all peers without advancing lamport clock.
+	lamportBefore, _, _ := st1.GetMeta(ctx, "lamport_clock")
+	resp, err = adminClient.Post("https://"+addr1+"/api/v1/cluster/sync-all-pending", "application/json", nil)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("sync-all-pending noop failed: status=%v err=%v", resp, err)
+	}
+	var resNoop ClusterSyncAllResponse
+	_ = json.NewDecoder(resp.Body).Decode(&resNoop)
+	resp.Body.Close()
+	lamportAfter, _, _ := st1.GetMeta(ctx, "lamport_clock")
+	if len(resNoop.Skipped) != 2 || len(resNoop.Synced) != 0 || lamportBefore != lamportAfter {
+		t.Fatalf("expected all peers skipped without bumping lamport (%s -> %s), got %+v", lamportBefore, lamportAfter, resNoop)
+	}
 }

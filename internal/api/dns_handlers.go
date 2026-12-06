@@ -558,22 +558,40 @@ func (s *Server) handleClusterSyncAllPending(w http.ResponseWriter, r *http.Requ
 	}
 	claims, _ := auth.ClaimsFromContext(ctx)
 
-	var gossipPayloadBytes []byte
-	if lamport, lErr := s.store.NextLamport(ctx); lErr == nil {
-		if gossipState, sErr := s.store.ExportGossipState(ctx, 500); sErr == nil {
-			appliedSelf := int64(0)
-			if raw, ok, _ := s.store.GetMeta(ctx, "applied_policy_version"); ok {
-				appliedSelf, _ = strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
-			}
-			gossipPayloadBytes, _ = json.Marshal(cluster.GossipPayload{
-				SenderNodeID:               s.mgr.SelfID(),
-				SenderLamport:              lamport,
-				SenderEdgeVersion:          s.mgr.EdgeVersion(),
-				SenderAppliedPolicyVersion: appliedSelf,
-				State:                      gossipState,
+	var (
+		gossipOnce        sync.Once
+		gossipPayload     []byte
+		gossipBuildErr    error
+		getGossipPayload  = func() ([]byte, error) {
+			gossipOnce.Do(func() {
+				lamport, lErr := s.store.NextLamport(ctx)
+				if lErr != nil {
+					gossipBuildErr = fmt.Errorf("advance lamport for gossip push: %w", lErr)
+					return
+				}
+				gossipState, sErr := s.store.ExportGossipState(ctx, 500)
+				if sErr != nil {
+					gossipBuildErr = fmt.Errorf("export gossip state: %w", sErr)
+					return
+				}
+				appliedSelf := int64(0)
+				if raw, ok, _ := s.store.GetMeta(ctx, "applied_policy_version"); ok {
+					appliedSelf, _ = strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+				}
+				gossipPayload, gossipBuildErr = json.Marshal(cluster.GossipPayload{
+					SenderNodeID:               s.mgr.SelfID(),
+					SenderLamport:              lamport,
+					SenderEdgeVersion:          s.mgr.EdgeVersion(),
+					SenderAppliedPolicyVersion: appliedSelf,
+					State:                      gossipState,
+				})
 			})
+			return gossipPayload, gossipBuildErr
 		}
-	}
+	)
+
+	probeTimeout := s.peerTimeout * 2
+	syncBudget := max(s.peerTimeout*10, 30*time.Second)
 
 	type syncItem struct {
 		synced      *syncer.SyncNodeResult
@@ -586,11 +604,11 @@ func (s *Server) handleClusterSyncAllPending(w http.ResponseWriter, r *http.Requ
 		wg.Add(1)
 		go func(idx int, p store.Peer) {
 			defer wg.Done()
-			peerCtx, cancel := context.WithTimeout(ctx, s.peerTimeout*2)
-			defer cancel()
 
 			if p.NodeID == s.mgr.SelfID() {
-				diff, diffErr := svc.Syncer.PolicyDiff(peerCtx)
+				diffCtx, diffCancel := context.WithTimeout(ctx, probeTimeout)
+				diff, diffErr := svc.Syncer.PolicyDiff(diffCtx)
+				diffCancel()
 				if diffErr != nil {
 					items[idx] = syncItem{
 						synced: &syncer.SyncNodeResult{
@@ -605,7 +623,9 @@ func (s *Server) handleClusterSyncAllPending(w http.ResponseWriter, r *http.Requ
 					items[idx] = syncItem{skippedID: p.NodeID}
 					return
 				}
-				res, applyErr := svc.Syncer.ApplyLocalNow(peerCtx, claims.Username)
+				syncCtx, syncCancel := context.WithTimeout(ctx, syncBudget)
+				res, applyErr := svc.Syncer.ApplyLocalNow(syncCtx, claims.Username)
+				syncCancel()
 				if applyErr != nil && res.NodeID == "" {
 					res.NodeID = p.NodeID
 					res.Status = "failed"
@@ -615,8 +635,11 @@ func (s *Server) handleClusterSyncAllPending(w http.ResponseWriter, r *http.Requ
 				return
 			}
 
+			diffCtx, diffCancel := context.WithTimeout(ctx, probeTimeout)
 			var diff syncer.PolicyDiff
-			if diffErr := s.callPeerJSON(peerCtx, p, claims, http.MethodGet, "/api/v1/local/policy-diff", nil, &diff); diffErr != nil {
+			diffErr := s.callPeerJSON(diffCtx, p, claims, http.MethodGet, "/api/v1/local/policy-diff", nil, &diff)
+			diffCancel()
+			if diffErr != nil {
 				items[idx] = syncItem{
 					unreachable: &UnreachablePeer{
 						NodeID:        p.NodeID,
@@ -628,9 +651,44 @@ func (s *Server) handleClusterSyncAllPending(w http.ResponseWriter, r *http.Requ
 				return
 			}
 
-			if diff.TargetVersion < localTargetVer && len(gossipPayloadBytes) > 0 {
+			if diff.TargetVersion < localTargetVer {
+				payload, buildErr := getGossipPayload()
+				if buildErr != nil {
+					items[idx] = syncItem{
+						synced: &syncer.SyncNodeResult{
+							NodeID: p.NodeID,
+							Status: "failed",
+							Error:  buildErr.Error(),
+						},
+					}
+					return
+				}
+				gossipCtx, gossipCancel := context.WithTimeout(ctx, probeTimeout)
 				var gResp cluster.GossipResponse
-				_ = s.callPeerJSON(peerCtx, p, claims, http.MethodPost, "/api/v1/internal/gossip", gossipPayloadBytes, &gResp)
+				gossipErr := s.callPeerJSON(gossipCtx, p, claims, http.MethodPost, "/api/v1/internal/gossip", payload, &gResp)
+				gossipCancel()
+				if gossipErr != nil {
+					var httpErr *peerHTTPError
+					if errors.As(gossipErr, &httpErr) {
+						items[idx] = syncItem{
+							synced: &syncer.SyncNodeResult{
+								NodeID: p.NodeID,
+								Status: "failed",
+								Error:  fmt.Sprintf("gossip push failed: %s", httpErr.Error()),
+							},
+						}
+						return
+					}
+					items[idx] = syncItem{
+						unreachable: &UnreachablePeer{
+							NodeID:        p.NodeID,
+							Name:          p.Name,
+							AdvertiseAddr: p.AdvertiseAddr,
+							Error:         fmt.Sprintf("gossip push failed: %s", gossipErr.Error()),
+						},
+					}
+					return
+				}
 			}
 
 			if diff.SyncStatus != cluster.PolicyPendingSync && diff.AppliedVersion >= localTargetVer {
@@ -638,15 +696,18 @@ func (s *Server) handleClusterSyncAllPending(w http.ResponseWriter, r *http.Requ
 				return
 			}
 
+			syncCtx, syncCancel := context.WithTimeout(ctx, syncBudget)
 			var res syncer.SyncNodeResult
-			if syncErr := s.callPeerJSON(peerCtx, p, claims, http.MethodPost, "/api/v1/local/sync-now", nil, &res); syncErr != nil {
+			syncErr := s.callPeerJSON(syncCtx, p, claims, http.MethodPost, "/api/v1/local/sync-now", nil, &res)
+			syncCancel()
+			if syncErr != nil {
 				var httpErr *peerHTTPError
-				if errors.As(syncErr, &httpErr) {
+				if errors.As(syncErr, &httpErr) || errors.Is(syncErr, context.DeadlineExceeded) {
 					items[idx] = syncItem{
 						synced: &syncer.SyncNodeResult{
 							NodeID: p.NodeID,
 							Status: "failed",
-							Error:  httpErr.Error(),
+							Error:  syncErr.Error(),
 						},
 					}
 					return
@@ -747,9 +808,9 @@ func (s *Server) handleClusterReverseImportBind(w http.ResponseWriter, r *http.R
 }
 
 type blockPagePreviewRequest struct {
-	Config         *blockpage.Config `json:"config"`
-	SampleDomain   string            `json:"sample_domain"`
-	SampleClientIP string            `json:"sample_client_ip"`
+	Config         json.RawMessage `json:"config"`
+	SampleDomain   string          `json:"sample_domain"`
+	SampleClientIP string          `json:"sample_client_ip"`
 }
 
 func (s *Server) handleClusterBlockPagePreview(w http.ResponseWriter, r *http.Request) {
@@ -778,8 +839,12 @@ func (s *Server) handleClusterBlockPagePreview(w http.ResponseWriter, r *http.Re
 	}
 
 	cfg := blockpage.DefaultConfig()
-	if req.Config != nil {
-		cfg = *req.Config
+	rawConfig := bytes.TrimSpace(req.Config)
+	if len(rawConfig) > 0 && !bytes.Equal(rawConfig, []byte("null")) {
+		if err := json.Unmarshal(rawConfig, &cfg); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+			return
+		}
 	} else if err := json.Unmarshal(trimmed, &cfg); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
@@ -843,7 +908,6 @@ func (s *Server) callPeerJSON(
 
 	client := &http.Client{
 		Transport: tr,
-		Timeout:   s.peerTimeout,
 	}
 	resp, err := client.Do(req)
 	if err != nil {

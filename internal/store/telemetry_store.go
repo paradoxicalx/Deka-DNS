@@ -1109,7 +1109,11 @@ func buildHourRangeClauses(col string, fromTS, toTS int64) ([]string, []any) {
 }
 
 func normalizeDomainName(domain string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
+	d := strings.ToLower(strings.TrimSpace(domain))
+	if d == "." {
+		return "."
+	}
+	return strings.TrimSuffix(d, ".")
 }
 
 func escapeLike(s string) string {

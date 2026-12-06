@@ -51,7 +51,8 @@ type Server struct {
 	userMu   sync.Mutex
 	policyMu sync.Mutex
 
-	dnsSvc atomic.Pointer[DNSServices]
+	dnsSvc       atomic.Pointer[DNSServices]
+	telemetrySvc atomic.Pointer[TelemetryServices]
 }
 
 // NewServer constructs an API Server wired with authentication, RBAC, mTLS proxy,
@@ -130,6 +131,18 @@ func (s *Server) registerRoutes() {
 	s.localMux.Handle("POST /api/v1/local/unbound/apply", requireOperator(http.HandlerFunc(s.handleLocalUnboundApply)))
 	s.localMux.Handle("POST /api/v1/local/unbound/rollback/{id}", requireOperator(http.HandlerFunc(s.handleLocalUnboundRollback)))
 	s.localMux.Handle("POST /api/v1/local/unbound/flush", requireOperator(http.HandlerFunc(s.handleLocalUnboundFlush)))
+
+	// Telemetry, Explorer, Live WebSocket, and Alerting local endpoints.
+	s.localMux.Handle("GET /api/v1/local/metrics", requireViewer(http.HandlerFunc(s.handleLocalMetrics)))
+	s.localMux.Handle("GET /api/v1/local/telemetry/summary", requireViewer(http.HandlerFunc(s.handleLocalTelemetrySummary)))
+	s.localMux.Handle("GET /api/v1/local/telemetry/domains", requireViewer(http.HandlerFunc(s.handleLocalTelemetryDomains)))
+	s.localMux.Handle("GET /api/v1/local/telemetry/domains/{domain}", requireViewer(http.HandlerFunc(s.handleLocalTelemetryDomainDetail)))
+	s.localMux.Handle("GET /api/v1/local/telemetry/queries", requireViewer(http.HandlerFunc(s.handleLocalTelemetryQueries)))
+	s.localMux.Handle("GET /api/v1/local/telemetry/export", requireViewer(http.HandlerFunc(s.handleLocalTelemetryExport)))
+	s.localMux.Handle("GET /api/v1/local/ws/queries", requireViewer(http.HandlerFunc(s.handleLocalWSQueries)))
+	s.localMux.Handle("GET /api/v1/local/alerts", requireViewer(http.HandlerFunc(s.handleLocalAlerts)))
+	s.localMux.Handle("POST /api/v1/local/alerts/ack/{id}", requireOperator(http.HandlerFunc(s.handleLocalAlertAck)))
+
 	s.localMux.HandleFunc("/", s.handleNotFoundJSON)
 
 	// Authenticated API router wrapped by auth.Authenticate.
@@ -151,6 +164,17 @@ func (s *Server) registerRoutes() {
 	authedMux.Handle("POST /api/v1/cluster/rpz/import-preview", requireOperator(http.HandlerFunc(s.handleClusterRPZImportPreview)))
 	authedMux.Handle("POST /api/v1/cluster/reverse/import-bind", requireOperator(http.HandlerFunc(s.handleClusterReverseImportBind)))
 	authedMux.Handle("POST /api/v1/cluster/blockpage/preview", requireOperator(http.HandlerFunc(s.handleClusterBlockPagePreview)))
+
+	// Telemetry Explorer & Alerting cluster endpoints.
+	authedMux.Handle("GET /api/v1/cluster/telemetry/summary", requireViewer(http.HandlerFunc(s.handleClusterTelemetrySummary)))
+	authedMux.Handle("GET /api/v1/cluster/telemetry/domains", requireViewer(http.HandlerFunc(s.handleClusterTelemetryDomains)))
+	authedMux.Handle("GET /api/v1/cluster/telemetry/queries", requireViewer(http.HandlerFunc(s.handleClusterTelemetryQueries)))
+	authedMux.Handle("GET /api/v1/cluster/telemetry/export", requireViewer(http.HandlerFunc(s.handleClusterTelemetryExport)))
+	authedMux.Handle("GET /api/v1/cluster/alerts", requireViewer(http.HandlerFunc(s.handleClusterAlerts)))
+
+	authedMux.Handle("POST /api/v1/cluster/telemetry/quick-action", requireOperator(http.HandlerFunc(s.handleClusterTelemetryQuickAction)))
+	authedMux.Handle("POST /api/v1/cluster/alerts/ack/{id}", requireOperator(http.HandlerFunc(s.handleClusterAlertAck)))
+	authedMux.Handle("POST /api/v1/cluster/alerts/test-webhook", requireOperator(http.HandlerFunc(s.handleClusterAlertTestWebhook)))
 
 	authedMux.Handle("POST /api/v1/cluster/join-tokens", requireAdmin(http.HandlerFunc(s.handleCreateJoinToken)))
 	authedMux.Handle("GET /api/v1/cluster/join-tokens", requireAdmin(http.HandlerFunc(s.handleListJoinTokens)))

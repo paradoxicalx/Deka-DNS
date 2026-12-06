@@ -93,6 +93,7 @@ async fn run_udp_loop(
 
     loop {
         tokio::select! {
+            biased;
             _ = wait_for_shutdown(&mut shutdown) => {
                 break;
             }
@@ -119,7 +120,11 @@ async fn run_udp_loop(
                     },
                     Err(err) => {
                         tracing::warn!("udp recv_from error: {err}");
-                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        tokio::select! {
+                            biased;
+                            _ = wait_for_shutdown(&mut shutdown) => break,
+                            _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+                        }
                     }
                 }
             }
@@ -140,6 +145,7 @@ async fn run_tcp_loop(
 
     loop {
         tokio::select! {
+            biased;
             _ = wait_for_shutdown(&mut shutdown) => {
                 break;
             }
@@ -162,7 +168,11 @@ async fn run_tcp_loop(
                     },
                     Err(err) => {
                         tracing::warn!("tcp accept error: {err}");
-                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        tokio::select! {
+                            biased;
+                            _ = wait_for_shutdown(&mut shutdown) => break,
+                            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                        }
                     }
                 }
             }
@@ -185,8 +195,8 @@ async fn handle_tcp_connection(
         let mut len_buf = [0u8; 2];
         let read_len = tokio::select! {
             biased;
-            res = tokio::time::timeout(TCP_IDLE_TIMEOUT, stream.read_exact(&mut len_buf)) => res,
             _ = wait_for_shutdown(&mut shutdown) => break,
+            res = tokio::time::timeout(TCP_IDLE_TIMEOUT, stream.read_exact(&mut len_buf)) => res,
         };
         match read_len {
             Ok(Ok(_)) => {}
@@ -201,8 +211,8 @@ async fn handle_tcp_connection(
         let mut query_buf = vec![0u8; msg_len];
         let read_payload = tokio::select! {
             biased;
-            res = tokio::time::timeout(TCP_IDLE_TIMEOUT, stream.read_exact(&mut query_buf)) => res,
             _ = wait_for_shutdown(&mut shutdown) => break,
+            res = tokio::time::timeout(TCP_IDLE_TIMEOUT, stream.read_exact(&mut query_buf)) => res,
         };
         match read_payload {
             Ok(Ok(_)) => {}
@@ -217,11 +227,18 @@ async fn handle_tcp_connection(
             break;
         };
 
-        if stream.write_all(&resp_len.to_be_bytes()).await.is_err()
-            || stream.write_all(&resp).await.is_err()
-            || stream.flush().await.is_err()
-        {
-            break;
+        let write_res = tokio::select! {
+            biased;
+            _ = wait_for_shutdown(&mut shutdown) => break,
+            res = tokio::time::timeout(TCP_IDLE_TIMEOUT, async {
+                stream.write_all(&resp_len.to_be_bytes()).await?;
+                stream.write_all(&resp).await?;
+                stream.flush().await
+            }) => res,
+        };
+        match write_res {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) | Err(_) => break,
         }
     }
 }

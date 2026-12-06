@@ -1,10 +1,9 @@
-use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ahash::{AHashMap, AHasher};
+use ahash::{AHashMap, RandomState};
 use arc_swap::ArcSwap;
 
 use crate::snapshot::RrlConfig;
@@ -40,6 +39,7 @@ struct TokenBucket {
 pub struct RrlLimiter {
     config: ArcSwap<RrlConfig>,
     shards: Vec<Mutex<AHashMap<BucketKey, TokenBucket>>>,
+    shard_hasher: RandomState,
     slip_counter: AtomicU64,
     max_entries_per_shard: usize,
 }
@@ -57,6 +57,7 @@ impl RrlLimiter {
         Self {
             config: ArcSwap::from_pointee(config),
             shards,
+            shard_hasher: RandomState::new(),
             slip_counter: AtomicU64::new(0),
             max_entries_per_shard: max_entries_per_shard.max(1),
         }
@@ -84,7 +85,7 @@ impl RrlLimiter {
         let allowed = match (ip_limit, prefix_limit) {
             (None, None) => true,
             (Some((key, qps)), None) | (None, Some((key, qps))) => {
-                let shard = shard_index(&key);
+                let shard = self.shard_index(&key);
                 let mut map = self.shards[shard].lock().unwrap_or_else(|e| e.into_inner());
                 let bucket = refill_or_insert(
                     &mut map,
@@ -122,8 +123,8 @@ impl RrlLimiter {
         capacity: f64,
         now: Instant,
     ) -> bool {
-        let s_ip = shard_index(&ip_key);
-        let s_pfx = shard_index(&pfx_key);
+        let s_ip = self.shard_index(&ip_key);
+        let s_pfx = self.shard_index(&pfx_key);
 
         if s_ip == s_pfx {
             let mut map = self.shards[s_ip].lock().unwrap_or_else(|e| e.into_inner());
@@ -208,12 +209,20 @@ impl RrlLimiter {
         if is_tcp || slip_ratio == 0 {
             return RrlDecision::Drop;
         }
-        let n = self.slip_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        let n = self
+            .slip_counter
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
         if n.is_multiple_of(u64::from(slip_ratio)) {
             RrlDecision::SlipTruncate
         } else {
             RrlDecision::Drop
         }
+    }
+
+    #[inline]
+    fn shard_index(&self, key: &BucketKey) -> usize {
+        (self.shard_hasher.hash_one(key) as usize) & (NUM_SHARDS - 1)
     }
 }
 
@@ -262,13 +271,6 @@ fn mask_v6(addr: Ipv6Addr, prefix_len: u8) -> u128 {
     } else {
         bits & (!0u128 << (128 - len))
     }
-}
-
-#[inline]
-fn shard_index(key: &BucketKey) -> usize {
-    let mut hasher = AHasher::default();
-    key.hash(&mut hasher);
-    (hasher.finish() as usize) & (NUM_SHARDS - 1)
 }
 
 fn refill_or_insert(

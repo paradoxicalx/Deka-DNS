@@ -119,8 +119,19 @@ impl PolicyTable {
                     insert_prefix(&mut table.v4_nodes, masked, v4net.prefix_len(), policy_idx);
                 }
                 IpNet::V6(v6net) => {
-                    let masked = u128::from(v6net.network());
-                    insert_prefix(&mut table.v6_nodes, masked, v6net.prefix_len(), policy_idx);
+                    if v6net.addr().to_ipv4_mapped().is_some() {
+                        let Some(v4) = v6net.network().to_ipv4_mapped() else {
+                            return Err(format!(
+                                "invalid IPv4-mapped IPv6 CIDR {:?}: prefix length must be >= 96",
+                                spec.cidr
+                            ));
+                        };
+                        let v4_prefix = v6net.prefix_len().saturating_sub(96);
+                        insert_prefix(&mut table.v4_nodes, u32::from(v4), v4_prefix, policy_idx);
+                    } else {
+                        let masked = u128::from(v6net.network());
+                        insert_prefix(&mut table.v6_nodes, masked, v6net.prefix_len(), policy_idx);
+                    }
                 }
             }
         }
@@ -384,5 +395,40 @@ mod tests {
         let mut bad_v6 = base_spec("10.0.0.0/8", "bad-v6");
         bad_v6.block_ipv6 = Some("not::an::ip".into());
         assert!(PolicyTable::compile(&[bad_v6]).is_err());
+    }
+
+    #[test]
+    fn normalizes_valid_v4_mapped_v6_cidrs_and_rejects_short_mapped_prefix() {
+        let specs = vec![
+            base_spec("::ffff:192.168.77.99/120", "mapped-pppoe"),
+            base_spec("::ffff:10.0.0.1/128", "mapped-host"),
+        ];
+        let table = PolicyTable::compile(&specs).unwrap();
+
+        assert_eq!(
+            table
+                .lookup("192.168.77.5".parse().unwrap())
+                .unwrap()
+                .group_name,
+            "mapped-pppoe"
+        );
+        assert_eq!(
+            table
+                .lookup("::ffff:192.168.77.5".parse().unwrap())
+                .unwrap()
+                .group_name,
+            "mapped-pppoe"
+        );
+        assert_eq!(
+            table
+                .lookup("10.0.0.1".parse().unwrap())
+                .unwrap()
+                .group_name,
+            "mapped-host"
+        );
+
+        assert!(
+            PolicyTable::compile(&[base_spec("::ffff:192.168.77.0/80", "bad-mapped")]).is_err()
+        );
     }
 }

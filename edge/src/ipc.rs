@@ -173,6 +173,7 @@ impl IpcServer {
 
         loop {
             tokio::select! {
+                biased;
                 _ = wait_for_shutdown(&mut shutdown) => {
                     break;
                 }
@@ -190,7 +191,11 @@ impl IpcServer {
                         }
                         Err(err) => {
                             tracing::warn!("ipc accept error: {err}");
-                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            tokio::select! {
+                                biased;
+                                _ = wait_for_shutdown(&mut shutdown) => break,
+                                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                            }
                         }
                     }
                 }
@@ -236,8 +241,8 @@ async fn handle_connection(
     loop {
         let read_res = tokio::select! {
             biased;
-            res = read_line_bounded(&mut reader, MAX_IPC_LINE_BYTES) => res,
             _ = wait_for_shutdown(&mut shutdown) => break,
+            res = read_line_bounded(&mut reader, MAX_IPC_LINE_BYTES) => res,
         };
 
         let line = match read_res {

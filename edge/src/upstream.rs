@@ -86,7 +86,7 @@ impl UpstreamClient {
             let mut buf = vec![0u8; 65535];
             loop {
                 let n = sock.recv(&mut buf).await?;
-                if n >= 12 && buf[0] == req_id[0] && buf[1] == req_id[1] {
+                if n >= 12 && buf[0] == req_id[0] && buf[1] == req_id[1] && (buf[2] & 0x80) != 0 {
                     buf.truncate(n);
                     return Ok::<Vec<u8>, UpstreamError>(buf);
                 }
@@ -130,6 +130,11 @@ impl UpstreamClient {
             if resp[0] != req_id[0] || resp[1] != req_id[1] {
                 return Err(UpstreamError::InvalidResponse(
                     "TCP DNS response ID mismatch",
+                ));
+            }
+            if (resp[2] & 0x80) == 0 {
+                return Err(UpstreamError::InvalidResponse(
+                    "TCP DNS response missing QR=1 bit",
                 ));
             }
             Ok(resp)
@@ -279,5 +284,58 @@ mod tests {
             UpstreamClient::new(silent.local_addr().unwrap(), Duration::from_millis(50));
         let err = silent_client.forward(&query_wire).await.unwrap_err();
         assert!(matches!(err, UpstreamError::Timeout));
+    }
+
+    #[tokio::test]
+    async fn ignores_qr0_udp_packet_and_rejects_qr0_tcp_response() {
+        let udp_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = udp_sock.local_addr().unwrap();
+        let tcp_listener = TcpListener::bind(addr).await.unwrap();
+
+        let udp_task = tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            let (n, peer) = udp_sock.recv_from(&mut buf).await.unwrap();
+            // First echo back the QR=0 query itself (matching ID, QR=0) -> must be ignored.
+            udp_sock.send_to(&buf[..n], peer).await.unwrap();
+
+            // Then send a real TC=1 QR=1 response to trigger TCP fallback.
+            let req = Message::from_vec(&buf[..n]).unwrap();
+            let mut tc_resp = Message::response(req.metadata.id, OpCode::Query);
+            tc_resp.metadata.truncation = true;
+            tc_resp.add_query(req.queries[0].clone());
+            udp_sock
+                .send_to(&tc_resp.to_vec().unwrap(), peer)
+                .await
+                .unwrap();
+        });
+
+        let tcp_task = tokio::spawn(async move {
+            let (mut stream, _) = tcp_listener.accept().await.unwrap();
+            let mut len_buf = [0u8; 2];
+            stream.read_exact(&mut len_buf).await.unwrap();
+            let qlen = u16::from_be_bytes(len_buf) as usize;
+            let mut qbuf = vec![0u8; qlen];
+            stream.read_exact(&mut qbuf).await.unwrap();
+
+            // Echo QR=0 query bytes back over TCP -> must fail with InvalidResponse.
+            stream.write_all(&len_buf).await.unwrap();
+            stream.write_all(&qbuf).await.unwrap();
+            stream.flush().await.unwrap();
+        });
+
+        let mut query = Message::query();
+        query.metadata.id = 0x5151;
+        query.add_query(Query::query(
+            Name::from_ascii("qr0-check.example.").unwrap(),
+            RecordType::A,
+        ));
+        let query_wire = query.to_vec().unwrap();
+
+        let client = UpstreamClient::new(addr, Duration::from_secs(2));
+        let err = client.forward(&query_wire).await.unwrap_err();
+        assert!(matches!(err, UpstreamError::InvalidResponse(_)));
+
+        udp_task.await.unwrap();
+        tcp_task.await.unwrap();
     }
 }

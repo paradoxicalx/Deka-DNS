@@ -1,8 +1,7 @@
-use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use ahash::{AHashMap, AHasher};
+use ahash::{AHashMap, RandomState};
 
 const NUM_SHARDS: usize = 64;
 
@@ -47,6 +46,7 @@ struct CacheEntry {
 #[derive(Debug)]
 pub struct L1Cache {
     shards: Vec<Mutex<AHashMap<CacheKey, CacheEntry>>>,
+    shard_hasher: RandomState,
     shard_cap: usize,
     serve_stale_window: Duration,
 }
@@ -64,15 +64,14 @@ impl L1Cache {
             .collect();
         Self {
             shards,
+            shard_hasher: RandomState::new(),
             shard_cap,
             serve_stale_window: Duration::from_secs(serve_stale_secs),
         }
     }
 
     fn shard_index(&self, key: &CacheKey) -> usize {
-        let mut hasher = AHasher::default();
-        key.hash(&mut hasher);
-        (hasher.finish() as usize) % NUM_SHARDS
+        (self.shard_hasher.hash_one(key) as usize) % NUM_SHARDS
     }
 
     /// Returns a fresh (non-expired) cached entry with decremented remaining TTL.
@@ -119,11 +118,14 @@ impl L1Cache {
         }
     }
 
-    /// Inserts a DNS response into the cache unless `ttl_secs == 0`.
+    /// Inserts a DNS response into the cache unless `ttl_secs == 0` or `now + ttl_secs` overflows.
     pub fn insert(&self, key: CacheKey, wire: Vec<u8>, ttl_secs: u32, now: Instant) {
         if ttl_secs == 0 || self.shard_cap == 0 {
             return;
         }
+        let Some(expires_at) = now.checked_add(Duration::from_secs(u64::from(ttl_secs))) else {
+            return;
+        };
         let mut shard = self.shards[self.shard_index(&key)]
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -153,7 +155,7 @@ impl L1Cache {
             CacheEntry {
                 wire,
                 inserted_at: now,
-                expires_at: now + Duration::from_secs(u64::from(ttl_secs)),
+                expires_at,
             },
         );
     }

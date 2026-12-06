@@ -73,7 +73,15 @@ impl SuffixTrieBuilder {
             return;
         }
         let trimmed = domain.trim();
-        let stripped = trimmed.strip_prefix("*.").unwrap_or(trimmed);
+        let stripped = match trimmed.strip_prefix("*.") {
+            Some(rest) => {
+                if rest.starts_with(char::is_whitespace) {
+                    return;
+                }
+                rest
+            }
+            None => trimmed,
+        };
         let Some(norm) = normalize_domain(stripped) else {
             return;
         };
@@ -422,5 +430,28 @@ mod tests {
         assert_eq!(trie.lookup("example.com"), None);
         assert_eq!(trie.lookup(""), None);
         assert_eq!(trie.lookup("."), None);
+    }
+
+    #[test]
+    fn rejects_wildcard_whitespace_and_checks_no_rule_fallback_and_exhausted_oversized_label() {
+        let mut b = SuffixTrieBuilder::new();
+        b.insert("*. bad.com", 99);
+        b.insert("*.\tbad.com", 98);
+        assert_eq!(b.clone().build().len(), 0);
+
+        b.insert("bad.com", 1);
+        b.insert("a.b.bad.com", 2);
+        let trie = b.build();
+
+        assert_eq!(trie.len(), 2);
+        assert_eq!(trie.lookup("bad.com"), Some(1));
+        assert_eq!(trie.lookup("b.bad.com"), Some(1));
+        assert_eq!(trie.lookup("other.b.bad.com"), Some(1));
+        assert_eq!(trie.lookup("a.b.bad.com"), Some(2));
+        assert_eq!(trie.lookup("sub.a.b.bad.com"), Some(2));
+
+        // Exhausted mismatch on "other" followed by >63B label must still return None.
+        let long_label = "x".repeat(64);
+        assert_eq!(trie.lookup(&format!("{long_label}.other.bad.com")), None);
     }
 }

@@ -13,6 +13,35 @@ enum ZoneKind {
     Ipv6,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ZonePrefix {
+    Ipv4 { octets: [u8; 4], len: usize },
+    Ipv6 { network: u128, prefix_bits: u8 },
+}
+
+impl ZonePrefix {
+    fn contains(self, ip: IpAddr) -> bool {
+        match (self, ip) {
+            (Self::Ipv4 { octets, len }, IpAddr::V4(v4)) => v4.octets()[..len] == octets[..len],
+            (
+                Self::Ipv6 {
+                    network,
+                    prefix_bits,
+                },
+                IpAddr::V6(v6),
+            ) => {
+                if prefix_bits == 0 {
+                    true
+                } else {
+                    let mask = !0u128 << (128 - prefix_bits);
+                    (u128::from(v6) & mask) == network
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct CompiledGlue {
     ipv4: Vec<Ipv4Addr>,
@@ -68,9 +97,14 @@ impl ReverseEngine {
 
     /// Compiles and validates [`ReverseZoneSpec`] definitions, sorted by longest zone suffix first.
     pub fn compile(specs: &[ReverseZoneSpec]) -> Result<Self, String> {
+        let mut seen_zones = HashSet::with_capacity(specs.len());
         let mut zones = Vec::with_capacity(specs.len());
         for spec in specs {
-            zones.push(compile_zone(spec)?);
+            let zone = compile_zone(spec)?;
+            if !seen_zones.insert(zone.zone_name.clone()) {
+                return Err(format!("duplicate reverse zone {}", zone.zone_name));
+            }
+            zones.push(zone);
         }
         zones.sort_by(|a, b| {
             b.zone_name
@@ -171,7 +205,7 @@ impl ReverseEngine {
 
 fn compile_zone(spec: &ReverseZoneSpec) -> Result<CompiledReverseZone, String> {
     let zone_name = parse_fqdn_name(&spec.zone, "reverse zone")?;
-    let kind = classify_reverse_zone(&zone_name)?;
+    let (kind, zone_prefix) = classify_reverse_zone(&zone_name)?;
 
     let mname = parse_fqdn_name(&spec.soa.mname, "SOA mname")?;
     let rname = parse_fqdn_name(&spec.soa.rname, "SOA rname")?;
@@ -250,6 +284,11 @@ fn compile_zone(spec: &ReverseZoneSpec) -> Result<CompiledReverseZone, String> {
                 ));
             }
         }
+        if !zone_prefix.contains(ip) {
+            return Err(format!(
+                "override IP {ip} is outside reverse zone {zone_name}"
+            ));
+        }
         let target = parse_fqdn_name(raw_target, "override PTR target")?;
         overrides.insert(ip, target);
     }
@@ -289,17 +328,29 @@ fn parse_fqdn_name(raw: &str, context: &str) -> Result<Name, String> {
     Ok(name)
 }
 
-fn classify_reverse_zone(zone_name: &Name) -> Result<ZoneKind, String> {
+fn classify_reverse_zone(zone_name: &Name) -> Result<(ZoneKind, ZonePrefix), String> {
     let labels: Vec<&[u8]> = zone_name.iter().collect();
     if labels.len() >= 3
         && labels[labels.len() - 2] == b"in-addr"
         && labels[labels.len() - 1] == b"arpa"
     {
         let prefix = &labels[..labels.len() - 2];
-        if prefix.len() > 4 || prefix.iter().any(|l| parse_u8_label(l).is_none()) {
+        if prefix.len() > 4 {
             return Err(format!("invalid IPv4 reverse zone {zone_name}"));
         }
-        return Ok(ZoneKind::Ipv4);
+        let mut octets = [0u8; 4];
+        for (idx, lbl) in prefix.iter().rev().enumerate() {
+            let octet = parse_u8_label(lbl)
+                .ok_or_else(|| format!("invalid IPv4 reverse zone {zone_name}"))?;
+            octets[idx] = octet;
+        }
+        return Ok((
+            ZoneKind::Ipv4,
+            ZonePrefix::Ipv4 {
+                octets,
+                len: prefix.len(),
+            },
+        ));
     }
 
     if labels.len() >= 3
@@ -307,14 +358,27 @@ fn classify_reverse_zone(zone_name: &Name) -> Result<ZoneKind, String> {
         && labels[labels.len() - 1] == b"arpa"
     {
         let prefix = &labels[..labels.len() - 2];
-        if prefix.len() > 32
-            || prefix
-                .iter()
-                .any(|l| l.len() != 1 || !l[0].is_ascii_hexdigit())
-        {
+        if prefix.len() > 32 {
             return Err(format!("invalid IPv6 reverse zone {zone_name}"));
         }
-        return Ok(ZoneKind::Ipv6);
+        let mut network: u128 = 0;
+        for (idx, lbl) in prefix.iter().rev().enumerate() {
+            if lbl.len() != 1 || !lbl[0].is_ascii_hexdigit() {
+                return Err(format!("invalid IPv6 reverse zone {zone_name}"));
+            }
+            let nibble = (lbl[0] as char)
+                .to_digit(16)
+                .ok_or_else(|| format!("invalid IPv6 reverse zone {zone_name}"))?
+                as u128;
+            network |= nibble << (124 - idx * 4);
+        }
+        return Ok((
+            ZoneKind::Ipv6,
+            ZonePrefix::Ipv6 {
+                network,
+                prefix_bits: (prefix.len() * 4) as u8,
+            },
+        ));
     }
 
     Err(format!(
@@ -758,5 +822,35 @@ mod tests {
                 )
                 .is_none()
         );
+    }
+
+    #[test]
+    fn rejects_duplicate_zone_names_and_out_of_zone_overrides() {
+        let z1 = deka_zone();
+        let mut z2 = deka_zone();
+        z2.zone = "196.180.103.IN-ADDR.ARPA".into();
+        let dup_err = ReverseEngine::compile(&[z1, z2]).unwrap_err();
+        assert!(dup_err.contains("duplicate reverse zone"), "{dup_err}");
+
+        let mut out_v4 = deka_zone();
+        out_v4
+            .overrides
+            .insert("103.180.197.10".into(), "wrong-subnet.deka.net.id.".into());
+        let out_v4_err = ReverseEngine::compile(&[out_v4]).unwrap_err();
+        assert!(out_v4_err.contains("outside reverse zone"), "{out_v4_err}");
+
+        let mut v6_overrides = HashMap::new();
+        v6_overrides.insert("2001:db9::1".into(), "wrong-v6.deka.net.id.".into());
+        let out_v6 = ReverseZoneSpec {
+            zone: "8.b.d.0.1.0.0.2.ip6.arpa.".into(),
+            ttl: 3600,
+            soa: deka_zone().soa,
+            ns_records: vec!["ns.deka.net.id.".into()],
+            glue: vec![],
+            auto_ptr_template: None,
+            overrides: v6_overrides,
+        };
+        let out_v6_err = ReverseEngine::compile(&[out_v6]).unwrap_err();
+        assert!(out_v6_err.contains("outside reverse zone"), "{out_v6_err}");
     }
 }

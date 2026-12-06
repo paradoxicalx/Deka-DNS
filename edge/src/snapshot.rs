@@ -284,8 +284,15 @@ pub fn decode_snapshot_reader<R: Read, F: FnMut(&str)>(
         )));
     }
 
-    let mut payload_buf = vec![0u8; header.payload_len as usize];
-    read_exact_or_truncated(&mut reader, &mut payload_buf)?;
+    let expected_len = header.payload_len as usize;
+    let mut payload_buf = Vec::new();
+    reader
+        .by_ref()
+        .take(u64::from(header.payload_len))
+        .read_to_end(&mut payload_buf)?;
+    if payload_buf.len() != expected_len {
+        return Err(SnapshotError::TruncatedPayload);
+    }
 
     let actual_sha: [u8; 32] = Sha256::digest(&payload_buf).into();
     if actual_sha != header.payload_sha256 {
@@ -359,6 +366,17 @@ fn read_exact_or_truncated<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<()
     }
 }
 
+#[derive(Debug)]
+struct PayloadLimitExceeded(u64);
+
+impl fmt::Display for PayloadLimitExceeded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "uncompressed payload exceeds max {} bytes", self.0)
+    }
+}
+
+impl std::error::Error for PayloadLimitExceeded {}
+
 struct CappedStreamReader<R> {
     inner: R,
     read_bytes: u64,
@@ -389,7 +407,7 @@ impl<R: Read> Read for CappedStreamReader<R> {
             }
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("uncompressed payload exceeds max {} bytes", self.max_bytes),
+                PayloadLimitExceeded(self.max_bytes),
             ));
         }
 
@@ -403,8 +421,10 @@ impl<R: Read> Read for CappedStreamReader<R> {
 }
 
 fn map_stream_read_err(err: io::Error, is_compressed: bool) -> SnapshotError {
-    if err.kind() == io::ErrorKind::InvalidData
-        && err.to_string().contains("uncompressed payload exceeds max")
+    if err
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<PayloadLimitExceeded>())
+        .is_some()
     {
         return SnapshotError::InvalidFormat(err.to_string());
     }
@@ -451,9 +471,18 @@ fn decode_payload_stream<R: Read, F: FnMut(&str)>(
     let mut line = String::new();
     for _ in 0..rpz_count {
         line.clear();
-        let n = reader
-            .read_line(&mut line)
-            .map_err(|e| map_stream_read_err(e, is_compressed))?;
+        let n = reader.read_line(&mut line).map_err(|e| {
+            if e.get_ref()
+                .and_then(|inner| inner.downcast_ref::<PayloadLimitExceeded>())
+                .is_some()
+            {
+                SnapshotError::InvalidFormat(e.to_string())
+            } else if e.kind() == io::ErrorKind::InvalidData {
+                SnapshotError::InvalidFormat(format!("invalid UTF-8 in RPZ domain list: {e}"))
+            } else {
+                map_stream_read_err(e, is_compressed)
+            }
+        })?;
         if n == 0 {
             return Err(SnapshotError::TruncatedPayload);
         }
@@ -675,6 +704,42 @@ mod tests {
         let mut payload = encode_payload(&sample_meta(), &["one.test"]).unwrap();
         payload.extend_from_slice(b"extra.test\n");
         let wrapped = wrap_payload_bytes(1, 1, 1, 0, &payload);
+        assert!(matches!(
+            decode_snapshot_reader(wrapped.as_slice(), |_| {}),
+            Err(SnapshotError::InvalidFormat(_))
+        ));
+    }
+
+    #[test]
+    fn truncated_stream_with_huge_header_payload_len_fails_fast_without_huge_alloc() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&SNAPSHOT_MAGIC);
+        raw.extend_from_slice(&SNAPSHOT_FORMAT_VERSION.to_be_bytes());
+        raw.extend_from_slice(&0u16.to_be_bytes());
+        raw.extend_from_slice(&1u64.to_be_bytes());
+        raw.extend_from_slice(&1u32.to_be_bytes());
+        raw.extend_from_slice(&1u64.to_be_bytes());
+        raw.extend_from_slice(&500_000_000u32.to_be_bytes());
+        raw.extend_from_slice(&[0u8; 32]);
+        raw.extend_from_slice(b"short-10b!");
+
+        assert!(matches!(
+            decode_snapshot_reader(raw.as_slice(), |_| {}),
+            Err(SnapshotError::TruncatedPayload)
+        ));
+    }
+
+    #[test]
+    fn invalid_utf8_in_rpz_list_returns_invalid_format() {
+        let meta_bytes = serde_json::to_vec(&sample_meta()).unwrap();
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&(meta_bytes.len() as u32).to_be_bytes());
+        payload.extend_from_slice(&meta_bytes);
+        payload.extend_from_slice(&1u32.to_be_bytes());
+        payload.extend_from_slice(&[0xFF, 0xFE, b'\n']);
+
+        let compressed = zstd::stream::encode_all(payload.as_slice(), 3).unwrap();
+        let wrapped = wrap_payload_bytes(1, 1, 1, FLAG_ZSTD, &compressed);
         assert!(matches!(
             decode_snapshot_reader(wrapped.as_slice(), |_| {}),
             Err(SnapshotError::InvalidFormat(_))

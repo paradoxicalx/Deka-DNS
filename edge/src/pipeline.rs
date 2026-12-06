@@ -1,6 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use ahash::AHashMap;
@@ -106,9 +107,14 @@ impl CompiledSnapshot {
 
         let mut local_overrides = AHashMap::with_capacity(meta.local_overrides.len());
         for spec in meta.local_overrides {
-            let key = normalize_domain_str(&spec.name);
-            if key.is_empty() {
-                return Err("local_override has empty domain name".into());
+            let parsed_name = parse_fqdn_name(&spec.name, "local_override name")?;
+            let key = normalize_domain_str(&parsed_name.to_ascii());
+            if spec.cname.is_some()
+                && (!spec.a.is_empty() || !spec.aaaa.is_empty() || !spec.txt.is_empty())
+            {
+                return Err(format!(
+                    "local_override for {key} cannot combine CNAME with A, AAAA, or TXT records"
+                ));
             }
             for raw in &spec.a {
                 raw.trim()
@@ -202,6 +208,7 @@ pub struct FullEdgeStats {
 #[derive(Debug)]
 pub struct EdgeRuntime {
     snapshot: ArcSwap<CompiledSnapshot>,
+    cache_epoch: AtomicU64,
     rrl: RrlLimiter,
     upstream: UpstreamClient,
     cache: L1Cache,
@@ -220,6 +227,7 @@ impl EdgeRuntime {
         let rrl = RrlLimiter::new(initial.rrl.clone());
         Self {
             snapshot: ArcSwap::from_pointee(initial),
+            cache_epoch: AtomicU64::new(0),
             rrl,
             upstream,
             cache,
@@ -241,6 +249,7 @@ impl EdgeRuntime {
         let rrl_cfg = compiled.rrl.clone();
         self.snapshot.store(Arc::new(compiled));
         self.rrl.update_config(rrl_cfg);
+        self.cache_epoch.fetch_add(1, Ordering::AcqRel);
         self.cache.flush();
         Ok(result)
     }
@@ -255,7 +264,7 @@ impl EdgeRuntime {
         client_ip: IpAddr,
         is_tcp: bool,
     ) -> Option<Vec<u8>> {
-        if wire.len() < 12 {
+        if wire.len() < 12 || (wire[2] & 0x80) != 0 {
             return None;
         }
         let start = Instant::now();
@@ -290,6 +299,8 @@ impl EdgeRuntime {
 
         let req_id = msg.metadata.id;
         let req_rd = msg.metadata.recursion_desired;
+        let cacheable_query = req_rd && !msg.metadata.checking_disabled;
+        let udp_max = usize::from(msg.max_payload().clamp(512, 65_507));
         let Some(query) = msg.queries.first() else {
             let resp = error_response(req_id, req_rd, None, ResponseCode::FormErr, false);
             self.record_telemetry(
@@ -356,7 +367,8 @@ impl EdgeRuntime {
             RrlDecision::Allow => {}
         }
 
-        let snap = self.snapshot.load();
+        let snap = self.snapshot.load_full();
+        let epoch_before = self.cache_epoch.load(Ordering::Acquire);
 
         // Step 3: Authoritative Reverse DNS Check (answers AA=1 for ANY source IP)
         if let Some(rev_msg) = snap.reverse.resolve(query, req_id, req_rd) {
@@ -373,7 +385,8 @@ impl EdgeRuntime {
                 start,
                 false,
             );
-            return rev_msg.to_vec().ok();
+            let out_wire = rev_msg.to_vec().ok()?;
+            return maybe_truncate_udp(out_wire, query, req_id, req_rd, is_tcp, udp_max);
         }
 
         // Step 4: Client Subnet Policy Lookup (Zero Open Resolver)
@@ -424,7 +437,8 @@ impl EdgeRuntime {
                 start,
                 false,
             );
-            return resp.to_vec().ok();
+            let out_wire = resp.to_vec().ok()?;
+            return maybe_truncate_udp(out_wire, query, req_id, req_rd, is_tcp, udp_max);
         }
 
         // Step 6: RPZ / Filtering Engine
@@ -452,7 +466,8 @@ impl EdgeRuntime {
                     start,
                     false,
                 );
-                return resp.to_vec().ok();
+                let out_wire = resp.to_vec().ok()?;
+                return maybe_truncate_udp(out_wire, query, req_id, req_rd, is_tcp, udp_max);
             }
 
             if snap.komdigi_rpz.lookup(&norm_qname).is_some() {
@@ -477,11 +492,12 @@ impl EdgeRuntime {
                     start,
                     false,
                 );
-                return resp.to_vec().ok();
+                let out_wire = resp.to_vec().ok()?;
+                return maybe_truncate_udp(out_wire, query, req_id, req_rd, is_tcp, udp_max);
             }
         }
 
-        // Step 7: L1 Hot Cache (profile-partitioned)
+        // Step 7: L1 Hot Cache (profile-partitioned; bypassed for RD=0 and CD=1 queries)
         let dnssec_ok = msg.edns.as_ref().is_some_and(|e| e.flags().dnssec_ok);
         let cache_key = CacheKey::new(
             policy.policy_profile,
@@ -490,7 +506,7 @@ impl EdgeRuntime {
             dnssec_ok,
         );
 
-        if let Some(hit) = self.cache.get(&cache_key, now) {
+        if cacheable_query && let Some(hit) = self.cache.get(&cache_key, now) {
             self.telemetry.inc_cache_hit();
             let (out_wire, rcode_str) = rewrite_cached_wire(&hit.wire, req_id, hit.remaining_ttl);
             self.record_telemetry(
@@ -504,7 +520,7 @@ impl EdgeRuntime {
                 start,
                 true,
             );
-            return Some(out_wire);
+            return maybe_truncate_udp(out_wire, query, req_id, req_rd, is_tcp, udp_max);
         }
 
         // Step 8: Forward to Unbound (+ serve-stale fallback on upstream error/timeout)
@@ -514,7 +530,9 @@ impl EdgeRuntime {
                 Ok(resp_msg) => {
                     let rcode = resp_msg.metadata.response_code;
                     let rcode_str = format_rcode(rcode);
-                    if rcode == ResponseCode::NoError || rcode == ResponseCode::NXDomain {
+                    if cacheable_query
+                        && (rcode == ResponseCode::NoError || rcode == ResponseCode::NXDomain)
+                    {
                         let min_ttl = resp_msg
                             .answers
                             .iter()
@@ -523,7 +541,10 @@ impl EdgeRuntime {
                             .min()
                             .unwrap_or(0)
                             .min(MAX_CACHE_TTL_SECS);
-                        if min_ttl > 0 {
+                        if min_ttl > 0
+                            && Arc::ptr_eq(&snap, &self.snapshot.load())
+                            && epoch_before == self.cache_epoch.load(Ordering::Acquire)
+                        {
                             self.cache.insert(
                                 cache_key,
                                 resp_wire.clone(),
@@ -549,13 +570,16 @@ impl EdgeRuntime {
                         start,
                         false,
                     );
-                    Some(resp_wire)
+                    maybe_truncate_udp(resp_wire, query, req_id, req_rd, is_tcp, udp_max)
                 }
                 Err(_) => self.handle_upstream_failure(
                     &cache_key,
+                    cacheable_query,
                     query,
                     req_id,
                     req_rd,
+                    is_tcp,
+                    udp_max,
                     client_ip,
                     &policy.group_name,
                     &norm_qname,
@@ -565,9 +589,12 @@ impl EdgeRuntime {
             },
             Err(_) => self.handle_upstream_failure(
                 &cache_key,
+                cacheable_query,
                 query,
                 req_id,
                 req_rd,
+                is_tcp,
+                udp_max,
                 client_ip,
                 &policy.group_name,
                 &norm_qname,
@@ -581,16 +608,19 @@ impl EdgeRuntime {
     fn handle_upstream_failure(
         &self,
         cache_key: &CacheKey,
+        cacheable_query: bool,
         query: &Query,
         req_id: u16,
         req_rd: bool,
+        is_tcp: bool,
+        udp_max: usize,
         client_ip: IpAddr,
         subnet_group: &str,
         norm_qname: &str,
         qtype_str: &str,
         start: Instant,
     ) -> Option<Vec<u8>> {
-        if let Some(stale) = self.cache.get_stale(cache_key, Instant::now()) {
+        if cacheable_query && let Some(stale) = self.cache.get_stale(cache_key, Instant::now()) {
             let (out_wire, rcode_str) =
                 rewrite_cached_wire(&stale.wire, req_id, SERVE_STALE_TTL_SECS);
             self.record_telemetry(
@@ -604,7 +634,7 @@ impl EdgeRuntime {
                 start,
                 true,
             );
-            return Some(out_wire);
+            return maybe_truncate_udp(out_wire, query, req_id, req_rd, is_tcp, udp_max);
         }
 
         self.telemetry.inc_servfail();
@@ -637,6 +667,7 @@ impl EdgeRuntime {
 
     /// Flushes all entries from the L1 cache.
     pub fn flush_cache(&self) {
+        self.cache_epoch.fetch_add(1, Ordering::AcqRel);
         self.cache.flush();
     }
 
@@ -666,7 +697,7 @@ impl EdgeRuntime {
         let latency_us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
         self.telemetry.try_push(QueryEvent {
             ts,
-            client_ip: client_ip.to_string(),
+            client_ip: client_ip.to_canonical().to_string(),
             subnet_group: subnet_group.to_string(),
             domain: domain.to_string(),
             qtype: qtype.to_string(),
@@ -677,6 +708,33 @@ impl EdgeRuntime {
             cache_hit,
         });
     }
+}
+
+fn maybe_truncate_udp(
+    out_wire: Vec<u8>,
+    query: &Query,
+    req_id: u16,
+    req_rd: bool,
+    is_tcp: bool,
+    udp_max: usize,
+) -> Option<Vec<u8>> {
+    if is_tcp || out_wire.len() <= udp_max {
+        return Some(out_wire);
+    }
+
+    let mut tc_resp = Message::response(req_id, OpCode::Query);
+    tc_resp.metadata.truncation = true;
+    tc_resp.metadata.recursion_desired = req_rd;
+    tc_resp.add_query(query.clone());
+    if let Ok(parsed) = Message::from_vec(&out_wire) {
+        tc_resp.metadata.authoritative = parsed.metadata.authoritative;
+        tc_resp.metadata.recursion_available = parsed.metadata.recursion_available;
+        tc_resp.metadata.response_code = parsed.metadata.response_code;
+    } else {
+        tc_resp.metadata.authoritative = out_wire.get(2).is_some_and(|b| b & 0x04 != 0);
+        tc_resp.metadata.recursion_available = out_wire.get(3).is_some_and(|b| b & 0x80 != 0);
+    }
+    tc_resp.to_vec().ok()
 }
 
 fn normalize_domain_str(raw: &str) -> String {
@@ -1680,6 +1738,480 @@ mod tests {
         .unwrap();
         assert_eq!(formerr.metadata.id, 0xAABB);
         assert_eq!(formerr.metadata.response_code, ResponseCode::FormErr);
+
+        up_handle.abort();
+    }
+
+    fn policy_meta() -> SnapshotMeta {
+        SnapshotMeta {
+            subnet_policies: vec![SubnetPolicySpec {
+                cidr: "192.168.88.0/24".into(),
+                group_name: "pppoe".into(),
+                policy_profile: 1,
+                allow_recursion: true,
+                filtering_enabled: true,
+                block_action: BlockAction::BlockPageRedirect,
+                block_ipv4: Some("103.180.196.169".into()),
+                block_ipv6: None,
+                whitelist_domains: vec![],
+            }],
+            ..SnapshotMeta::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn udp_payload_limit_truncates_large_answers_and_caches_full_for_tcp() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let udp_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = udp_sock.local_addr().unwrap();
+        let tcp_listener = TcpListener::bind(addr).await.unwrap();
+        let up_calls = Arc::new(AtomicUsize::new(0));
+        let up_calls_ref = up_calls.clone();
+
+        let udp_task = tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            let (n, peer) = udp_sock.recv_from(&mut buf).await.unwrap();
+            let req = Message::from_vec(&buf[..n]).unwrap();
+            let mut resp = Message::response(req.metadata.id, OpCode::Query);
+            resp.metadata.truncation = true;
+            resp.metadata.recursion_desired = req.metadata.recursion_desired;
+            resp.metadata.recursion_available = true;
+            for q in &req.queries {
+                resp.add_query(q.clone());
+            }
+            udp_sock
+                .send_to(&resp.to_vec().unwrap(), peer)
+                .await
+                .unwrap();
+        });
+
+        let tcp_task = tokio::spawn(async move {
+            let (mut stream, _) = tcp_listener.accept().await.unwrap();
+            up_calls_ref.fetch_add(1, Ordering::SeqCst);
+            let mut len_buf = [0u8; 2];
+            stream.read_exact(&mut len_buf).await.unwrap();
+            let qlen = u16::from_be_bytes(len_buf) as usize;
+            let mut qbuf = vec![0u8; qlen];
+            stream.read_exact(&mut qbuf).await.unwrap();
+
+            let req = Message::from_vec(&qbuf).unwrap();
+            let mut resp = Message::response(req.metadata.id, OpCode::Query);
+            resp.metadata.recursion_desired = req.metadata.recursion_desired;
+            resp.metadata.recursion_available = true;
+            resp.metadata.response_code = ResponseCode::NoError;
+            for q in &req.queries {
+                resp.add_query(q.clone());
+            }
+            let qname = req.queries[0].name().clone();
+            // Add 40 A records so wire length cleanly exceeds 512 bytes.
+            for i in 1..=40u8 {
+                resp.add_answer(Record::from_rdata(
+                    qname.clone(),
+                    120,
+                    RData::A(A(Ipv4Addr::new(10, 20, 30, i))),
+                ));
+            }
+            let wire = resp.to_vec().unwrap();
+            assert!(wire.len() > 512);
+            stream
+                .write_all(&(wire.len() as u16).to_be_bytes())
+                .await
+                .unwrap();
+            stream.write_all(&wire).await.unwrap();
+            stream.flush().await.unwrap();
+        });
+
+        let compiled =
+            CompiledSnapshot::from_parts(1, 1, policy_meta(), SuffixTrieBuilder::new()).unwrap();
+        let runtime = EdgeRuntime::new(
+            compiled,
+            UpstreamClient::new(addr, Duration::from_secs(2)),
+            L1Cache::new(1024, 60),
+            Arc::new(TelemetryRing::new(1024)),
+        );
+        let client: IpAddr = "192.168.88.10".parse().unwrap();
+
+        // 512B non-EDNS UDP query gets TC=1 truncated response while L1Cache stores full answer.
+        let udp_wire = runtime
+            .handle_packet(
+                &make_query_wire(401, "huge.example.", RecordType::A),
+                client,
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(udp_wire.len() <= 512);
+        let udp_msg = Message::from_vec(&udp_wire).unwrap();
+        assert_eq!(udp_msg.metadata.id, 401);
+        assert!(udp_msg.metadata.truncation);
+        assert!(udp_msg.metadata.recursion_desired);
+        assert!(udp_msg.metadata.recursion_available);
+        assert_eq!(udp_msg.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(udp_msg.queries.len(), 1);
+        assert!(udp_msg.answers.is_empty());
+        assert_eq!(runtime.stats().cache_entries, 1);
+
+        // Retrying over TCP hits L1Cache (upstream still called once) and returns full 40 answers.
+        let tcp_wire = runtime
+            .handle_packet(
+                &make_query_wire(402, "huge.example.", RecordType::A),
+                client,
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(tcp_wire.len() > 512);
+        let tcp_msg = Message::from_vec(&tcp_wire).unwrap();
+        assert_eq!(tcp_msg.metadata.id, 402);
+        assert!(!tcp_msg.metadata.truncation);
+        assert_eq!(tcp_msg.answers.len(), 40);
+        assert_eq!(up_calls.load(Ordering::SeqCst), 1);
+
+        // EDNS0 UDP query with 4096-byte payload budget also receives full cached answer over UDP.
+        let mut edns_q = Message::query();
+        edns_q.metadata.id = 403;
+        edns_q.metadata.recursion_desired = true;
+        edns_q.add_query(Query::query(
+            Name::from_ascii("huge.example.").unwrap(),
+            RecordType::A,
+        ));
+        let mut edns = hickory_proto::op::Edns::new();
+        edns.set_max_payload(4096);
+        edns_q.edns = Some(edns);
+        let edns_wire = runtime
+            .handle_packet(&edns_q.to_vec().unwrap(), client, false)
+            .await
+            .unwrap();
+        let edns_msg = Message::from_vec(&edns_wire).unwrap();
+        assert!(!edns_msg.metadata.truncation);
+        assert_eq!(edns_msg.answers.len(), 40);
+
+        udp_task.await.unwrap();
+        tcp_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rd0_and_cd1_queries_bypass_l1_cache_lookup_and_insert() {
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        let up_calls = Arc::new(AtomicUsize::new(0));
+        let up_calls_ref = up_calls.clone();
+
+        let up_handle = tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            loop {
+                let Ok((n, peer)) = sock.recv_from(&mut buf).await else {
+                    break;
+                };
+                up_calls_ref.fetch_add(1, Ordering::SeqCst);
+                let req = Message::from_vec(&buf[..n]).unwrap();
+                let mut resp = Message::response(req.metadata.id, OpCode::Query);
+                resp.metadata.recursion_desired = req.metadata.recursion_desired;
+                resp.metadata.recursion_available = true;
+                resp.metadata.checking_disabled = req.metadata.checking_disabled;
+                resp.metadata.response_code = ResponseCode::NoError;
+                for q in &req.queries {
+                    resp.add_query(q.clone());
+                }
+                if req.metadata.recursion_desired {
+                    let ip = if req.metadata.checking_disabled {
+                        Ipv4Addr::new(1, 1, 1, 1)
+                    } else {
+                        Ipv4Addr::new(2, 2, 2, 2)
+                    };
+                    resp.add_answer(Record::from_rdata(
+                        req.queries[0].name().clone(),
+                        300,
+                        RData::A(A(ip)),
+                    ));
+                }
+                let _ = sock.send_to(&resp.to_vec().unwrap(), peer).await;
+            }
+        });
+
+        let compiled =
+            CompiledSnapshot::from_parts(1, 1, policy_meta(), SuffixTrieBuilder::new()).unwrap();
+        let runtime = EdgeRuntime::new(
+            compiled,
+            UpstreamClient::new(addr, Duration::from_secs(2)),
+            L1Cache::new(1024, 60),
+            Arc::new(TelemetryRing::new(1024)),
+        );
+        let client: IpAddr = "192.168.88.15".parse().unwrap();
+
+        // 1. CD=1 query must NOT populate L1Cache.
+        let mut cd1 = Message::query();
+        cd1.metadata.id = 501;
+        cd1.metadata.recursion_desired = true;
+        cd1.metadata.checking_disabled = true;
+        cd1.add_query(Query::query(
+            Name::from_ascii("dnssec.example.").unwrap(),
+            RecordType::A,
+        ));
+        let r_cd1 = Message::from_vec(
+            &runtime
+                .handle_packet(&cd1.to_vec().unwrap(), client, false)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            r_cd1.answers[0].data,
+            RData::A(A(Ipv4Addr::new(1, 1, 1, 1)))
+        );
+        assert_eq!(runtime.stats().cache_entries, 0);
+
+        // 2. Subsequent CD=0 query must miss cache, get validated 2.2.2.2, and cache it.
+        let r_cd0 = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(502, "dnssec.example.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            r_cd0.answers[0].data,
+            RData::A(A(Ipv4Addr::new(2, 2, 2, 2)))
+        );
+        assert_eq!(runtime.stats().cache_entries, 1);
+        assert_eq!(up_calls.load(Ordering::SeqCst), 2);
+
+        // 3. Another CD=1 query must bypass the cached CD=0 entry and hit upstream.
+        cd1.metadata.id = 503;
+        let r_cd1_again = Message::from_vec(
+            &runtime
+                .handle_packet(&cd1.to_vec().unwrap(), client, false)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            r_cd1_again.answers[0].data,
+            RData::A(A(Ipv4Addr::new(1, 1, 1, 1)))
+        );
+        assert_eq!(up_calls.load(Ordering::SeqCst), 3);
+
+        // 4. RD=0 query must NOT populate L1Cache or hit cached RD=1 entry.
+        let mut rd0 = Message::query();
+        rd0.metadata.id = 504;
+        rd0.metadata.recursion_desired = false;
+        rd0.add_query(Query::query(
+            Name::from_ascii("nonrec.example.").unwrap(),
+            RecordType::A,
+        ));
+        let r_rd0 = Message::from_vec(
+            &runtime
+                .handle_packet(&rd0.to_vec().unwrap(), client, false)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(r_rd0.answers.is_empty());
+        assert_eq!(runtime.stats().cache_entries, 1);
+
+        let r_rd1 = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(505, "nonrec.example.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            r_rd1.answers[0].data,
+            RData::A(A(Ipv4Addr::new(2, 2, 2, 2)))
+        );
+        assert_eq!(runtime.stats().cache_entries, 2);
+        assert_eq!(up_calls.load(Ordering::SeqCst), 5);
+
+        // Subsequent RD=0 must still bypass the now-populated L1Cache.
+        rd0.metadata.id = 506;
+        let r_rd0_again = Message::from_vec(
+            &runtime
+                .handle_packet(&rd0.to_vec().unwrap(), client, false)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(r_rd0_again.answers.is_empty());
+        assert_eq!(up_calls.load(Ordering::SeqCst), 6);
+
+        up_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn inflight_upstream_does_not_repopulate_cache_after_flush_or_reload() {
+        use tokio::sync::Notify;
+
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        let req_seen = Arc::new(Notify::new());
+        let allow_reply = Arc::new(Notify::new());
+        let req_seen_ref = req_seen.clone();
+        let allow_reply_ref = allow_reply.clone();
+
+        let up_handle = tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            loop {
+                let Ok((n, peer)) = sock.recv_from(&mut buf).await else {
+                    break;
+                };
+                req_seen_ref.notify_one();
+                allow_reply_ref.notified().await;
+
+                let req = Message::from_vec(&buf[..n]).unwrap();
+                let mut resp = Message::response(req.metadata.id, OpCode::Query);
+                resp.metadata.recursion_desired = req.metadata.recursion_desired;
+                resp.metadata.recursion_available = true;
+                resp.metadata.response_code = ResponseCode::NoError;
+                resp.add_query(req.queries[0].clone());
+                resp.add_answer(Record::from_rdata(
+                    req.queries[0].name().clone(),
+                    300,
+                    RData::A(A(Ipv4Addr::new(9, 8, 7, 6))),
+                ));
+                let _ = sock.send_to(&resp.to_vec().unwrap(), peer).await;
+            }
+        });
+
+        let compiled =
+            CompiledSnapshot::from_parts(1, 1, policy_meta(), SuffixTrieBuilder::new()).unwrap();
+        let runtime = Arc::new(EdgeRuntime::new(
+            compiled,
+            UpstreamClient::new(addr, Duration::from_secs(2)),
+            L1Cache::new(1024, 60),
+            Arc::new(TelemetryRing::new(1024)),
+        ));
+        let client: IpAddr = "192.168.88.25".parse().unwrap();
+
+        // Case A: flush_cache() while query is awaiting upstream.
+        let rt_a = Arc::clone(&runtime);
+        let q_a = tokio::spawn(async move {
+            rt_a.handle_packet(
+                &make_query_wire(601, "race-flush.example.", RecordType::A),
+                client,
+                false,
+            )
+            .await
+            .unwrap()
+        });
+        req_seen.notified().await;
+        runtime.flush_cache();
+        allow_reply.notify_one();
+        let _ = q_a.await.unwrap();
+        assert_eq!(
+            runtime.stats().cache_entries,
+            0,
+            "in-flight query must not re-populate cache after flush_cache()"
+        );
+
+        // Case B: reload_snapshot() while query is awaiting upstream.
+        let dir = tempdir().unwrap();
+        let snap_path = dir.path().join("v2.bin");
+        {
+            let f = File::create(&snap_path).unwrap();
+            write_uncompressed_snapshot(f, 2, 2, 1_700_000_000, &policy_meta(), &[]).unwrap();
+        }
+        let rt_b = Arc::clone(&runtime);
+        let q_b = tokio::spawn(async move {
+            rt_b.handle_packet(
+                &make_query_wire(602, "race-reload.example.", RecordType::A),
+                client,
+                false,
+            )
+            .await
+            .unwrap()
+        });
+        req_seen.notified().await;
+        runtime.reload_snapshot(&snap_path).unwrap();
+        allow_reply.notify_one();
+        let _ = q_b.await.unwrap();
+        assert_eq!(
+            runtime.stats().cache_entries,
+            0,
+            "in-flight query must not re-populate cache after reload_snapshot()"
+        );
+
+        up_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn qr1_malformed_packet_drops_silently_local_override_validation_and_canonical_ip() {
+        let (up_addr, _, up_handle) = spawn_mock_upstream(60, Ipv4Addr::new(1, 2, 3, 4)).await;
+        let compiled =
+            CompiledSnapshot::from_parts(1, 1, policy_meta(), SuffixTrieBuilder::new()).unwrap();
+        let runtime = EdgeRuntime::new(
+            compiled,
+            UpstreamClient::new(up_addr, Duration::from_secs(1)),
+            L1Cache::new(1024, 60),
+            Arc::new(TelemetryRing::new(1024)),
+        );
+
+        // Malformed >=12B packet with QR=1 (0x81) must return None and not increment total_queries.
+        let qr1_malformed = [
+            0xCA, 0xFE, 0x81, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        assert!(
+            runtime
+                .handle_packet(&qr1_malformed, "192.168.88.50".parse().unwrap(), false)
+                .await
+                .is_none()
+        );
+        assert_eq!(runtime.stats().counters.total_queries, 0);
+
+        // IPv4-mapped IPv6 client_ip is normalized to canonical IPv4 in QueryEvent telemetry.
+        let mapped_client: IpAddr = "::ffff:192.168.88.50".parse().unwrap();
+        let resp = runtime
+            .handle_packet(
+                &make_query_wire(701, "canonical.example.", RecordType::A),
+                mapped_client,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            Message::from_vec(&resp).unwrap().metadata.response_code,
+            ResponseCode::NoError
+        );
+        let (events, _) = runtime.drain_telemetry(8);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].client_ip, "192.168.88.50");
+
+        // LocalOverrideSpec validation rejects invalid domain names and CNAME + A/AAAA/TXT combos.
+        let mut bad_name_meta = policy_meta();
+        bad_name_meta.local_overrides.push(LocalOverrideSpec {
+            name: "bad..override.test".into(),
+            ttl: 60,
+            a: vec!["1.2.3.4".into()],
+            aaaa: vec![],
+            cname: None,
+            txt: vec![],
+        });
+        assert!(
+            CompiledSnapshot::from_parts(1, 1, bad_name_meta, SuffixTrieBuilder::new()).is_err()
+        );
+
+        let mut cname_combo_meta = policy_meta();
+        cname_combo_meta.local_overrides.push(LocalOverrideSpec {
+            name: "combo.override.test".into(),
+            ttl: 60,
+            a: vec!["1.2.3.4".into()],
+            aaaa: vec![],
+            cname: Some("target.override.test.".into()),
+            txt: vec![],
+        });
+        assert!(
+            CompiledSnapshot::from_parts(1, 1, cname_combo_meta, SuffixTrieBuilder::new()).is_err()
+        );
 
         up_handle.abort();
     }

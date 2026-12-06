@@ -1,0 +1,21 @@
+[Unit]
+Description=Deka-DNS Edge Data Plane (Rust)
+Documentation=https://github.com/deka-dns/deka-dns
+After=network-online.target unbound.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+RuntimeDirectory=deka-dns
+RuntimeDirectoryMode=0700
+StateDirectory=deka-dns
+StateDirectoryMode=0750
+ExecStart=/usr/local/bin/deka-edge --listen-udp 0.0.0.0:53 --listen-tcp 0.0.0.0:53 --upstream 127.0.0.1:5353 --snapshot /var/lib/deka-dns/snapshots/active-edge.bin --ipc-socket /run/deka-dns/edge.sock
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+LimitNOFILE=1048576
+Restart=always
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

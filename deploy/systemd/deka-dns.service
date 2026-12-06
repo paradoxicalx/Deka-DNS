@@ -1,0 +1,19 @@
+[Unit]
+Description=Deka-DNS Control Plane & Cluster Node (Go)
+Documentation=https://github.com/deka-dns/deka-dns
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+StateDirectory=deka-dns
+StateDirectoryMode=0750
+ExecStart=/usr/local/bin/deka-dns serve --config /etc/deka-dns/config.yaml
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+LimitNOFILE=65536
+Restart=always
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

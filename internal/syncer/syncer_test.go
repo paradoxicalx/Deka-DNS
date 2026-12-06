@@ -26,6 +26,7 @@ import (
 	"github.com/deka-dns/deka-dns/internal/pki"
 	"github.com/deka-dns/deka-dns/internal/rpz"
 	"github.com/deka-dns/deka-dns/internal/store"
+	"github.com/deka-dns/deka-dns/internal/telemetry"
 	"github.com/klauspost/compress/zstd"
 	"github.com/miekg/dns"
 )
@@ -1208,7 +1209,143 @@ func TestPullKomdigiOrMirrorRecordsLastErrorOnFailure(t *testing.T) {
 		t.Fatalf("GetKomdigiSyncState failed: %v", err)
 	}
 	if syncState.LastError == "" {
-		t.Fatal("expected non-empty LastError in komdigi_sync_state after cluster_mirror failure")
+		t.Fatalf("expected non-empty LastError in komdigi_sync_state after cluster_mirror failure")
+	}
+}
+
+func TestApplyLocalNowTelemetryAndAlertsCanonicalKeys(t *testing.T) {
+	ctx := context.Background()
+	dataDir, st, bundle, mgr := newTestNode(t, "ns1", config.RoleResolver)
+
+	mockIPC := startMockEdgeIPC(t, "")
+	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
+	komdigi := rpz.NewKomdigiSyncer(dataDir, "ns1", st)
+
+	sampler := telemetry.NewSampler(telemetry.DefaultConfig())
+	coord := NewCoordinator(dataDir, st, mgr, bundle, edgeClient, komdigi, nil, 2*time.Second)
+	coord.SetTelemetrySampler(sampler)
+
+	policies := []store.ClusterPolicy{
+		{
+			Key:            KeyTelemetryConfig,
+			PayloadJSON:    `{"mode":"full","raw_max_per_sec":1000,"raw_retention_hours":48}`,
+			Version:        1,
+			UpdatedLamport: 1,
+			UpdatedBy:      "ns1",
+		},
+		{
+			Key:            KeyAlertRules,
+			PayloadJSON:    `{"enabled":true,"servfail_spike_threshold":25,"notify_on_resolved":false}`,
+			Version:        2,
+			UpdatedLamport: 2,
+			UpdatedBy:      "ns1",
+		},
+		{
+			Key:            KeyWebhooks,
+			PayloadJSON:    `[{"id":"wh-1","name":"Ops","type":"generic_json","url":"https://hooks.example.test/alert","enabled":true,"min_severity":"warning"}]`,
+			Version:        3,
+			UpdatedLamport: 3,
+			UpdatedBy:      "ns1",
+		},
+	}
+	for _, p := range policies {
+		if err := st.UpsertClusterPolicy(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res, err := coord.ApplyLocalNow(ctx, "admin")
+	if err != nil {
+		t.Fatalf("ApplyLocalNow failed: %v", err)
+	}
+	if res.Status != "ok" || res.AppliedVersion != 3 {
+		t.Fatalf("unexpected SyncNodeResult: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "snapshots", "active-edge.bin")); err != nil {
+		t.Fatalf("expected active-edge.bin written: %v", err)
+	}
+	gotCfg := sampler.Config()
+	if gotCfg.Mode != telemetry.ModeFull || gotCfg.RawMaxPerSec != 1000 || gotCfg.RawRetentionHours != 48 {
+		t.Fatalf("expected sampler updated to full/1000/48, got %+v", gotCfg)
+	}
+
+	// Failed RELOAD_SNAPSHOT must NOT mutate live sampler config.
+	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key:            KeyTelemetryConfig,
+		PayloadJSON:    `{"mode":"rollups_only","raw_max_per_sec":10}`,
+		Version:        4,
+		UpdatedLamport: 4,
+		UpdatedBy:      "ns1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mockIPC.setFailErr("edge rejected reload")
+	if _, err := coord.ApplyLocalNow(ctx, "admin"); err == nil {
+		t.Fatal("expected ApplyLocalNow failure when edge rejects reload")
+	}
+	if sampler.Config().Mode != telemetry.ModeFull {
+		t.Fatalf("sampler config mutated despite failed RELOAD_SNAPSHOT: %+v", sampler.Config())
+	}
+	mockIPC.setFailErr("")
+
+	// Invalid JSON / mode on telemetry_config, alert_rules, webhooks must fail validation before RELOAD_SNAPSHOT.
+	reloadsBefore := len(mockIPC.reloads())
+	badCases := []store.ClusterPolicy{
+		{Key: KeyTelemetryConfig, PayloadJSON: `{"mode":"bogus"}`, Version: 5, UpdatedLamport: 5, UpdatedBy: "ns1"},
+		{Key: KeyTelemetryConfig, PayloadJSON: `{"mode":"adaptive","raw_max_per_sec":250}`, Version: 6, UpdatedLamport: 6, UpdatedBy: "ns1"},
+	}
+	if err := st.UpsertClusterPolicy(ctx, badCases[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coord.ApplyLocalNow(ctx, "admin"); err == nil {
+		t.Fatal("expected error for invalid telemetry_config mode")
+	}
+	if len(mockIPC.reloads()) != reloadsBefore {
+		t.Fatal("RELOAD_SNAPSHOT must not run on invalid telemetry_config")
+	}
+
+	if err := st.UpsertClusterPolicy(ctx, badCases[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key:            KeyAlertRules,
+		PayloadJSON:    `{corrupt`,
+		Version:        7,
+		UpdatedLamport: 7,
+		UpdatedBy:      "ns1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coord.ApplyLocalNow(ctx, "admin"); err == nil {
+		t.Fatal("expected error for corrupt alert_rules JSON")
+	}
+	if len(mockIPC.reloads()) != reloadsBefore {
+		t.Fatal("RELOAD_SNAPSHOT must not run on corrupt alert_rules")
+	}
+
+	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key:            KeyAlertRules,
+		PayloadJSON:    `{"enabled":true}`,
+		Version:        8,
+		UpdatedLamport: 8,
+		UpdatedBy:      "ns1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key:            KeyWebhooks,
+		PayloadJSON:    `{corrupt`,
+		Version:        9,
+		UpdatedLamport: 9,
+		UpdatedBy:      "ns1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coord.ApplyLocalNow(ctx, "admin"); err == nil {
+		t.Fatal("expected error for corrupt webhooks JSON")
+	}
+	if len(mockIPC.reloads()) != reloadsBefore {
+		t.Fatal("RELOAD_SNAPSHOT must not run on corrupt webhooks")
 	}
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -9,9 +10,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,9 +22,12 @@ import (
 	"github.com/deka-dns/deka-dns/internal/auth"
 	"github.com/deka-dns/deka-dns/internal/cluster"
 	"github.com/deka-dns/deka-dns/internal/config"
+	"github.com/deka-dns/deka-dns/internal/edge"
 	"github.com/deka-dns/deka-dns/internal/rpz"
 	"github.com/deka-dns/deka-dns/internal/store"
 	"github.com/deka-dns/deka-dns/internal/syncer"
+	"github.com/deka-dns/deka-dns/internal/telemetry"
+	"github.com/gorilla/websocket"
 	"github.com/miekg/dns"
 )
 
@@ -655,4 +661,341 @@ func startMockKomdigiPollServer(t *testing.T, zone string, serial uint32, domain
 		_ = tcpSrv.Shutdown()
 	})
 	return addr
+}
+
+type mockTelemetryEdge struct {
+	sockPath string
+	ln       net.Listener
+
+	mu           sync.Mutex
+	stats        edge.StatsResponse
+	servfailStep uint64
+	events       []edge.QueryEvent
+	dropped      uint64
+}
+
+func startMockTelemetryEdge(t *testing.T, stats edge.StatsResponse) *mockTelemetryEdge {
+	t.Helper()
+	sockPath := filepath.Join(t.TempDir(), "edge.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen mock telemetry edge: %v", err)
+	}
+	m := &mockTelemetryEdge{
+		sockPath: sockPath,
+		ln:       ln,
+		stats:    stats,
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go m.handleConn(conn)
+		}
+	}()
+	t.Cleanup(func() { _ = ln.Close() })
+	return m
+}
+
+func (m *mockTelemetryEdge) pushEvents(evs ...edge.QueryEvent) {
+	m.mu.Lock()
+	m.events = append(m.events, evs...)
+	m.mu.Unlock()
+}
+
+func (m *mockTelemetryEdge) setServfailStep(step uint64) {
+	m.mu.Lock()
+	m.servfailStep = step
+	m.mu.Unlock()
+}
+
+func (m *mockTelemetryEdge) handleConn(conn net.Conn) {
+	defer conn.Close()
+	sc := bufio.NewScanner(conn)
+	if !sc.Scan() {
+		return
+	}
+	var req struct {
+		Cmd string `json:"cmd"`
+		Max int    `json:"max"`
+	}
+	if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
+		_, _ = conn.Write([]byte(`{"ok":false,"error":"bad json"}` + "\n"))
+		return
+	}
+	switch req.Cmd {
+	case "PING":
+		_, _ = conn.Write([]byte(`{"ok":true,"version":"0.1.0-mock","snapshot_version":1,"komdigi_serial":1,"uptime_secs":10}` + "\n"))
+	case "STATS":
+		m.mu.Lock()
+		if m.servfailStep > 0 {
+			m.stats.Counters.TotalQueries += m.servfailStep
+			m.stats.Counters.ServfailCount += m.servfailStep
+		}
+		st := m.stats
+		m.mu.Unlock()
+		resp, _ := json.Marshal(map[string]any{"ok": true, "stats": st})
+		_, _ = conn.Write(append(resp, '\n'))
+	case "DRAIN_TELEMETRY":
+		m.mu.Lock()
+		n := len(m.events)
+		if req.Max > 0 && req.Max < n {
+			n = req.Max
+		}
+		drained := make([]edge.QueryEvent, n)
+		copy(drained, m.events[:n])
+		m.events = m.events[n:]
+		dropped := m.dropped
+		m.mu.Unlock()
+		resp, _ := json.Marshal(map[string]any{
+			"ok":             true,
+			"dropped_events": dropped,
+			"events":         drained,
+		})
+		_, _ = conn.Write(append(resp, '\n'))
+	case "RELOAD_SNAPSHOT":
+		_, _ = conn.Write([]byte(`{"ok":true,"snapshot_version":1,"komdigi_serial":1,"rpz_domain_count":0,"reload_ms":1}` + "\n"))
+	default:
+		_, _ = conn.Write([]byte(`{"ok":false,"error":"unknown cmd"}` + "\n"))
+	}
+}
+
+func TestTelemetryPipelineStreamAndAlertsE2E(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// 1. Mock deka-edge Unix socket emitting live QueryEvent records & STATS (ServfailCount=80 to fire servfail_spike).
+	mockEdge := startMockTelemetryEdge(t, edge.StatsResponse{
+		SnapshotVersion: 1,
+		KomdigiSerial:   2026120601,
+		RPZDomainCount:  10,
+		CacheEntries:    42,
+		Counters: edge.EdgeCounters{
+			TotalQueries:   200,
+			CacheHits:      150,
+			CacheMisses:    50,
+			BlockedKomdigi: 12,
+			ServfailCount:  80,
+		},
+	})
+
+	// 2. Mock webhook receiver (requires WebhookAllowPrivate: true on test node).
+	var (
+		whMu       sync.Mutex
+		whPayloads []string
+	)
+	whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		whMu.Lock()
+		whPayloads = append(whPayloads, string(body))
+		whMu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer whSrv.Close()
+
+	// 3. Start real node wired to mock deka-edge with fast telemetry/alert intervals.
+	rn, err := startNode(ctx, config.Config{
+		DataDir:                 t.TempDir(),
+		ListenAddr:              "127.0.0.1:0",
+		NodeName:                "ns-e2e",
+		NodeRole:                config.RoleRPZPuller,
+		EdgeSocketPath:          mockEdge.sockPath,
+		HeartbeatInterval:       100 * time.Millisecond,
+		PeerTimeout:             500 * time.Millisecond,
+		TelemetryMode:           "adaptive",
+		TelemetryRawMaxPerSec:   250,
+		TelemetryRetentionHours: 24,
+		TelemetryMaxDBBytes:     2 << 30,
+		MetricsInterval:         100 * time.Millisecond,
+		AlertEvalInterval:       100 * time.Millisecond,
+		WebhookAllowPrivate:     true,
+	})
+	if err != nil {
+		t.Fatalf("startNode failed: %v", err)
+	}
+	defer rn.Shutdown()
+
+	jar, _ := cookiejar.New(nil)
+	tlsCfg := &tls.Config{InsecureSkipVerify: true}
+	client := &http.Client{
+		Jar:       jar,
+		Transport: &http.Transport{TLSClientConfig: tlsCfg},
+	}
+
+	creds := []byte(`{"username":"admin","password":"admin-password-123"}`)
+	resp, err := client.Post("https://"+rn.Addr+"/api/v1/auth/setup", "application/json", bytes.NewReader(creds))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("setup failed: resp=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+	resp, err = client.Post("https://"+rn.Addr+"/api/v1/auth/login", "application/json", bytes.NewReader(creds))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: resp=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	// 4. Configure webhooks + alert_rules policies so evaluator fires servfail_spike webhook.
+	whPolicy, _ := json.Marshal([]map[string]any{{
+		"id":           "wh-e2e",
+		"name":         "E2E Hook",
+		"type":         "generic_json",
+		"url":          whSrv.URL,
+		"enabled":      true,
+		"min_severity": "warning",
+	}})
+	putReq, _ := http.NewRequest(http.MethodPut, "https://"+rn.Addr+"/api/v1/cluster/policies/"+syncer.KeyWebhooks, bytes.NewReader(whPolicy))
+	resp, err = client.Do(putReq)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("put webhooks failed: resp=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	rulesPolicy := []byte(`{"enabled":true,"servfail_spike_threshold":5,"cooldown_seconds":60,"notify_on_resolved":false}`)
+	putReq, _ = http.NewRequest(http.MethodPut, "https://"+rn.Addr+"/api/v1/cluster/policies/"+syncer.KeyAlertRules, bytes.NewReader(rulesPolicy))
+	resp, err = client.Do(putReq)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("put alert_rules failed: resp=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	// Begin emitting 10 SERVFAILs per STATS poll so Collector observes delta >= 5 and fires servfail_spike.
+	mockEdge.setServfailStep(10)
+
+	// 5. Push initial telemetry events into mock deka-edge (allowed, blocked, servfail).
+	now := time.Now().Unix()
+	mockEdge.pushEvents(
+		edge.QueryEvent{
+			Ts: now, ClientIP: "192.168.88.10", SubnetGroup: "pppoe-a",
+			Domain: "example.com", QType: "A", Rcode: "NOERROR",
+			Action: "allow", RuleSource: "none", LatencyUs: 450, CacheHit: true,
+		},
+		edge.QueryEvent{
+			Ts: now, ClientIP: "192.168.88.11", SubnetGroup: "pppoe-a",
+			Domain: "judi.test", QType: "A", Rcode: "NXDOMAIN",
+			Action: "block", RuleSource: "komdigi_rpz", LatencyUs: 120,
+		},
+		edge.QueryEvent{
+			Ts: now, ClientIP: "192.168.88.12", SubnetGroup: "pppoe-a",
+			Domain: "broken.test", QType: "AAAA", Rcode: "SERVFAIL",
+			Action: "allow", RuleSource: "none", LatencyUs: 8000,
+		},
+	)
+
+	// Wait for pipeline -> aggregator/writer flush and verify cluster telemetry summary, domains, and CSV export.
+	var summary api.ClusterTelemetrySummaryResponse
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		r, err := client.Get("https://" + rn.Addr + "/api/v1/cluster/telemetry/summary")
+		if err == nil && r.StatusCode == http.StatusOK {
+			_ = json.NewDecoder(r.Body).Decode(&summary)
+			r.Body.Close()
+			if summary.TotalQueries >= 3 && summary.BlockedQueries >= 1 && summary.ErrorQueries >= 1 {
+				break
+			}
+		} else if r != nil {
+			r.Body.Close()
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if summary.TotalQueries < 3 || summary.BlockedQueries < 1 || summary.ErrorQueries < 1 {
+		t.Fatalf("expected telemetry summary >=3 total / >=1 blocked / >=1 error, got %+v", summary)
+	}
+
+	domResp, err := client.Get("https://" + rn.Addr + "/api/v1/cluster/telemetry/domains")
+	if err != nil || domResp.StatusCode != http.StatusOK {
+		t.Fatalf("cluster telemetry domains failed: resp=%v err=%v", domResp, err)
+	}
+	var domBody api.ClusterDomainRollupsResponse
+	_ = json.NewDecoder(domResp.Body).Decode(&domBody)
+	domResp.Body.Close()
+	if len(domBody.Domains) < 3 {
+		t.Fatalf("expected >=3 domain rollups, got %+v", domBody.Domains)
+	}
+
+	// Wait briefly for QueryWriter 1s flush before checking CSV export of raw queries.
+	var csvText string
+	exportDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(exportDeadline) {
+		expResp, err := client.Get("https://" + rn.Addr + "/api/v1/cluster/telemetry/export?format=csv")
+		if err == nil && expResp.StatusCode == http.StatusOK {
+			rawCSV, _ := io.ReadAll(expResp.Body)
+			expResp.Body.Close()
+			csvText = string(rawCSV)
+			if strings.Contains(csvText, "judi.test") && strings.Contains(csvText, "example.com") {
+				break
+			}
+		} else if expResp != nil {
+			expResp.Body.Close()
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	if !strings.Contains(csvText, "judi.test") || !strings.Contains(csvText, "example.com") {
+		t.Fatalf("expected CSV export to include judi.test and example.com, got:\n%s", csvText)
+	}
+
+	// 6. Connect live WebSocket /api/v1/local/ws/queries?only_blocked=true and verify filtered streaming.
+	wsDialer := websocket.Dialer{
+		Jar:             jar,
+		TLSClientConfig: tlsCfg,
+	}
+	wsConn, _, err := wsDialer.Dial("wss://"+rn.Addr+"/api/v1/local/ws/queries?only_blocked=true", nil)
+	if err != nil {
+		t.Fatalf("dial ws/queries failed: %v", err)
+	}
+	defer wsConn.Close()
+
+	mockEdge.pushEvents(
+		edge.QueryEvent{
+			Ts: time.Now().Unix(), ClientIP: "10.0.0.5", Domain: "allowed-live.test",
+			QType: "A", Rcode: "NOERROR", Action: "allow", RuleSource: "none",
+		},
+		edge.QueryEvent{
+			Ts: time.Now().Unix(), ClientIP: "10.0.0.6", Domain: "blocked-live.test",
+			QType: "A", Rcode: "NXDOMAIN", Action: "block", RuleSource: "custom_blocklist",
+		},
+	)
+
+	_ = wsConn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var msg telemetry.StreamMessage
+	if err := wsConn.ReadJSON(&msg); err != nil {
+		t.Fatalf("read ws/queries message failed: %v", err)
+	}
+	if msg.Event.Domain != "blocked-live.test" {
+		t.Fatalf("expected filtered ws stream to deliver blocked-live.test, got %+v", msg.Event)
+	}
+
+	// 7. Verify alert evaluator fired webhook for servfail_spike.
+	whDeadline := time.Now().Add(5 * time.Second)
+	var gotWH string
+	for time.Now().Before(whDeadline) {
+		whMu.Lock()
+		if len(whPayloads) > 0 {
+			gotWH = strings.Join(whPayloads, "\n")
+		}
+		whMu.Unlock()
+		if strings.Contains(gotWH, "servfail_spike") {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !strings.Contains(gotWH, "servfail_spike") {
+		t.Fatalf("expected webhook payload containing servfail_spike, got %q", gotWH)
+	}
+
+	// Verify cluster alerts endpoint reports the firing alert.
+	alResp, err := client.Get("https://" + rn.Addr + "/api/v1/cluster/alerts?status=firing")
+	if err != nil || alResp.StatusCode != http.StatusOK {
+		t.Fatalf("cluster alerts failed: resp=%v err=%v", alResp, err)
+	}
+	var alBody api.ClusterAlertsResponse
+	_ = json.NewDecoder(alResp.Body).Decode(&alBody)
+	alResp.Body.Close()
+	if len(alBody.Alerts) == 0 {
+		t.Fatal("expected at least 1 firing alert in /api/v1/cluster/alerts")
+	}
+
+	// 8. Clean shutdown must drain and finish promptly.
+	rn.Shutdown()
 }

@@ -38,24 +38,39 @@ type Config struct {
 	BlockPageEnabled   bool          `yaml:"block_page_enabled"`
 	BlockPageHTTPAddr  string        `yaml:"block_page_http_addr"`
 	BlockPageHTTPSAddr string        `yaml:"block_page_https_addr"`
+
+	TelemetryMode           string        `yaml:"telemetry_mode"`
+	TelemetryRawMaxPerSec   int           `yaml:"telemetry_raw_max_per_sec"`
+	TelemetryRetentionHours int           `yaml:"telemetry_retention_hours"`
+	TelemetryMaxDBBytes     int64         `yaml:"telemetry_max_db_bytes"`
+	MetricsInterval         time.Duration `yaml:"metrics_interval"`
+	AlertEvalInterval       time.Duration `yaml:"alert_eval_interval"`
+	WebhookAllowPrivate     bool          `yaml:"webhook_allow_private"`
 }
 
 // Default returns a Config populated with safe default values.
 func Default() Config {
 	return Config{
-		DataDir:            "/var/lib/deka-dns",
-		ListenAddr:         ":8443",
-		NodeRole:           RoleResolver,
-		HeartbeatInterval:  10 * time.Second,
-		PeerTimeout:        3 * time.Second,
-		EdgeSocketPath:     "/run/deka-dns/edge.sock",
-		EdgeDNSAddr:        "127.0.0.1:53",
-		UnboundAddr:        "127.0.0.1:5353",
-		UnboundControlAddr: "127.0.0.1:8953",
-		UnboundConfPath:    "/etc/unbound/unbound.conf.d/deka-dns.conf",
-		BlockPageEnabled:   false,
-		BlockPageHTTPAddr:  ":80",
-		BlockPageHTTPSAddr: ":443",
+		DataDir:                 "/var/lib/deka-dns",
+		ListenAddr:              ":8443",
+		NodeRole:                RoleResolver,
+		HeartbeatInterval:       10 * time.Second,
+		PeerTimeout:             3 * time.Second,
+		EdgeSocketPath:          "/run/deka-dns/edge.sock",
+		EdgeDNSAddr:             "127.0.0.1:53",
+		UnboundAddr:             "127.0.0.1:5353",
+		UnboundControlAddr:      "127.0.0.1:8953",
+		UnboundConfPath:         "/etc/unbound/unbound.conf.d/deka-dns.conf",
+		BlockPageEnabled:        false,
+		BlockPageHTTPAddr:       ":80",
+		BlockPageHTTPSAddr:      ":443",
+		TelemetryMode:           "adaptive",
+		TelemetryRawMaxPerSec:   250,
+		TelemetryRetentionHours: 24,
+		TelemetryMaxDBBytes:     2 << 30,
+		MetricsInterval:         5 * time.Second,
+		AlertEvalInterval:       10 * time.Second,
+		WebhookAllowPrivate:     false,
 	}
 }
 
@@ -97,6 +112,27 @@ func (c Config) Validate() error {
 	}
 	if (c.CustomTLSCert == "") != (c.CustomTLSKey == "") {
 		return errors.New("custom_tls_cert and custom_tls_key must either both be set or both be empty")
+	}
+	mode := strings.ToLower(strings.TrimSpace(c.TelemetryMode))
+	switch mode {
+	case "", "adaptive", "full", "rollups_only":
+	default:
+		return fmt.Errorf("invalid telemetry_mode %q: must be adaptive, full, or rollups_only", c.TelemetryMode)
+	}
+	if c.TelemetryRawMaxPerSec < 0 || (mode != "" && c.TelemetryRawMaxPerSec == 0) {
+		return errors.New("telemetry_raw_max_per_sec must be > 0")
+	}
+	if c.TelemetryRetentionHours != 0 && (c.TelemetryRetentionHours < 1 || c.TelemetryRetentionHours > 168) {
+		return errors.New("telemetry_retention_hours must be between 1 and 168")
+	}
+	if c.TelemetryMaxDBBytes < 0 {
+		return errors.New("telemetry_max_db_bytes must be >= 0")
+	}
+	if c.MetricsInterval < 0 || (mode != "" && c.MetricsInterval == 0) {
+		return errors.New("metrics_interval must be > 0")
+	}
+	if c.AlertEvalInterval < 0 || (mode != "" && c.AlertEvalInterval == 0) {
+		return errors.New("alert_eval_interval must be > 0")
 	}
 	return nil
 }

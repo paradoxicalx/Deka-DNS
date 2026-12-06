@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/deka-dns/deka-dns/internal/alerts"
 	"github.com/deka-dns/deka-dns/internal/blockpage"
 	"github.com/deka-dns/deka-dns/internal/cluster"
 	"github.com/deka-dns/deka-dns/internal/config"
@@ -23,6 +24,7 @@ import (
 	"github.com/deka-dns/deka-dns/internal/pki"
 	"github.com/deka-dns/deka-dns/internal/rpz"
 	"github.com/deka-dns/deka-dns/internal/store"
+	"github.com/deka-dns/deka-dns/internal/telemetry"
 )
 
 // Canonical cluster_policies keys synchronized via cluster gossip and compiled into DEKASNAP v1.
@@ -36,6 +38,9 @@ const (
 	KeyKomdigiConfig   = "komdigi_config"
 	KeyBlockPageConfig = "blockpage_config"
 	KeyUnboundConfig   = "unbound_config"
+	KeyTelemetryConfig = "telemetry_config"
+	KeyAlertRules      = "alert_rules"
+	KeyWebhooks        = "webhooks"
 )
 
 const (
@@ -67,6 +72,11 @@ type PolicyDiff struct {
 	Policies       []store.ClusterPolicy    `json:"policies"`
 }
 
+// TelemetrySamplerUpdater updates the live telemetry sampler configuration after policy sync.
+type TelemetrySamplerUpdater interface {
+	UpdateConfig(telemetry.Config)
+}
+
 // Coordinator orchestrates imperative policy compilation, DEKASNAP hot-swap,
 // Komdigi RPZ direct pull / mTLS cluster mirroring, and Pending Sync inspection.
 // Lock order: pullMu (when held) MUST be acquired before applyMu.
@@ -80,9 +90,22 @@ type Coordinator struct {
 	bp          *blockpage.Server
 	peerTimeout time.Duration
 
+	samplerMu        sync.RWMutex
+	telemetrySampler TelemetrySamplerUpdater
+
 	pullMu            sync.Mutex
 	applyMu           sync.Mutex
 	pendingEdgeReload bool
+}
+
+// SetTelemetrySampler attaches (or clears when nil) the live telemetry sampler updated on ApplyLocalNow.
+func (c *Coordinator) SetTelemetrySampler(updater TelemetrySamplerUpdater) {
+	if c == nil {
+		return
+	}
+	c.samplerMu.Lock()
+	c.telemetrySampler = updater
+	c.samplerMu.Unlock()
 }
 
 // NewCoordinator constructs a Coordinator for the local node.
@@ -118,11 +141,13 @@ type blockPageSnapshotOverlay struct {
 }
 
 type compiledPolicyInput struct {
-	targetVersion int64
-	meta          edge.SnapshotMeta
-	komdigiCfg    rpz.KomdigiConfig
-	bpCfg         blockpage.Config
-	hasBlockPage  bool
+	targetVersion   int64
+	meta            edge.SnapshotMeta
+	komdigiCfg      rpz.KomdigiConfig
+	bpCfg           blockpage.Config
+	hasBlockPage    bool
+	telemetryCfg    telemetry.Config
+	hasTelemetryCfg bool
 }
 
 // ApplyLocalNow compiles all cluster_policies + local Komdigi RPZ domains into
@@ -180,6 +205,14 @@ func (c *Coordinator) ApplyLocalNow(ctx context.Context, actor string) (SyncNode
 	if input.hasBlockPage && c.bp != nil {
 		if err := c.bp.UpdateConfig(input.bpCfg); err != nil {
 			return fail(fmt.Errorf("syncer: update blockpage config: %w", err))
+		}
+	}
+	if input.hasTelemetryCfg {
+		c.samplerMu.RLock()
+		updater := c.telemetrySampler
+		c.samplerMu.RUnlock()
+		if updater != nil {
+			updater.UpdateConfig(input.telemetryCfg)
 		}
 	}
 
@@ -508,6 +541,32 @@ func (c *Coordinator) loadPolicyInput(ctx context.Context) (compiledPolicyInput,
 		case KeyUnboundConfig:
 			var check any
 			if err := json.Unmarshal(raw, &check); err != nil {
+				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
+			}
+		case KeyTelemetryConfig:
+			tCfg := telemetry.DefaultConfig()
+			trimmed := strings.TrimSpace(pol.PayloadJSON)
+			if trimmed != "" && trimmed != "null" {
+				if err := json.Unmarshal(raw, &tCfg); err != nil {
+					return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
+				}
+				if mode := strings.ToLower(strings.TrimSpace(string(tCfg.Mode))); mode != "" {
+					switch telemetry.SamplingMode(mode) {
+					case telemetry.ModeAdaptive, telemetry.ModeFull, telemetry.ModeRollupsOnly:
+						tCfg.Mode = telemetry.SamplingMode(mode)
+					default:
+						return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: invalid mode %q", pol.Key, tCfg.Mode)
+					}
+				}
+			}
+			out.telemetryCfg = tCfg
+			out.hasTelemetryCfg = true
+		case KeyAlertRules:
+			if _, err := alerts.ParseRulesConfig(pol.PayloadJSON); err != nil {
+				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
+			}
+		case KeyWebhooks:
+			if _, err := alerts.ParseWebhookTargets(pol.PayloadJSON); err != nil {
 				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
 			}
 		}

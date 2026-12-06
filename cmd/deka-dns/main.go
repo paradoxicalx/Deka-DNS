@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/deka-dns/deka-dns/internal/alerts"
 	"github.com/deka-dns/deka-dns/internal/api"
 	"github.com/deka-dns/deka-dns/internal/auth"
 	"github.com/deka-dns/deka-dns/internal/blockpage"
@@ -31,6 +32,7 @@ import (
 	"github.com/deka-dns/deka-dns/internal/rpz"
 	"github.com/deka-dns/deka-dns/internal/store"
 	"github.com/deka-dns/deka-dns/internal/syncer"
+	"github.com/deka-dns/deka-dns/internal/telemetry"
 	"github.com/deka-dns/deka-dns/internal/unbound"
 	"gopkg.in/yaml.v3"
 )
@@ -381,12 +383,15 @@ type runningNode struct {
 	bpMu         sync.RWMutex
 	blockPageErr error
 
-	store    *store.Store
-	listener net.Listener
-	httpSrv  *http.Server
-	hbCancel context.CancelFunc
-	wg       sync.WaitGroup
-	stopOnce sync.Once
+	store       *store.Store
+	listener    net.Listener
+	httpSrv     *http.Server
+	streamHub   *telemetry.StreamHub
+	hbCancel    context.CancelFunc
+	flushCancel context.CancelFunc
+	pipelineWg  sync.WaitGroup
+	wg          sync.WaitGroup
+	stopOnce    sync.Once
 }
 
 func (n *runningNode) setBlockPageErr(err error) {
@@ -409,6 +414,10 @@ func (n *runningNode) Shutdown() {
 		if n.hbCancel != nil {
 			n.hbCancel()
 		}
+		n.pipelineWg.Wait()
+		if n.streamHub != nil {
+			n.streamHub.Close()
+		}
 		if n.httpSrv != nil {
 			shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = n.httpSrv.Shutdown(shutCtx)
@@ -416,6 +425,9 @@ func (n *runningNode) Shutdown() {
 		}
 		if n.listener != nil {
 			_ = n.listener.Close()
+		}
+		if n.flushCancel != nil {
+			n.flushCancel()
 		}
 		n.wg.Wait()
 		if n.store != nil {
@@ -511,21 +523,51 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 		Syncer:      coord,
 	})
 
+	tCfg := loadInitialTelemetryConfig(ctx, st, cfg)
+	agg := telemetry.NewAggregator(st, telemetry.DefaultTopKCap)
+	sampler := telemetry.NewSampler(tCfg)
+	writer := telemetry.NewQueryWriter(st, sampler, 500, time.Second, 30*time.Second)
+	hub := telemetry.NewStreamHub(256)
+	collector := telemetry.NewCollector(cfg.DataDir, st, edgeClient, unboundMgr, telemetry.NewDefaultHostStatsReader(), cfg.MetricsInterval)
+	pipeline := telemetry.NewPipeline(edgeClient, agg, writer, hub, 2048, 250*time.Millisecond)
+	dispatcher := alerts.NewHTTPWebhookDispatcher(5*time.Second, cfg.WebhookAllowPrivate)
+	stateProv := alerts.NewStoreStateProvider(nodeID, st, collector, rpz.DefaultKomdigiZone)
+	evaluator := alerts.NewEvaluator(st, stateProv, dispatcher)
+
+	coord.SetTelemetrySampler(sampler)
+	srv.SetTelemetryServices(&api.TelemetryServices{
+		Collector:  collector,
+		Aggregator: agg,
+		Writer:     writer,
+		StreamHub:  hub,
+		Evaluator:  evaluator,
+		Dispatcher: dispatcher,
+	})
+
 	hs := &http.Server{Handler: srv.Handler()}
 	hbCtx, hbCancel := context.WithCancel(ctx)
+	flushCtx, flushCancel := context.WithCancel(context.WithoutCancel(ctx))
 
 	rn := &runningNode{
-		Addr:      ln.Addr().String(),
-		NodeID:    nodeID,
-		ClusterID: clusterID,
-		BlockPage: bpSrv,
-		store:     st,
-		listener:  ln,
-		httpSrv:   hs,
-		hbCancel:  hbCancel,
+		Addr:        ln.Addr().String(),
+		NodeID:      nodeID,
+		ClusterID:   clusterID,
+		BlockPage:   bpSrv,
+		store:       st,
+		listener:    ln,
+		httpSrv:     hs,
+		streamHub:   hub,
+		hbCancel:    hbCancel,
+		flushCancel: flushCancel,
 	}
 
-	rn.wg.Add(3)
+	rn.pipelineWg.Add(1)
+	go func() {
+		defer rn.pipelineWg.Done()
+		pipeline.Start(hbCtx)
+	}()
+
+	rn.wg.Add(7)
 	go func() {
 		defer rn.wg.Done()
 		if serveErr := hs.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && !errors.Is(serveErr, net.ErrClosed) {
@@ -539,6 +581,22 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 	go func() {
 		defer rn.wg.Done()
 		runKomdigiPollLoop(hbCtx, st, coord)
+	}()
+	go func() {
+		defer rn.wg.Done()
+		collector.Start(hbCtx)
+	}()
+	go func() {
+		defer rn.wg.Done()
+		evaluator.Start(hbCtx, cfg.AlertEvalInterval)
+	}()
+	go func() {
+		defer rn.wg.Done()
+		agg.Start(flushCtx, 10*time.Second)
+	}()
+	go func() {
+		defer rn.wg.Done()
+		writer.Start(flushCtx)
 	}()
 
 	if cfg.BlockPageEnabled {
@@ -560,6 +618,39 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 	cleanupListener = false
 	cleanupStore = false
 	return rn, nil
+}
+
+func loadInitialTelemetryConfig(ctx context.Context, st *store.Store, cfg config.Config) telemetry.Config {
+	out := telemetry.Config{
+		Mode:              telemetry.SamplingMode(cfg.TelemetryMode),
+		RawMaxPerSec:      cfg.TelemetryRawMaxPerSec,
+		RawRetentionHours: cfg.TelemetryRetentionHours,
+		MaxDBBytes:        cfg.TelemetryMaxDBBytes,
+	}
+	if st == nil {
+		return out
+	}
+	rawApplied, ok, err := st.GetMeta(ctx, "applied_policy_version")
+	if err != nil || !ok {
+		return out
+	}
+	appliedVer, err := strconv.ParseInt(strings.TrimSpace(rawApplied), 10, 64)
+	if err != nil || appliedVer <= 0 {
+		return out
+	}
+	pol, err := st.GetClusterPolicy(ctx, syncer.KeyTelemetryConfig)
+	if err != nil || pol.Version > appliedVer {
+		return out
+	}
+	trimmed := strings.TrimSpace(pol.PayloadJSON)
+	if trimmed == "" || trimmed == "null" {
+		return out
+	}
+	overlaid := out
+	if err := json.Unmarshal([]byte(trimmed), &overlaid); err != nil {
+		return out
+	}
+	return overlaid
 }
 
 func loadInitialBlockPageConfig(ctx context.Context, st *store.Store) blockpage.Config {
@@ -661,6 +752,24 @@ func applyConfigDefaults(cfg config.Config) config.Config {
 	}
 	if strings.TrimSpace(cfg.BlockPageHTTPSAddr) == "" {
 		cfg.BlockPageHTTPSAddr = def.BlockPageHTTPSAddr
+	}
+	if strings.TrimSpace(cfg.TelemetryMode) == "" {
+		cfg.TelemetryMode = def.TelemetryMode
+	}
+	if cfg.TelemetryRawMaxPerSec <= 0 {
+		cfg.TelemetryRawMaxPerSec = def.TelemetryRawMaxPerSec
+	}
+	if cfg.TelemetryRetentionHours <= 0 {
+		cfg.TelemetryRetentionHours = def.TelemetryRetentionHours
+	}
+	if cfg.TelemetryMaxDBBytes <= 0 {
+		cfg.TelemetryMaxDBBytes = def.TelemetryMaxDBBytes
+	}
+	if cfg.MetricsInterval <= 0 {
+		cfg.MetricsInterval = def.MetricsInterval
+	}
+	if cfg.AlertEvalInterval <= 0 {
+		cfg.AlertEvalInterval = def.AlertEvalInterval
 	}
 	return cfg
 }

@@ -650,6 +650,141 @@ func (s *Store) ExportGossipState(ctx context.Context, auditLimit int) (GossipSt
 	}, nil
 }
 
+const defaultUnboundSnapshotRetention = 50
+
+// UpsertKomdigiSyncState inserts or updates the Komdigi RPZ sync state for a zone.
+func (s *Store) UpsertKomdigiSyncState(ctx context.Context, st KomdigiSyncState) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO komdigi_sync_state (
+			zone, soa_serial, domain_count, last_sync_at, last_sync_mode,
+			source_node_id, last_error, bundle_sha256
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(zone) DO UPDATE SET
+			soa_serial = excluded.soa_serial,
+			domain_count = excluded.domain_count,
+			last_sync_at = excluded.last_sync_at,
+			last_sync_mode = excluded.last_sync_mode,
+			source_node_id = excluded.source_node_id,
+			last_error = excluded.last_error,
+			bundle_sha256 = excluded.bundle_sha256`,
+		st.Zone, int64(st.SOASerial), st.DomainCount, st.LastSyncAt,
+		st.LastSyncMode, st.SourceNodeID, st.LastError, st.BundleSHA256,
+	)
+	if err != nil {
+		return fmt.Errorf("upsert komdigi sync state %q: %w", st.Zone, err)
+	}
+	return nil
+}
+
+// GetKomdigiSyncState retrieves the Komdigi RPZ sync state for a zone.
+func (s *Store) GetKomdigiSyncState(ctx context.Context, zone string) (KomdigiSyncState, error) {
+	var st KomdigiSyncState
+	var serial int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT zone, soa_serial, domain_count, last_sync_at, last_sync_mode,
+			source_node_id, last_error, bundle_sha256
+		 FROM komdigi_sync_state WHERE zone = ?`,
+		zone,
+	).Scan(
+		&st.Zone, &serial, &st.DomainCount, &st.LastSyncAt,
+		&st.LastSyncMode, &st.SourceNodeID, &st.LastError, &st.BundleSHA256,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return KomdigiSyncState{}, ErrNotFound
+		}
+		return KomdigiSyncState{}, fmt.Errorf("get komdigi sync state %q: %w", zone, err)
+	}
+	st.SOASerial = uint32(serial)
+	return st, nil
+}
+
+// InsertUnboundSnapshot stores an Unbound configuration snapshot and prunes older rows beyond maxKeep (default 50).
+func (s *Store) InsertUnboundSnapshot(ctx context.Context, snap UnboundSnapshot, maxKeep int) error {
+	if maxKeep <= 0 {
+		maxKeep = defaultUnboundSnapshotRetention
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin insert unbound snapshot tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO unbound_snapshots (id, created_at, created_by, config_text, note)
+		 VALUES (?, ?, ?, ?, ?)`,
+		snap.ID, snap.CreatedAt, snap.CreatedBy, snap.ConfigText, snap.Note,
+	); err != nil {
+		return fmt.Errorf("insert unbound snapshot %q: %w", snap.ID, err)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM unbound_snapshots
+		 WHERE id NOT IN (
+			SELECT id FROM unbound_snapshots
+			ORDER BY created_at DESC, id DESC
+			LIMIT ?
+		 )`,
+		maxKeep,
+	); err != nil {
+		return fmt.Errorf("prune unbound snapshots: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit insert unbound snapshot %q: %w", snap.ID, err)
+	}
+	return nil
+}
+
+// ListUnboundSnapshots returns Unbound snapshots ordered newest first, capped at limit (default 50 if <= 0).
+func (s *Store) ListUnboundSnapshots(ctx context.Context, limit int) ([]UnboundSnapshot, error) {
+	if limit <= 0 {
+		limit = defaultUnboundSnapshotRetention
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, created_at, created_by, config_text, note
+		 FROM unbound_snapshots
+		 ORDER BY created_at DESC, id DESC
+		 LIMIT ?`,
+		limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list unbound snapshots: %w", err)
+	}
+	defer rows.Close()
+
+	snaps := make([]UnboundSnapshot, 0)
+	for rows.Next() {
+		var snap UnboundSnapshot
+		if err := rows.Scan(&snap.ID, &snap.CreatedAt, &snap.CreatedBy, &snap.ConfigText, &snap.Note); err != nil {
+			return nil, fmt.Errorf("scan unbound snapshot: %w", err)
+		}
+		snaps = append(snaps, snap)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate unbound snapshots: %w", err)
+	}
+	return snaps, nil
+}
+
+// GetUnboundSnapshot retrieves a single Unbound snapshot by ID.
+func (s *Store) GetUnboundSnapshot(ctx context.Context, id string) (UnboundSnapshot, error) {
+	var snap UnboundSnapshot
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, created_at, created_by, config_text, note
+		 FROM unbound_snapshots WHERE id = ?`,
+		id,
+	).Scan(&snap.ID, &snap.CreatedAt, &snap.CreatedBy, &snap.ConfigText, &snap.Note)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return UnboundSnapshot{}, ErrNotFound
+		}
+		return UnboundSnapshot{}, fmt.Errorf("get unbound snapshot %q: %w", id, err)
+	}
+	return snap, nil
+}
+
 func scanPeer(sc rowScanner) (Peer, error) {
 	var p Peer
 	var deletedInt int

@@ -70,3 +70,24 @@ type GossipState struct {
 	Policies  []ClusterPolicy `json:"policies"`
 	AuditLogs []AuditLog      `json:"audit_logs"`
 }
+
+// KomdigiSyncState tracks the latest Komdigi RPZ zone transfer status and bundle checksum.
+type KomdigiSyncState struct {
+	Zone         string `json:"zone"`
+	SOASerial    uint32 `json:"soa_serial"`
+	DomainCount  int    `json:"domain_count"`
+	LastSyncAt   int64  `json:"last_sync_at"`
+	LastSyncMode string `json:"last_sync_mode"`
+	SourceNodeID string `json:"source_node_id"`
+	LastError    string `json:"last_error"`
+	BundleSHA256 string `json:"bundle_sha256"`
+}
+
+// UnboundSnapshot stores a point-in-time rendered Unbound config for versioned rollback.
+type UnboundSnapshot struct {
+	ID         string `json:"id"`
+	CreatedAt  int64  `json:"created_at"`
+	CreatedBy  string `json:"created_by"`
+	ConfigText string `json:"config_text"`
+	Note       string `json:"note"`
+}

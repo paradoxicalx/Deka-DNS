@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -41,8 +42,8 @@ func TestOpenWALAndIdempotentMigrations(t *testing.T) {
 	if err := st2.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migrations); err != nil {
 		t.Fatal(err)
 	}
-	if migrations != 1 {
-		t.Fatalf("expected 1 applied migration, got %d", migrations)
+	if migrations != 2 {
+		t.Fatalf("expected 2 applied migrations, got %d", migrations)
 	}
 }
 
@@ -323,5 +324,124 @@ func TestPeersPoliciesAuditLogsAndExportGossipState(t *testing.T) {
 	}
 	if len(state.Peers) != 2 || len(state.Users) != 1 || !state.Users[0].Deleted || len(state.Policies) != 2 || len(state.AuditLogs) != 1 {
 		t.Fatalf("unexpected GossipState snapshot (must include deleted peers/users): %+v", state)
+	}
+}
+
+func TestKomdigiSyncStateAndUnboundSnapshotsRetention(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "deka-dns.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if _, err := st.GetKomdigiSyncState(ctx, "trustpositifkominfo"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing komdigi sync state, got %v", err)
+	}
+
+	initial := KomdigiSyncState{
+		Zone:         "trustpositifkominfo",
+		SOASerial:    2026120501,
+		DomainCount:  3120450,
+		LastSyncAt:   1765000100,
+		LastSyncMode: "axfr",
+		SourceNodeID: "ns1",
+		LastError:    "",
+		BundleSHA256: "deadbeef01",
+	}
+	if err := st.UpsertKomdigiSyncState(ctx, initial); err != nil {
+		t.Fatalf("UpsertKomdigiSyncState insert failed: %v", err)
+	}
+
+	got, err := st.GetKomdigiSyncState(ctx, "trustpositifkominfo")
+	if err != nil {
+		t.Fatalf("GetKomdigiSyncState failed: %v", err)
+	}
+	if got != initial {
+		t.Fatalf("komdigi sync state mismatch: got %+v, want %+v", got, initial)
+	}
+
+	updated := initial
+	updated.SOASerial = 2026120502
+	updated.DomainCount = 3120500
+	updated.LastSyncAt = 1765000400
+	updated.LastSyncMode = "ixfr"
+	updated.LastError = "temporary timeout"
+	updated.BundleSHA256 = "cafebabe02"
+	if err := st.UpsertKomdigiSyncState(ctx, updated); err != nil {
+		t.Fatalf("UpsertKomdigiSyncState update failed: %v", err)
+	}
+
+	gotUpdated, err := st.GetKomdigiSyncState(ctx, "trustpositifkominfo")
+	if err != nil || gotUpdated != updated {
+		t.Fatalf("updated komdigi sync state mismatch: got %+v err=%v, want %+v", gotUpdated, err, updated)
+	}
+
+	// Unbound snapshots: missing lookup + 50-version default retention pruning.
+	if _, err := st.GetUnboundSnapshot(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing unbound snapshot, got %v", err)
+	}
+
+	for i := 1; i <= 55; i++ {
+		snap := UnboundSnapshot{
+			ID:         fmt.Sprintf("snap-%02d", i),
+			CreatedAt:  int64(1765000000 + i),
+			CreatedBy:  "admin",
+			ConfigText: fmt.Sprintf("server:\n  num-threads: %d\n", i),
+			Note:       fmt.Sprintf("rev %d", i),
+		}
+		if err := st.InsertUnboundSnapshot(ctx, snap, 0); err != nil {
+			t.Fatalf("InsertUnboundSnapshot %d failed: %v", i, err)
+		}
+	}
+
+	list, err := st.ListUnboundSnapshots(ctx, 100)
+	if err != nil {
+		t.Fatalf("ListUnboundSnapshots failed: %v", err)
+	}
+	if len(list) != 50 {
+		t.Fatalf("expected 50 retained snapshots with default maxKeep, got %d", len(list))
+	}
+	if list[0].ID != "snap-55" || list[49].ID != "snap-06" {
+		t.Fatalf("expected newest snap-55 and oldest retained snap-06, got first=%s last=%s", list[0].ID, list[49].ID)
+	}
+
+	for i := 1; i <= 5; i++ {
+		id := fmt.Sprintf("snap-%02d", i)
+		if _, err := st.GetUnboundSnapshot(ctx, id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("expected pruned snapshot %s to return ErrNotFound, got %v", id, err)
+		}
+	}
+
+	got55, err := st.GetUnboundSnapshot(ctx, "snap-55")
+	if err != nil || got55.CreatedBy != "admin" || !strings.Contains(got55.ConfigText, "num-threads: 55") {
+		t.Fatalf("unexpected GetUnboundSnapshot(snap-55): %+v err=%v", got55, err)
+	}
+
+	// Explicit smaller maxKeep (3) and list limit (2).
+	if err := st.InsertUnboundSnapshot(ctx, UnboundSnapshot{
+		ID:         "snap-56",
+		CreatedAt:  1765000056,
+		CreatedBy:  "operator",
+		ConfigText: "server:\n  num-threads: 56\n",
+		Note:       "trimmed",
+	}, 3); err != nil {
+		t.Fatalf("InsertUnboundSnapshot with maxKeep=3 failed: %v", err)
+	}
+
+	top2, err := st.ListUnboundSnapshots(ctx, 2)
+	if err != nil {
+		t.Fatalf("ListUnboundSnapshots(limit=2) failed: %v", err)
+	}
+	if len(top2) != 2 || top2[0].ID != "snap-56" || top2[1].ID != "snap-55" {
+		t.Fatalf("unexpected top 2 snapshots: %+v", top2)
+	}
+
+	retained3, err := st.ListUnboundSnapshots(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListUnboundSnapshots after maxKeep=3 failed: %v", err)
+	}
+	if len(retained3) != 3 || retained3[2].ID != "snap-54" {
+		t.Fatalf("expected 3 snapshots ending with snap-54, got %+v", retained3)
 	}
 }

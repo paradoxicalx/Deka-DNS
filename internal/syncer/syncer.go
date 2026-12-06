@@ -43,6 +43,8 @@ const (
 	defaultPeerTimeout              = 5 * time.Second
 	minBundleTransferTimeout        = 60 * time.Second
 	maxMirrorErrorBytes             = 4096
+	postCommitTimeout               = 2 * time.Second
+	appliedSnapshotMetaKey          = "applied_snapshot_meta"
 )
 
 // SyncNodeResult describes the outcome of applying policies and hot-swapping deka-edge on a node.
@@ -67,6 +69,7 @@ type PolicyDiff struct {
 
 // Coordinator orchestrates imperative policy compilation, DEKASNAP hot-swap,
 // Komdigi RPZ direct pull / mTLS cluster mirroring, and Pending Sync inspection.
+// Lock order: pullMu (when held) MUST be acquired before applyMu.
 type Coordinator struct {
 	dataDir     string
 	store       *store.Store
@@ -77,7 +80,9 @@ type Coordinator struct {
 	bp          *blockpage.Server
 	peerTimeout time.Duration
 
-	applyMu sync.Mutex
+	pullMu            sync.Mutex
+	applyMu           sync.Mutex
+	pendingEdgeReload bool
 }
 
 // NewCoordinator constructs a Coordinator for the local node.
@@ -170,6 +175,7 @@ func (c *Coordinator) ApplyLocalNow(ctx context.Context, actor string) (SyncNode
 	if err != nil {
 		return fail(err)
 	}
+	c.pendingEdgeReload = false
 
 	if input.hasBlockPage && c.bp != nil {
 		if err := c.bp.UpdateConfig(input.bpCfg); err != nil {
@@ -177,16 +183,27 @@ func (c *Coordinator) ApplyLocalNow(ctx context.Context, actor string) (SyncNode
 		}
 	}
 
+	metaBytes, err := json.Marshal(input.meta)
+	if err != nil {
+		return fail(fmt.Errorf("syncer: marshal applied snapshot meta: %w", err))
+	}
+	if err := c.store.SetMeta(ctx, appliedSnapshotMetaKey, string(metaBytes)); err != nil {
+		return fail(fmt.Errorf("syncer: persist %s: %w", appliedSnapshotMetaKey, err))
+	}
+
 	if err := c.store.SetMeta(ctx, "applied_policy_version", strconv.FormatInt(input.targetVersion, 10)); err != nil {
 		return fail(fmt.Errorf("syncer: persist applied_policy_version: %w", err))
 	}
 
+	postCtx, postCancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitTimeout)
+	defer postCancel()
+
 	nowUnix := time.Now().UTC().Unix()
-	if hbErr := c.store.UpdatePeerHeartbeat(ctx, nodeID, "online", c.mgr.EdgeVersion(), input.targetVersion, nowUnix); hbErr != nil && !errors.Is(hbErr, store.ErrNotFound) {
+	if hbErr := c.store.UpdatePeerHeartbeat(postCtx, nodeID, "online", c.mgr.EdgeVersion(), input.targetVersion, nowUnix); hbErr != nil && !errors.Is(hbErr, store.ErrNotFound) {
 		return fail(fmt.Errorf("syncer: update self peer heartbeat: %w", hbErr))
 	}
 
-	c.recordAudit(ctx, actor, nodeID, "policy.sync_now", nodeID, map[string]any{
+	c.recordAudit(postCtx, actor, nodeID, "policy.sync_now", nodeID, map[string]any{
 		"applied_version":  appliedVer,
 		"komdigi_serial":   komdigiSerial,
 		"rpz_domain_count": rpzCount,
@@ -217,6 +234,9 @@ func (c *Coordinator) PullKomdigiOrMirror(ctx context.Context, actor string) (rp
 		return rpz.SyncResult{}, err
 	}
 
+	c.pullMu.Lock()
+	defer c.pullMu.Unlock()
+
 	komdigiCfg, err := c.loadKomdigiConfig(ctx)
 	if err != nil {
 		return rpz.SyncResult{}, err
@@ -235,21 +255,25 @@ func (c *Coordinator) PullKomdigiOrMirror(ctx context.Context, actor string) (rp
 		return rpz.SyncResult{}, err
 	}
 
-	snapPath := c.snapshotPath()
-	_, statErr := os.Stat(snapPath)
-	snapMissing := errors.Is(statErr, os.ErrNotExist)
-
-	if res.Changed || snapMissing {
-		c.applyMu.Lock()
-		err := c.reloadSnapshotWithAppliedVersionLocked(ctx, komdigiCfg.Zone)
-		c.applyMu.Unlock()
-		if err != nil {
-			return res, err
+	c.applyMu.Lock()
+	needReload := res.Changed || c.pendingEdgeReload || c.snapshotHeaderStaleLocked(res.Serial)
+	var reloadErr error
+	if needReload {
+		c.pendingEdgeReload = true
+		reloadErr = c.reloadSnapshotWithAppliedVersionLocked(ctx, komdigiCfg.Zone)
+		if reloadErr == nil {
+			c.pendingEdgeReload = false
 		}
+	}
+	c.applyMu.Unlock()
+	if reloadErr != nil {
+		return res, reloadErr
 	}
 
 	if res.Changed {
-		c.recordAudit(ctx, actor, c.mgr.SelfID(), "komdigi.sync", komdigiCfg.Zone, map[string]any{
+		postCtx, postCancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitTimeout)
+		defer postCancel()
+		c.recordAudit(postCtx, actor, c.mgr.SelfID(), "komdigi.sync", komdigiCfg.Zone, map[string]any{
 			"zone":          komdigiCfg.Zone,
 			"serial":        res.Serial,
 			"domain_count":  res.DomainCount,
@@ -292,12 +316,26 @@ func (c *Coordinator) PolicyDiff(ctx context.Context) (PolicyDiff, error) {
 	}, nil
 }
 
+func (c *Coordinator) snapshotHeaderStaleLocked(expectedSerial uint32) bool {
+	f, err := os.Open(c.snapshotPath())
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+
+	hdr, err := edge.ReadSnapshotHeader(f)
+	if err != nil {
+		return true
+	}
+	return hdr.KomdigiSerial != expectedSerial
+}
+
 func (c *Coordinator) reloadSnapshotWithAppliedVersionLocked(ctx context.Context, zone string) error {
 	appliedVer, err := c.readAppliedPolicyVersion(ctx)
 	if err != nil {
 		return err
 	}
-	input, err := c.loadPolicyInput(ctx)
+	meta, err := c.loadAppliedSnapshotMeta(ctx, appliedVer)
 	if err != nil {
 		return err
 	}
@@ -305,8 +343,31 @@ func (c *Coordinator) reloadSnapshotWithAppliedVersionLocked(ctx context.Context
 	if appliedVer > 0 {
 		snapVer = uint64(appliedVer)
 	}
-	_, _, _, err = c.compileAndReloadEdgeLocked(ctx, snapVer, zone, input.meta)
+	_, _, _, err = c.compileAndReloadEdgeLocked(ctx, snapVer, zone, meta)
 	return err
+}
+
+func (c *Coordinator) loadAppliedSnapshotMeta(ctx context.Context, appliedVer int64) (edge.SnapshotMeta, error) {
+	meta := edge.SnapshotMeta{
+		BlockTTL: defaultBlockTTL,
+	}
+	if appliedVer <= 0 {
+		return meta, nil
+	}
+	raw, ok, err := c.store.GetMeta(ctx, appliedSnapshotMetaKey)
+	if err != nil {
+		return edge.SnapshotMeta{}, fmt.Errorf("syncer: read %s: %w", appliedSnapshotMetaKey, err)
+	}
+	if !ok || strings.TrimSpace(raw) == "" {
+		return meta, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+		return edge.SnapshotMeta{}, fmt.Errorf("syncer: parse %s: %w", appliedSnapshotMetaKey, err)
+	}
+	if meta.BlockTTL == 0 {
+		meta.BlockTTL = defaultBlockTTL
+	}
+	return meta, nil
 }
 
 func (c *Coordinator) compileAndReloadEdgeLocked(
@@ -350,13 +411,16 @@ func (c *Coordinator) snapshotPath() string {
 }
 
 func (c *Coordinator) loadPolicyInput(ctx context.Context) (compiledPolicyInput, error) {
-	targetVer, err := c.store.MaxTargetPolicyVersion(ctx)
-	if err != nil {
-		return compiledPolicyInput{}, fmt.Errorf("syncer: read target policy version: %w", err)
-	}
 	policies, err := c.store.ListClusterPolicies(ctx)
 	if err != nil {
 		return compiledPolicyInput{}, fmt.Errorf("syncer: list cluster policies: %w", err)
+	}
+
+	var targetVer int64
+	for _, pol := range policies {
+		if pol.Version > targetVer {
+			targetVer = pol.Version
+		}
 	}
 
 	out := compiledPolicyInput{
@@ -406,8 +470,8 @@ func (c *Coordinator) loadPolicyInput(ctx context.Context) (compiledPolicyInput,
 			if err := json.Unmarshal(raw, &overlay); err != nil {
 				return compiledPolicyInput{}, fmt.Errorf("syncer: parse blockpage snapshot fields: %w", err)
 			}
-			out.meta.DefaultBlockIPv4 = overlay.DefaultBlockIPv4
-			out.meta.DefaultBlockIPv6 = overlay.DefaultBlockIPv6
+			out.meta.DefaultBlockIPv4 = trimNonEmptyPtr(overlay.DefaultBlockIPv4)
+			out.meta.DefaultBlockIPv6 = trimNonEmptyPtr(overlay.DefaultBlockIPv6)
 			if overlay.BlockTTL > 0 {
 				out.meta.BlockTTL = overlay.BlockTTL
 			}
@@ -584,6 +648,17 @@ func (c *Coordinator) recordAudit(ctx context.Context, actor, target, action, au
 		DetailJSON:   string(detailBytes),
 		OriginNodeID: c.mgr.SelfID(),
 	})
+}
+
+func trimNonEmptyPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*p)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
 }
 
 func newUUIDv4() (string, error) {

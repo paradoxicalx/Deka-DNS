@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -787,6 +788,268 @@ func TestPullKomdigiOrMirrorPreservesPendingSyncOnResolver(t *testing.T) {
 	}
 	if diff.AppliedVersion != 0 || diff.TargetVersion != 5 || diff.SyncStatus != cluster.PolicyPendingSync {
 		t.Fatalf("PullKomdigiOrMirror must NOT silently clear pending_sync, got %+v", diff)
+	}
+}
+
+func decodeSnapshotFile(t *testing.T, path string) (edge.SnapshotHeader, edge.SnapshotMeta, []string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read snapshot %q: %v", path, err)
+	}
+	hdr, err := edge.ReadSnapshotHeader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("read snapshot header: %v", err)
+	}
+	payload := raw[edge.HeaderLen:]
+	if hdr.Flags&edge.FlagZstd != 0 {
+		dec, err := zstd.NewReader(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err = dec.DecodeAll(payload, nil)
+		dec.Close()
+		if err != nil {
+			t.Fatalf("decompress snapshot payload: %v", err)
+		}
+	}
+	if len(payload) < 8 {
+		t.Fatalf("snapshot payload too short: %d", len(payload))
+	}
+	metaLen := binary.BigEndian.Uint32(payload[0:4])
+	var meta edge.SnapshotMeta
+	if err := json.Unmarshal(payload[4:4+metaLen], &meta); err != nil {
+		t.Fatalf("unmarshal snapshot meta: %v", err)
+	}
+	rpzOffset := 4 + int(metaLen)
+	rpzCount := int(binary.BigEndian.Uint32(payload[rpzOffset : rpzOffset+4]))
+	rawLines := strings.TrimSuffix(string(payload[rpzOffset+4:]), "\n")
+	var domains []string
+	if rawLines != "" {
+		domains = strings.Split(rawLines, "\n")
+	}
+	if len(domains) != rpzCount {
+		t.Fatalf("rpz count mismatch: header=%d lines=%d", rpzCount, len(domains))
+	}
+	return hdr, meta, domains
+}
+
+func TestPullKomdigiOrMirrorDoesNotApplyPendingPoliciesToEdge(t *testing.T) {
+	ctx := context.Background()
+	mirrorDir, st, _, mgr := newTestNode(t, "ns2", config.RoleRPZMirror)
+
+	caDir := t.TempDir()
+	caBundle, err := pki.InitClusterCA(caDir, "cluster-rpz", "ns1", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrorCSR, mirrorKey, err := pki.GenerateNodeCSR("ns2", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrorCert, err := pki.SignNodeCSR(caBundle.CACertPEM, caBundle.CAKeyPEM, mirrorCSR, "ns2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrorBundle := &pki.Bundle{
+		CACertPEM:   caBundle.CACertPEM,
+		NodeCertPEM: mirrorCert,
+		NodeKeyPEM:  mirrorKey,
+		CASHA256:    caBundle.CASHA256,
+	}
+
+	bundleBytes, bundleSHA := buildTestRPZBundle(t, 2026120602, []string{"new-rpz.test"})
+	pullerTLS, err := pki.NewSNITLSConfig(caBundle, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pullerSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Deka-RPZ-SHA256", bundleSHA)
+		w.Header().Set("X-Deka-RPZ-Serial", "2026120602")
+		_, _ = w.Write(bundleBytes)
+	}))
+	pullerSrv.TLS = pullerTLS
+	pullerSrv.StartTLS()
+	defer pullerSrv.Close()
+
+	if err := st.UpsertPeer(ctx, store.Peer{
+		NodeID:        "ns1",
+		Name:          "ns1",
+		AdvertiseAddr: strings.TrimPrefix(pullerSrv.URL, "https://"),
+		Role:          string(config.RoleRPZPuller),
+		Status:        "online",
+		LastSeenAt:    time.Now().UTC().Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mockIPC := startMockEdgeIPC(t, "")
+	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
+	komdigi := rpz.NewKomdigiSyncer(mirrorDir, "ns2", st)
+	coord := NewCoordinator(mirrorDir, st, mgr, mirrorBundle, edgeClient, komdigi, nil, 2*time.Second)
+
+	// Step 1: Apply initial approved policy v1 (whitelist: ["approved.test"]).
+	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key:            KeyWhitelist,
+		PayloadJSON:    `["approved.test"]`,
+		Version:        1,
+		UpdatedLamport: 1,
+		UpdatedBy:      "ns1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coord.ApplyLocalNow(ctx, "admin"); err != nil {
+		t.Fatalf("initial ApplyLocalNow failed: %v", err)
+	}
+
+	// Step 2: Receive gossiped pending policy edits (v5) while node has not clicked Sync Now.
+	for _, p := range []store.ClusterPolicy{
+		{Key: KeyWhitelist, PayloadJSON: `["approved.test","pending-secret.test"]`, Version: 2, UpdatedLamport: 2, UpdatedBy: "ns1"},
+		{Key: KeyCustomBlocklist, PayloadJSON: `[{"domain":"pending-block.test","action":"nx_domain"}]`, Version: 3, UpdatedLamport: 3, UpdatedBy: "ns1"},
+		{Key: KeySubnetPolicies, PayloadJSON: `[{"cidr":"10.99.0.0/16","group_name":"pending","policy_profile":1,"allow_recursion":true,"filtering_enabled":true,"block_action":"nx_domain","whitelist_domains":[]}]`, Version: 5, UpdatedLamport: 5, UpdatedBy: "ns1"},
+	} {
+		if err := st.UpsertClusterPolicy(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Step 3: PullKomdigiOrMirror updates RPZ domains, but MUST NOT apply pending policies to active-edge.bin!
+	res, err := coord.PullKomdigiOrMirror(ctx, "poller")
+	if err != nil {
+		t.Fatalf("PullKomdigiOrMirror failed: %v", err)
+	}
+	if res.Serial != 2026120602 || res.DomainCount != 1 {
+		t.Fatalf("unexpected mirror result: %+v", res)
+	}
+
+	diff, err := coord.PolicyDiff(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff.AppliedVersion != 1 || diff.TargetVersion != 5 || diff.SyncStatus != cluster.PolicyPendingSync {
+		t.Fatalf("expected AppliedVersion=1 TargetVersion=5 pending_sync, got %+v", diff)
+	}
+
+	hdr, meta, domains := decodeSnapshotFile(t, filepath.Join(mirrorDir, "snapshots", "active-edge.bin"))
+	if hdr.SnapshotVersion != 1 || hdr.KomdigiSerial != 2026120602 {
+		t.Fatalf("unexpected snapshot header after mirror: %+v", hdr)
+	}
+	if len(domains) != 1 || domains[0] != "new-rpz.test" {
+		t.Fatalf("expected updated RPZ domain [new-rpz.test], got %v", domains)
+	}
+	if len(meta.WhitelistDomains) != 1 || meta.WhitelistDomains[0] != "approved.test" {
+		t.Fatalf("pending whitelist leaked into active-edge.bin: %v", meta.WhitelistDomains)
+	}
+	if len(meta.CustomBlocklist) != 0 || len(meta.SubnetPolicies) != 0 {
+		t.Fatalf("pending custom_blocklist/subnet_policies leaked into active-edge.bin: %+v", meta)
+	}
+}
+
+func TestPullKomdigiOrMirrorRetriesAfterTransientEdgeReloadFailure(t *testing.T) {
+	ctx := context.Background()
+	mirrorDir, st, _, mgr := newTestNode(t, "ns2", config.RoleRPZMirror)
+
+	caDir := t.TempDir()
+	caBundle, err := pki.InitClusterCA(caDir, "cluster-rpz", "ns1", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrorCSR, mirrorKey, err := pki.GenerateNodeCSR("ns2", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrorCert, err := pki.SignNodeCSR(caBundle.CACertPEM, caBundle.CAKeyPEM, mirrorCSR, "ns2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirrorBundle := &pki.Bundle{
+		CACertPEM:   caBundle.CACertPEM,
+		NodeCertPEM: mirrorCert,
+		NodeKeyPEM:  mirrorKey,
+		CASHA256:    caBundle.CASHA256,
+	}
+
+	bundleBytes, bundleSHA := buildTestRPZBundle(t, 2026120603, []string{"retry.test"})
+	pullerTLS, err := pki.NewSNITLSConfig(caBundle, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pullerSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Deka-RPZ-SHA256", bundleSHA)
+		w.Header().Set("X-Deka-RPZ-Serial", "2026120603")
+		_, _ = w.Write(bundleBytes)
+	}))
+	pullerSrv.TLS = pullerTLS
+	pullerSrv.StartTLS()
+	defer pullerSrv.Close()
+
+	if err := st.UpsertPeer(ctx, store.Peer{
+		NodeID:        "ns1",
+		Name:          "ns1",
+		AdvertiseAddr: strings.TrimPrefix(pullerSrv.URL, "https://"),
+		Role:          string(config.RoleRPZPuller),
+		Status:        "online",
+		LastSeenAt:    time.Now().UTC().Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mockIPC := startMockEdgeIPC(t, "edge temporarily restarting")
+	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
+	komdigi := rpz.NewKomdigiSyncer(mirrorDir, "ns2", st)
+	coord := NewCoordinator(mirrorDir, st, mgr, mirrorBundle, edgeClient, komdigi, nil, 2*time.Second)
+
+	// First pull downloads bundle (Changed=true) but ReloadSnapshot fails transiently.
+	if _, err := coord.PullKomdigiOrMirror(ctx, "poller"); err == nil {
+		t.Fatal("expected error when RELOAD_SNAPSHOT fails transiently")
+	}
+	if len(mockIPC.reloads()) != 0 {
+		t.Fatalf("expected 0 successful reloads, got %d", len(mockIPC.reloads()))
+	}
+
+	// Edge recovers; next pull has Changed=false on .list.zst, but MUST retry RELOAD_SNAPSHOT!
+	mockIPC.setFailErr("")
+	res, err := coord.PullKomdigiOrMirror(ctx, "poller")
+	if err != nil {
+		t.Fatalf("recovery PullKomdigiOrMirror failed: %v", err)
+	}
+	if res.Changed {
+		t.Fatalf("expected Changed=false on second pull of identical bundle")
+	}
+	if len(mockIPC.reloads()) != 1 {
+		t.Fatalf("expected pending RELOAD_SNAPSHOT retry on recovery pull, got %d", len(mockIPC.reloads()))
+	}
+}
+
+func TestApplyLocalNowNormalizesEmptyDefaultBlockIPs(t *testing.T) {
+	ctx := context.Background()
+	dataDir, st, bundle, mgr := newTestNode(t, "ns1", config.RoleResolver)
+
+	mockIPC := startMockEdgeIPC(t, "")
+	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
+	komdigi := rpz.NewKomdigiSyncer(dataDir, "ns1", st)
+
+	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key:            KeyBlockPageConfig,
+		PayloadJSON:    `{"enabled":true,"brand_name":"DekaNet","https_mode":"disabled","default_block_ipv4":" 10.0.0.10 ","default_block_ipv6":""}`,
+		Version:        1,
+		UpdatedLamport: 1,
+		UpdatedBy:      "ns1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	coord := NewCoordinator(dataDir, st, mgr, bundle, edgeClient, komdigi, nil, 2*time.Second)
+	if _, err := coord.ApplyLocalNow(ctx, "admin"); err != nil {
+		t.Fatalf("ApplyLocalNow failed: %v", err)
+	}
+
+	_, meta, _ := decodeSnapshotFile(t, filepath.Join(dataDir, "snapshots", "active-edge.bin"))
+	if meta.DefaultBlockIPv4 == nil || *meta.DefaultBlockIPv4 != "10.0.0.10" {
+		t.Fatalf("expected trimmed DefaultBlockIPv4=10.0.0.10, got %v", meta.DefaultBlockIPv4)
+	}
+	if meta.DefaultBlockIPv6 != nil {
+		t.Fatalf("expected empty DefaultBlockIPv6 to normalize to nil, got %q", *meta.DefaultBlockIPv6)
 	}
 }
 

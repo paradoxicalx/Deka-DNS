@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
+pub mod cache;
 pub mod policy;
 pub mod reverse;
 pub mod rrl;
 pub mod snapshot;
+pub mod telemetry;
 pub mod trie;

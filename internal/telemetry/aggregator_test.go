@@ -264,6 +264,7 @@ func TestAggregatorNormalizationSubnetsQTypesAndHourBuckets(t *testing.T) {
 	const h1 int64 = 1700002800
 	const h2 int64 = 1700006400
 
+	beforeHour := utcHourFloor(time.Now().Unix())
 	agg.Ingest([]edge.QueryEvent{
 		{
 			Ts:          h1 + 3599,
@@ -289,6 +290,50 @@ func TestAggregatorNormalizationSubnetsQTypesAndHourBuckets(t *testing.T) {
 			LatencyUs:   80,
 		},
 		{
+			Ts:          h1 + 20,
+			ClientIP:    "192.168.10.3",
+			SubnetGroup: "pppoe-west",
+			Domain:      "nodata-only.test",
+			QType:       "AAAA",
+			Rcode:       "NOERROR",
+			Action:      "no_data",
+			RuleSource:  "",
+			LatencyUs:   40,
+		},
+		{
+			Ts:          h1 + 21,
+			ClientIP:    "192.168.10.3",
+			SubnetGroup: "pppoe-west",
+			Domain:      "cname-only.test",
+			QType:       "A",
+			Rcode:       "NOERROR",
+			Action:      "cname",
+			RuleSource:  "",
+			LatencyUs:   40,
+		},
+		{
+			Ts:          h1 + 22,
+			ClientIP:    "192.168.10.3",
+			SubnetGroup: "pppoe-west",
+			Domain:      "redirect-only.test",
+			QType:       "A",
+			Rcode:       "NOERROR",
+			Action:      "block_page_redirect",
+			RuleSource:  "",
+			LatencyUs:   40,
+		},
+		{
+			Ts:          h1 + 23,
+			ClientIP:    "192.168.10.3",
+			SubnetGroup: "pppoe-west",
+			Domain:      "rulesource-only.test",
+			QType:       "A",
+			Rcode:       "NOERROR",
+			Action:      "allow",
+			RuleSource:  "komdigi_rpz",
+			LatencyUs:   40,
+		},
+		{
 			Ts:          h2,
 			ClientIP:    "192.168.20.5",
 			SubnetGroup: "pppoe-east",
@@ -311,6 +356,7 @@ func TestAggregatorNormalizationSubnetsQTypesAndHourBuckets(t *testing.T) {
 			LatencyUs:   30,
 		},
 	})
+	afterHour := utcHourFloor(time.Now().Unix())
 
 	if err := agg.Flush(ctx); err != nil {
 		t.Fatalf("Flush failed: %v", err)
@@ -321,7 +367,7 @@ func TestAggregatorNormalizationSubnetsQTypesAndHourBuckets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("QueryTelemetrySummary failed: %v", err)
 	}
-	if sum.TotalQueries != 3 || sum.BlockedQueries != 1 || sum.CacheHitQueries != 1 || sum.ErrorQueries != 1 {
+	if sum.TotalQueries != 7 || sum.BlockedQueries != 5 || sum.CacheHitQueries != 1 || sum.ErrorQueries != 1 {
 		t.Fatalf("unexpected h1..h2 summary: %+v", sum)
 	}
 	if len(sum.HourlySeries) != 2 || sum.HourlySeries[0].HourTS != h1 || sum.HourlySeries[1].HourTS != h2 {
@@ -337,7 +383,9 @@ func TestAggregatorNormalizationSubnetsQTypesAndHourBuckets(t *testing.T) {
 		t.Fatalf("ListDomainRollups(h1) failed: %v", err)
 	}
 	var foundRoot bool
+	blockedByDomain := make(map[string]int64, len(h1Domains))
 	for _, d := range h1Domains {
+		blockedByDomain[d.Domain] = d.BlockedCount
 		if d.Domain == "." {
 			foundRoot = true
 			if d.TotalCount != 1 || d.BlockedCount != 1 {
@@ -348,25 +396,32 @@ func TestAggregatorNormalizationSubnetsQTypesAndHourBuckets(t *testing.T) {
 	if !foundRoot {
 		t.Fatalf("expected root domain '.' in h1 rollups, got %+v", h1Domains)
 	}
+	for _, blockedDom := range []string{"nodata-only.test", "cname-only.test", "redirect-only.test", "rulesource-only.test"} {
+		if blockedByDomain[blockedDom] != 1 {
+			t.Fatalf("expected %s to count as blocked=1, got %d", blockedDom, blockedByDomain[blockedDom])
+		}
+	}
 
 	// Verify normalized qtype/rcode breakdown (including UNKNOWN fallback).
 	qtypes := make(map[string]int64)
 	for _, q := range sum.QTypeBreakdown {
 		qtypes[q.QType+":"+q.Rcode] = q.TotalCount
 	}
-	if qtypes["A:NOERROR"] != 1 || qtypes["UNKNOWN:UNKNOWN"] != 1 || qtypes["AAAA:SERVFAIL"] != 1 {
+	if qtypes["A:NOERROR"] != 4 || qtypes["AAAA:NOERROR"] != 1 || qtypes["UNKNOWN:UNKNOWN"] != 1 || qtypes["AAAA:SERVFAIL"] != 1 {
 		t.Fatalf("unexpected qtype/rcode breakdown: %+v", qtypes)
 	}
 
-	// Verify Ts <= 0 event landed in current UTC hour with domain ".".
-	nowHour := time.Now().Unix()
-	nowHour -= ((nowHour % 3600) + 3600) % 3600
-	curSum, err := st.QueryTelemetrySummary(ctx, nowHour, nowHour+3599, 20)
+	// Verify Ts <= 0 event landed in current UTC hour (bracketed across top-of-hour boundaries) with domain ".".
+	curSum, err := st.QueryTelemetrySummary(ctx, beforeHour, afterHour+3599, 20)
 	if err != nil {
 		t.Fatalf("QueryTelemetrySummary current hour failed: %v", err)
 	}
-	if curSum.TotalQueries != 1 || curSum.ErrorQueries != 1 || curSum.TopDomains[0].Domain != "." {
+	if curSum.TotalQueries != 1 || curSum.ErrorQueries != 1 || len(curSum.HourlySeries) != 1 || curSum.TopDomains[0].Domain != "." {
 		t.Fatalf("unexpected fallback current hour summary: %+v", curSum)
+	}
+	gotHour := curSum.HourlySeries[0].HourTS
+	if gotHour != beforeHour && gotHour != afterHour {
+		t.Fatalf("fallback hour_ts %d not in [%d, %d]", gotHour, beforeHour, afterHour)
 	}
 }
 
@@ -569,5 +624,120 @@ func TestAggregatorEvictsOldHourSeenSets(t *testing.T) {
 	}
 	if !hasH3Domain || !hasH3Client {
 		t.Fatalf("expected seen sets for latest hour h3 to remain, got domain=%v client=%v", hasH3Domain, hasH3Client)
+	}
+
+	// Far-future corrupted timestamp (year 2099) must NOT poison latestHourTS and evict h3.
+	const year2099 int64 = 4070908800
+	agg.Ingest([]edge.QueryEvent{
+		{Ts: year2099 + 15, ClientIP: "10.0.0.99", Domain: "bogus-future.test", QType: "A", Rcode: "NOERROR", Action: "allow"},
+	})
+	if err := agg.Flush(ctx); err != nil {
+		t.Fatalf("third Flush failed: %v", err)
+	}
+
+	agg.mu.Lock()
+	_, stillHasH3Domain := agg.seenDomains[h3]
+	_, stillHasH3Client := agg.seenClients[h3]
+	latest := agg.latestHourTS
+	agg.mu.Unlock()
+
+	if !stillHasH3Domain || !stillHasH3Client {
+		t.Fatalf("expected year-2099 bogus timestamp NOT to evict active hour h3 seen sets, got domain=%v client=%v", stillHasH3Domain, stillHasH3Client)
+	}
+	if latest != h3 {
+		t.Fatalf("expected latestHourTS to remain %d after year-2099 event, got %d", h3, latest)
+	}
+}
+
+func TestAggregatorConcurrentFlushSafety(t *testing.T) {
+	st := openTestStore(t)
+	const maxTopK = 5
+	const hour1 int64 = 1700002800
+	agg := NewAggregator(st, maxTopK)
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	var startWG sync.WaitGroup
+	startWG.Add(1)
+	go func() {
+		defer startWG.Done()
+		agg.Start(runCtx, 5*time.Millisecond)
+	}()
+
+	const ingesters = 6
+	const eventsPerIngester = 400
+	const flushers = 4
+	const flushesPerWorker = 10
+
+	var wg sync.WaitGroup
+	for g := 0; g < ingesters; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < eventsPerIngester; i++ {
+				blocked := i%4 == 0
+				action := "allow"
+				ruleSource := "unbound"
+				if blocked {
+					action = "block"
+					ruleSource = "komdigi"
+				}
+				agg.Ingest([]edge.QueryEvent{
+					{
+						Ts:          hour1 + int64(i%3500),
+						ClientIP:    fmt.Sprintf("10.%d.0.%d", id, (i%20)+1),
+						SubnetGroup: fmt.Sprintf("sub-%d", id%2),
+						Domain:      fmt.Sprintf("g%d-d%03d.concurrent.test", id, i%30),
+						QType:       "A",
+						Rcode:       "NOERROR",
+						Action:      action,
+						RuleSource:  ruleSource,
+						LatencyUs:   50,
+						CacheHit:    !blocked && i%2 == 0,
+					},
+				})
+			}
+		}(g)
+	}
+
+	for f := 0; f < flushers; f++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < flushesPerWorker; j++ {
+				if err := agg.Flush(context.Background()); err != nil {
+					t.Errorf("concurrent Flush failed: %v", err)
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+		}()
+	}
+
+	wg.Wait()
+	cancel()
+	startWG.Wait()
+
+	// Final explicit flush should be a clean no-op with zero remaining deltas.
+	if err := agg.Flush(context.Background()); err != nil {
+		t.Fatalf("final Flush failed: %v", err)
+	}
+
+	expectedTotal := int64(ingesters * eventsPerIngester)
+	expectedBlocked := int64(ingesters * (eventsPerIngester / 4))
+
+	sum, err := st.QueryTelemetrySummary(context.Background(), hour1, hour1+3599, 100)
+	if err != nil {
+		t.Fatalf("QueryTelemetrySummary failed: %v", err)
+	}
+	if sum.UniqueDomains > maxTopK+1 {
+		t.Fatalf("expected at most %d unique domains (incl. __other__), got %d", maxTopK+1, sum.UniqueDomains)
+	}
+	if sum.UniqueClients > maxTopK+1 {
+		t.Fatalf("expected at most %d unique clients (incl. __other__), got %d", maxTopK+1, sum.UniqueClients)
+	}
+	if sum.TotalQueries != expectedTotal {
+		t.Fatalf("TotalQueries mismatch: got %d, want %d", sum.TotalQueries, expectedTotal)
+	}
+	if sum.BlockedQueries != expectedBlocked {
+		t.Fatalf("BlockedQueries mismatch: got %d, want %d", sum.BlockedQueries, expectedBlocked)
 	}
 }

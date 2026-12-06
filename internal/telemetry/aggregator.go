@@ -53,6 +53,8 @@ type Aggregator struct {
 	store   *store.Store
 	maxTopK int
 
+	// Lock order invariant: flushMu -> mu (Ingest only acquires mu and never blocks on SQLite I/O).
+	flushMu      sync.Mutex
 	mu           sync.Mutex
 	hours        map[int64]*hourBucket
 	seenDomains  map[int64]map[string]struct{}
@@ -82,6 +84,7 @@ func (a *Aggregator) Ingest(events []edge.QueryEvent) {
 	}
 
 	nowFallback := time.Now().Unix()
+	maxReasonableTS := nowFallback + 86400
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -92,7 +95,7 @@ func (a *Aggregator) Ingest(events []edge.QueryEvent) {
 			ts = nowFallback
 		}
 		hourTS := utcHourFloor(ts)
-		if hourTS > a.latestHourTS {
+		if ts <= maxReasonableTS && hourTS > a.latestHourTS {
 			a.latestHourTS = hourTS
 		}
 
@@ -173,6 +176,9 @@ func (a *Aggregator) Flush(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+
+	a.flushMu.Lock()
+	defer a.flushMu.Unlock()
 
 	a.mu.Lock()
 	if len(a.hours) == 0 {

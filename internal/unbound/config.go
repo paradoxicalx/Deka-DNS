@@ -21,20 +21,20 @@ const (
 
 // Config defines the managed Unbound recursive resolver settings.
 type Config struct {
-	ListenAddr          string
-	ControlAddr         string
-	NumThreads          int
-	MsgCacheSizeMB      int
-	RRSetCacheSizeMB    int
-	OutgoingRange       int
-	SoReuseport         bool
-	Prefetch            bool
-	PrefetchKey         bool
-	QnameMinimisation   bool
-	ServeExpired        bool
-	ServeExpiredTTL     int
-	RootHintsPath       string
-	AutoTrustAnchorPath string
+	ListenAddr          string `json:"listen_addr"`
+	ControlAddr         string `json:"control_addr"`
+	NumThreads          int    `json:"num_threads"`
+	MsgCacheSizeMB      int    `json:"msg_cache_size_mb"`
+	RRSetCacheSizeMB    int    `json:"rrset_cache_size_mb"`
+	OutgoingRange       int    `json:"outgoing_range"`
+	SoReuseport         bool   `json:"so_reuseport"`
+	Prefetch            bool   `json:"prefetch"`
+	PrefetchKey         bool   `json:"prefetch_key"`
+	QnameMinimisation   bool   `json:"qname_minimisation"`
+	ServeExpired        bool   `json:"serve_expired"`
+	ServeExpiredTTL     int    `json:"serve_expired_ttl"`
+	RootHintsPath       string `json:"root_hints_path"`
+	AutoTrustAnchorPath string `json:"auto_trust_anchor_path"`
 }
 
 // AutoTuneConfig computes recommended Unbound parameters from host CPU count and total RAM (MB),

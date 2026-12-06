@@ -345,3 +345,68 @@ func TestWriteSnapshotFileAtomicAndHeaderErrors(t *testing.T) {
 		t.Fatal("expected error for truncated header")
 	}
 }
+
+func TestNormalizeSnapshotMetaEmptyOptionalPointers(t *testing.T) {
+	meta := SnapshotMeta{
+		ReverseZones: []ReverseZoneSpec{
+			{
+				Zone:            "196.180.103.in-addr.arpa.",
+				TTL:             3600,
+				AutoPTRTemplate: strPtr("   "),
+			},
+		},
+		SubnetPolicies: []SubnetPolicySpec{
+			{
+				CIDR:             "10.0.0.0/8",
+				GroupName:        "lan",
+				PolicyProfile:    1,
+				AllowRecursion:   true,
+				FilteringEnabled: true,
+				BlockAction:      BlockAction{Kind: BlockActionRedirect},
+				BlockIPv4:        strPtr(""),
+				BlockIPv6:        strPtr("   "),
+			},
+		},
+		LocalOverrides: []LocalOverrideSpec{
+			{
+				Name:  "portal.deka.local.",
+				TTL:   60,
+				A:     []string{"10.0.0.1"},
+				CNAME: strPtr(""),
+			},
+		},
+		DefaultBlockIPv4: strPtr(" 103.180.196.169 "),
+		DefaultBlockIPv6: strPtr("   "),
+		BlockTTL:         60,
+	}
+
+	var buf bytes.Buffer
+	if _, err := EncodeSnapshot(&buf, 1, 1, 1765000001, meta, nil, false); err != nil {
+		t.Fatalf("EncodeSnapshot failed: %v", err)
+	}
+	payload := buf.Bytes()[HeaderLen:]
+	metaLen := binary.BigEndian.Uint32(payload[0:4])
+	var metaMap map[string]any
+	if err := json.Unmarshal(payload[4:4+metaLen], &metaMap); err != nil {
+		t.Fatalf("unmarshal metaMap failed: %v", err)
+	}
+
+	if metaMap["default_block_ipv4"] != "103.180.196.169" {
+		t.Fatalf("expected trimmed default_block_ipv4, got %#v", metaMap["default_block_ipv4"])
+	}
+	if metaMap["default_block_ipv6"] != nil {
+		t.Fatalf("expected empty default_block_ipv6 to normalize to nil, got %#v", metaMap["default_block_ipv6"])
+	}
+	rz := metaMap["reverse_zones"].([]any)[0].(map[string]any)
+	if rz["auto_ptr_template"] != nil {
+		t.Fatalf("expected blank auto_ptr_template to normalize to nil, got %#v", rz["auto_ptr_template"])
+	}
+	sp := metaMap["subnet_policies"].([]any)[0].(map[string]any)
+	if sp["block_ipv4"] != nil || sp["block_ipv6"] != nil {
+		t.Fatalf("expected empty subnet block_ipv4/block_ipv6 to normalize to nil, got v4=%#v v6=%#v", sp["block_ipv4"], sp["block_ipv6"])
+	}
+	lo := metaMap["local_overrides"].([]any)[0].(map[string]any)
+	if lo["cname"] != nil {
+		t.Fatalf("expected empty local_override cname to normalize to nil, got %#v", lo["cname"])
+	}
+}

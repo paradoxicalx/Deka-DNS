@@ -15,10 +15,10 @@ import (
 // BindImportResult summarizes a legacy BIND9 reverse zone import along with any
 // majority Auto-PTR template detected from the imported PTR records.
 type BindImportResult struct {
-	Zone             edge.ReverseZoneSpec
-	ImportedPTRCount int
-	DetectedTemplate string
-	OverrideCount    int
+	Zone             edge.ReverseZoneSpec `json:"zone"`
+	ImportedPTRCount int                  `json:"imported_ptr_count"`
+	DetectedTemplate string               `json:"detected_template"`
+	OverrideCount    int                  `json:"override_count"`
 }
 
 // ParseBindReverseZone parses a legacy BIND9 reverse zone file containing $TTL,

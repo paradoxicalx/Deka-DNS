@@ -248,6 +248,9 @@ func (c *Coordinator) PullKomdigiOrMirror(ctx context.Context, actor string) (rp
 	var res rpz.SyncResult
 	if useMirror {
 		res, err = c.pullFromRPZPuller(ctx, komdigiCfg.Zone)
+		if err != nil {
+			c.komdigi.RecordSyncError(ctx, komdigiCfg.Zone, err)
+		}
 	} else {
 		res, err = c.komdigi.SyncOnce(ctx, komdigiCfg)
 	}
@@ -390,6 +393,22 @@ func (c *Coordinator) compileAndReloadEdgeLocked(
 	}
 
 	snapPath := c.snapshotPath()
+	var backupPath string
+	if c.edgeClient != nil {
+		var err error
+		backupPath, err = backupFileIfExists(snapPath)
+		if err != nil {
+			return 0, 0, 0, fmt.Errorf("syncer: backup edge snapshot: %w", err)
+		}
+		if backupPath != "" {
+			defer func() {
+				if backupPath != "" {
+					_ = os.Remove(backupPath)
+				}
+			}()
+		}
+	}
+
 	nowUnix := time.Now().UTC().Unix()
 	if _, err := edge.WriteSnapshotFile(snapPath, snapVersion, komdigiSerial, nowUnix, meta, rpzDomains, true); err != nil {
 		return 0, 0, 0, fmt.Errorf("syncer: write edge snapshot: %w", err)
@@ -399,6 +418,14 @@ func (c *Coordinator) compileAndReloadEdgeLocked(
 	if c.edgeClient != nil {
 		resp, err := c.edgeClient.ReloadSnapshot(ctx, snapPath)
 		if err != nil {
+			if backupPath != "" {
+				if restoreErr := os.Rename(backupPath, snapPath); restoreErr != nil {
+					return 0, 0, 0, fmt.Errorf("syncer: reload edge snapshot: %w (rollback failed: %v)", err, restoreErr)
+				}
+				backupPath = ""
+			} else {
+				_ = os.Remove(snapPath)
+			}
 			return 0, 0, 0, fmt.Errorf("syncer: reload edge snapshot: %w", err)
 		}
 		reloadMs = resp.ReloadMs
@@ -429,6 +456,7 @@ func (c *Coordinator) loadPolicyInput(ctx context.Context) (compiledPolicyInput,
 			BlockTTL: defaultBlockTTL,
 		},
 		komdigiCfg: rpz.DefaultKomdigiConfig(),
+		bpCfg:      blockpage.DefaultConfig(),
 	}
 
 	for _, pol := range policies {
@@ -463,6 +491,7 @@ func (c *Coordinator) loadPolicyInput(ctx context.Context) (compiledPolicyInput,
 				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
 			}
 		case KeyBlockPageConfig:
+			out.bpCfg = blockpage.DefaultConfig()
 			if err := json.Unmarshal(raw, &out.bpCfg); err != nil {
 				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
 			}
@@ -470,8 +499,8 @@ func (c *Coordinator) loadPolicyInput(ctx context.Context) (compiledPolicyInput,
 			if err := json.Unmarshal(raw, &overlay); err != nil {
 				return compiledPolicyInput{}, fmt.Errorf("syncer: parse blockpage snapshot fields: %w", err)
 			}
-			out.meta.DefaultBlockIPv4 = trimNonEmptyPtr(overlay.DefaultBlockIPv4)
-			out.meta.DefaultBlockIPv6 = trimNonEmptyPtr(overlay.DefaultBlockIPv6)
+			out.meta.DefaultBlockIPv4 = edge.TrimNonEmptyPtr(overlay.DefaultBlockIPv4)
+			out.meta.DefaultBlockIPv6 = edge.TrimNonEmptyPtr(overlay.DefaultBlockIPv6)
 			if overlay.BlockTTL > 0 {
 				out.meta.BlockTTL = overlay.BlockTTL
 			}
@@ -650,15 +679,43 @@ func (c *Coordinator) recordAudit(ctx context.Context, actor, target, action, au
 	})
 }
 
-func trimNonEmptyPtr(p *string) *string {
-	if p == nil {
-		return nil
+func backupFileIfExists(path string) (string, error) {
+	src, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
 	}
-	trimmed := strings.TrimSpace(*p)
-	if trimmed == "" {
-		return nil
+	defer src.Close()
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".active-edge.bak.*")
+	if err != nil {
+		return "", err
 	}
-	return &trimmed
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := io.Copy(tmp, src); err != nil {
+		return "", err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		return "", err
+	}
+	if err := tmp.Sync(); err != nil {
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	cleanup = false
+	return tmpPath, nil
 }
 
 func newUUIDv4() (string, error) {

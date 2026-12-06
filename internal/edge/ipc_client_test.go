@@ -388,6 +388,16 @@ func TestGoSnapshotLoadsIntoRealDekaEdge(t *testing.T) {
 				AllowRecursion:   true,
 				FilteringEnabled: true,
 				BlockAction:      BlockAction{Kind: BlockActionCNAME, CNAME: "walled.deka.net.id."},
+				BlockIPv4:        strPtr(""),
+				BlockIPv6:        strPtr("   "),
+			},
+		},
+		LocalOverrides: []LocalOverrideSpec{
+			{
+				Name:  "portal.deka.local.",
+				TTL:   60,
+				A:     []string{"10.0.0.10"},
+				CNAME: strPtr(""),
 			},
 		},
 		DefaultBlockIPv4: strPtr("103.180.196.169"),

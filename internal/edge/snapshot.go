@@ -208,14 +208,31 @@ type SnapshotHeader struct {
 	PayloadSHA256   [32]byte
 }
 
+// TrimNonEmptyPtr returns a trimmed copy of p, or nil when p is nil or whitespace-only.
+func TrimNonEmptyPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*p)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
+}
+
 // normalizeSnapshotMeta replaces nil slices and maps with empty non-nil values
-// because Rust serde Vec<T> and HashMap<String, String> reject JSON null.
+// because Rust serde Vec<T> and HashMap<String, String> reject JSON null, and
+// normalizes optional string pointers so empty/whitespace values become nil.
 func normalizeSnapshotMeta(meta SnapshotMeta) SnapshotMeta {
+	meta.DefaultBlockIPv4 = TrimNonEmptyPtr(meta.DefaultBlockIPv4)
+	meta.DefaultBlockIPv6 = TrimNonEmptyPtr(meta.DefaultBlockIPv6)
+
 	if meta.ReverseZones == nil {
 		meta.ReverseZones = []ReverseZoneSpec{}
 	} else {
 		zones := make([]ReverseZoneSpec, len(meta.ReverseZones))
 		for i, z := range meta.ReverseZones {
+			z.AutoPTRTemplate = TrimNonEmptyPtr(z.AutoPTRTemplate)
 			if z.NSRecords == nil {
 				z.NSRecords = []string{}
 			}
@@ -247,6 +264,8 @@ func normalizeSnapshotMeta(meta SnapshotMeta) SnapshotMeta {
 	} else {
 		policies := make([]SubnetPolicySpec, len(meta.SubnetPolicies))
 		for i, p := range meta.SubnetPolicies {
+			p.BlockIPv4 = TrimNonEmptyPtr(p.BlockIPv4)
+			p.BlockIPv6 = TrimNonEmptyPtr(p.BlockIPv6)
 			if p.WhitelistDomains == nil {
 				p.WhitelistDomains = []string{}
 			}
@@ -260,6 +279,7 @@ func normalizeSnapshotMeta(meta SnapshotMeta) SnapshotMeta {
 	} else {
 		overrides := make([]LocalOverrideSpec, len(meta.LocalOverrides))
 		for i, o := range meta.LocalOverrides {
+			o.CNAME = TrimNonEmptyPtr(o.CNAME)
 			if o.A == nil {
 				o.A = []string{}
 			}

@@ -108,7 +108,7 @@ var rpzSpecialLabels = map[string]struct{}{
 
 func sanitizeZoneName(zone string) (string, error) {
 	clean := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(zone), "."))
-	if clean == "" || clean == "." || clean == ".." || strings.Contains(clean, "..") {
+	if clean == "" || strings.HasPrefix(clean, ".") || strings.HasSuffix(clean, ".") || strings.Contains(clean, "..") {
 		return "", fmt.Errorf("rpz: invalid zone name %q", zone)
 	}
 	for i := 0; i < len(clean); i++ {
@@ -314,30 +314,7 @@ func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncRe
 	}
 
 	if hasLocalBundle && localSerial > 0 && remoteSOA.Serial == localSerial {
-		bundleSHA := prevState.BundleSHA256
-		if bundleSHA == "" || prevState.SOASerial != localSerial {
-			if computed, shaErr := fileSHA256(bundlePath); shaErr == nil {
-				bundleSHA = computed
-			}
-		}
-		if k.store != nil {
-			prevState.Zone = zone
-			prevState.SOASerial = localSerial
-			prevState.DomainCount = len(prevDomains)
-			prevState.LastSyncAt = time.Now().Unix()
-			prevState.LastError = ""
-			prevState.BundleSHA256 = bundleSHA
-			if err := k.store.UpsertKomdigiSyncState(ctx, prevState); err != nil {
-				return SyncResult{}, err
-			}
-		}
-		return SyncResult{
-			Serial:       localSerial,
-			DomainCount:  len(prevDomains),
-			TransferMode: "noop",
-			BundleSHA256: bundleSHA,
-			Changed:      false,
-		}, nil
+		return k.persistNoopState(ctx, zone, bundlePath, prevState, localSerial, len(prevDomains))
 	}
 
 	useIXFR := hasLocalBundle && localSerial > 0 && serialGreater(remoteSOA.Serial, localSerial)
@@ -364,10 +341,13 @@ func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncRe
 		return SyncResult{}, xfrErr
 	}
 
-	domains, newSerial, transferMode, err := applyTransferRecords(zone, useIXFR, prevDomains, rrs)
+	domains, newSerial, transferMode, err := applyTransferRecords(zone, useIXFR, localSerial, prevDomains, rrs)
 	if err != nil {
 		k.recordError(ctx, zone, prevState, err)
 		return SyncResult{}, err
+	}
+	if transferMode == "noop" {
+		return k.persistNoopState(ctx, zone, bundlePath, prevState, localSerial, len(prevDomains))
 	}
 
 	bundleSHA, err := writeBundleAtomic(bundlePath, newSerial, domains)
@@ -528,6 +508,66 @@ func (k *KomdigiSyncer) ApplyMirroredBundle(
 		TransferMode: string(ModeClusterMirror),
 		BundleSHA256: actualSHA,
 		Changed:      changed,
+	}, nil
+}
+
+// RecordSyncError persists syncErr to komdigi_sync_state.last_error for zone while
+// preserving existing SOA serial, domain count, and bundle metadata.
+func (k *KomdigiSyncer) RecordSyncError(ctx context.Context, zone string, syncErr error) {
+	if k == nil || k.store == nil || syncErr == nil {
+		return
+	}
+	zoneRaw := zone
+	if strings.TrimSpace(zoneRaw) == "" {
+		zoneRaw = DefaultKomdigiZone
+	}
+	cleanZone, err := sanitizeZoneName(zoneRaw)
+	if err != nil {
+		return
+	}
+
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	var prev store.KomdigiSyncState
+	if st, dbErr := k.store.GetKomdigiSyncState(persistCtx, cleanZone); dbErr == nil {
+		prev = st
+	}
+	k.recordError(ctx, cleanZone, prev, syncErr)
+}
+
+func (k *KomdigiSyncer) persistNoopState(
+	ctx context.Context,
+	zone, bundlePath string,
+	prevState store.KomdigiSyncState,
+	localSerial uint32,
+	domainCount int,
+) (SyncResult, error) {
+	bundleSHA := prevState.BundleSHA256
+	if bundleSHA == "" || prevState.SOASerial != localSerial {
+		if computed, shaErr := fileSHA256(bundlePath); shaErr == nil {
+			bundleSHA = computed
+		}
+	}
+	if k.store != nil {
+		prevState.Zone = zone
+		prevState.SOASerial = localSerial
+		prevState.DomainCount = domainCount
+		prevState.LastSyncAt = time.Now().Unix()
+		prevState.LastError = ""
+		prevState.BundleSHA256 = bundleSHA
+		if err := k.store.UpsertKomdigiSyncState(ctx, prevState); err != nil {
+			return SyncResult{}, err
+		}
+	}
+	return SyncResult{
+		Serial:       localSerial,
+		DomainCount:  domainCount,
+		TransferMode: "noop",
+		BundleSHA256: bundleSHA,
+		Changed:      false,
 	}, nil
 }
 
@@ -710,14 +750,34 @@ func extractRecordDomain(rr dns.RR, zone string) (string, bool) {
 	return NormalizeRPZTrigger(rr.Header().Name, zone)
 }
 
-func applyTransferRecords(zone string, useIXFR bool, prevDomains []string, rrs []dns.RR) ([]string, uint32, string, error) {
-	firstSOA := rrs[0].(*dns.SOA)
+func applyTransferRecords(zone string, useIXFR bool, localSerial uint32, prevDomains []string, rrs []dns.RR) ([]string, uint32, string, error) {
+	if len(rrs) < 2 {
+		return nil, 0, "", fmt.Errorf("rpz: incomplete transfer (%d records)", len(rrs))
+	}
+	firstSOA, ok := rrs[0].(*dns.SOA)
+	if !ok {
+		return nil, 0, "", errors.New("rpz: transfer missing opening SOA")
+	}
 	newSerial := firstSOA.Serial
 
 	isIncremental := false
-	if useIXFR && len(rrs) >= 4 {
-		if secondSOA, ok := rrs[1].(*dns.SOA); ok && secondSOA.Serial != newSerial {
-			isIncremental = true
+	if useIXFR {
+		if len(rrs) == 2 {
+			secondSOA, ok := rrs[1].(*dns.SOA)
+			if !ok {
+				return nil, 0, "", errors.New("rpz: malformed 2-RR IXFR response: missing closing SOA")
+			}
+			if localSerial > 0 && newSerial == localSerial && secondSOA.Serial == newSerial {
+				return slices.Clone(prevDomains), localSerial, "noop", nil
+			}
+			return nil, 0, "", fmt.Errorf("rpz: unexpected 2-SOA IXFR response without delta records (local serial %d, remote serial %d)", localSerial, newSerial)
+		}
+		if secondSOA, ok := rrs[1].(*dns.SOA); ok {
+			if secondSOA.Serial != newSerial {
+				isIncremental = true
+			} else {
+				return nil, 0, "", fmt.Errorf("rpz: malformed IXFR sequence: unexpected SOA serial %d at index 1", secondSOA.Serial)
+			}
 		}
 	}
 

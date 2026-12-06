@@ -1,6 +1,7 @@
 package reverse
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -333,6 +334,56 @@ func TestBuildReverseZonesFromCIDR_EmptyTemplateAndSlash22(t *testing.T) {
 		}
 		if zones[i].Overrides == nil || zones[i].Glue == nil {
 			t.Errorf("zone[%d] slices/maps must be non-nil", i)
+		}
+	}
+}
+
+func TestBuildReverseZonesFromCIDR_DeduplicatesNSRecords(t *testing.T) {
+	zones, err := BuildReverseZonesFromCIDR(ReverseBlockInput{
+		CIDR:      "103.180.196.0/24",
+		TTL:       3600,
+		SOA:       sampleSOA(),
+		NSRecords: []string{"ns1.deka.net.id", "NS1.DEKA.NET.ID.", "ns2.deka.net.id."},
+	})
+	if err != nil {
+		t.Fatalf("BuildReverseZonesFromCIDR failed: %v", err)
+	}
+	if len(zones) != 1 || len(zones[0].NSRecords) != 2 ||
+		zones[0].NSRecords[0] != "ns1.deka.net.id." || zones[0].NSRecords[1] != "ns2.deka.net.id." {
+		t.Fatalf("expected deduplicated NSRecords [ns1.deka.net.id. ns2.deka.net.id.], got %v", zones[0].NSRecords)
+	}
+}
+
+func TestBindImportResultJSONSnakeCase(t *testing.T) {
+	res := BindImportResult{
+		Zone: edge.ReverseZoneSpec{
+			Zone:      "196.180.103.in-addr.arpa.",
+			TTL:       3600,
+			SOA:       sampleSOA(),
+			NSRecords: []string{"ns1.deka.net.id."},
+			Glue:      []edge.GlueSpec{},
+			Overrides: map[string]string{},
+		},
+		ImportedPTRCount: 10,
+		DetectedTemplate: "{a}-{b}-{c}-{d}.deka.net.id.",
+		OverrideCount:    2,
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("Marshal BindImportResult failed: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("Unmarshal BindImportResult map failed: %v", err)
+	}
+	for _, key := range []string{"zone", "imported_ptr_count", "detected_template", "override_count"} {
+		if _, ok := m[key]; !ok {
+			t.Fatalf("expected snake_case JSON key %q in BindImportResult, got %s", key, string(raw))
+		}
+	}
+	for _, badKey := range []string{"Zone", "ImportedPTRCount", "DetectedTemplate", "OverrideCount"} {
+		if _, ok := m[badKey]; ok {
+			t.Fatalf("unexpected PascalCase JSON key %q in BindImportResult: %s", badKey, string(raw))
 		}
 	}
 }

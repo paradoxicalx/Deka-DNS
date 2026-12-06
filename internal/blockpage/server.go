@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -264,6 +266,7 @@ func (s *Server) Start(ctx context.Context, httpAddr, httpsAddr string) error {
 	if httpsLn != nil && httpsMode == HTTPSLocalTLS {
 		httpsSrv = &http.Server{
 			Handler:           handler,
+			ErrorLog:          log.New(io.Discard, "", 0),
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       10 * time.Second,
 			WriteTimeout:      10 * time.Second,
@@ -487,6 +490,9 @@ func extractHostWithoutPort(rawHost string) string {
 	h := strings.TrimSpace(rawHost)
 	if h == "" {
 		return ""
+	}
+	if net.ParseIP(h) != nil {
+		return h
 	}
 	if host, port, err := net.SplitHostPort(h); err == nil && (port == "" || isDigits(port)) {
 		return host

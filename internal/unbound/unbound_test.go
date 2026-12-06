@@ -2,6 +2,7 @@ package unbound
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -533,5 +534,45 @@ func TestDefaultDNSProberAgainstLocalUDPServer(t *testing.T) {
 	mgrFail := NewManager(filepath.Join(t.TempDir(), "deka.conf"), "127.0.0.1@8953", failAddr, nil, nil, nil)
 	if err := mgrFail.prober(context.Background(), failAddr); err == nil {
 		t.Fatal("expected default prober to fail on RcodeServerFailure")
+	}
+}
+
+func TestConfigJSONSnakeCaseRoundTrip(t *testing.T) {
+	cfg := AutoTuneConfig(4, 4096)
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("Marshal Config failed: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("Unmarshal Config map failed: %v", err)
+	}
+	wantKeys := []string{
+		"listen_addr",
+		"control_addr",
+		"num_threads",
+		"msg_cache_size_mb",
+		"rrset_cache_size_mb",
+		"outgoing_range",
+		"so_reuseport",
+		"prefetch",
+		"prefetch_key",
+		"qname_minimisation",
+		"serve_expired",
+		"serve_expired_ttl",
+		"root_hints_path",
+		"auto_trust_anchor_path",
+	}
+	for _, k := range wantKeys {
+		if _, ok := m[k]; !ok {
+			t.Fatalf("expected snake_case JSON key %q in unbound.Config, got %s", k, string(raw))
+		}
+	}
+	var decoded Config
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("Unmarshal Config round-trip failed: %v", err)
+	}
+	if decoded != cfg {
+		t.Fatalf("Config JSON round-trip mismatch: got %+v, want %+v", decoded, cfg)
 	}
 }

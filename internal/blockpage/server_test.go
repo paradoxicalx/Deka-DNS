@@ -469,6 +469,34 @@ func TestUpdateConfigAndRenderPreview(t *testing.T) {
 	}
 }
 
+func TestInvalidHTTPSModeAndBareIPv6Host(t *testing.T) {
+	badCfg := DefaultConfig()
+	badCfg.HTTPSMode = HTTPSMode("invalid_mode")
+	if _, err := NewServer(badCfg); err == nil {
+		t.Fatal("expected NewServer to reject invalid HTTPSMode")
+	}
+	srv, err := NewServer(DefaultConfig())
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+	if err := srv.UpdateConfig(badCfg); err == nil {
+		t.Fatal("expected UpdateConfig to reject invalid HTTPSMode")
+	}
+	if _, err := srv.RenderPreview(badCfg, "example.test", "127.0.0.1"); err == nil {
+		t.Fatal("expected RenderPreview to reject invalid HTTPSMode")
+	}
+
+	for _, bareIPv6 := range []string{"2001:db8::1234", "2001:db8::"} {
+		req := httptest.NewRequest(http.MethodGet, "http://placeholder/", nil)
+		req.Host = bareIPv6
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if !strings.Contains(rec.Body.String(), bareIPv6) {
+			t.Fatalf("expected bare IPv6 host %q not to be truncated, got:\n%s", bareIPv6, rec.Body.String())
+		}
+	}
+}
+
 func waitForAddresses(t *testing.T, srv *Server, needHTTPS bool) (string, string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)

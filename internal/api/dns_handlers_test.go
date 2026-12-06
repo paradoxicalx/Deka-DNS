@@ -589,7 +589,7 @@ func TestDNSClusterRoutesKomdigiSyncAndImperativeSyncE2E(t *testing.T) {
 		t.Fatalf("expected ns2 edge flush count 1, got %d", edgeMock2.flushes())
 	}
 
-	ubApplyBody := `{"config":{"ListenAddr":"127.0.0.1@5353","ControlAddr":"127.0.0.1@8953","NumThreads":2,"MsgCacheSizeMB":32,"RRSetCacheSizeMB":64,"OutgoingRange":4096,"Prefetch":true,"PrefetchKey":true,"QnameMinimisation":true,"ServeExpired":true,"ServeExpiredTTL":86400},"note":"initial tune"}`
+	ubApplyBody := `{"config":{"listen_addr":"127.0.0.1@5353","control_addr":"127.0.0.1@8953","num_threads":2,"msg_cache_size_mb":32,"rrset_cache_size_mb":64,"outgoing_range":4096,"prefetch":true,"prefetch_key":true,"qname_minimisation":true,"serve_expired":true,"serve_expired_ttl":86400},"note":"initial tune"}`
 	resp, err = adminClient.Post("https://"+addr1+"/api/v1/local/unbound/apply", "application/json", strings.NewReader(ubApplyBody))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("unbound apply failed: status=%v err=%v", resp, err)
@@ -656,9 +656,24 @@ $ORIGIN 196.180.103.in-addr.arpa.
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("reverse import-bind failed: status=%v err=%v", resp, err)
 	}
-	var bindRes reverse.BindImportResult
-	_ = json.NewDecoder(resp.Body).Decode(&bindRes)
+	rawBindResp, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("read bind import body: %v", err)
+	}
+	var bindMap map[string]any
+	if err := json.Unmarshal(rawBindResp, &bindMap); err != nil {
+		t.Fatalf("unmarshal bind import map: %v", err)
+	}
+	for _, wantKey := range []string{"zone", "imported_ptr_count", "detected_template", "override_count"} {
+		if _, ok := bindMap[wantKey]; !ok {
+			t.Fatalf("expected snake_case key %q in import-bind JSON response, got %s", wantKey, string(rawBindResp))
+		}
+	}
+	var bindRes reverse.BindImportResult
+	if err := json.Unmarshal(rawBindResp, &bindRes); err != nil {
+		t.Fatalf("unmarshal bind import result: %v", err)
+	}
 	if bindRes.ImportedPTRCount != 3 || bindRes.Zone.Zone != "196.180.103.in-addr.arpa." {
 		t.Fatalf("unexpected bind import result: %+v", bindRes)
 	}

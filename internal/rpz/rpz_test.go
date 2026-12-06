@@ -53,7 +53,7 @@ func TestKomdigiDefaultsAndBundlePathSafety(t *testing.T) {
 		t.Fatalf("BundlePath = %q, want %q", got, wantPath)
 	}
 
-	for _, badZone := range []string{"", "   ", ".", "..", "../evil", "a/b", `a\b`, "zone..name"} {
+	for _, badZone := range []string{"", "   ", ".", "..", ".hidden", "../evil", "a/b", `a\b`, "zone..name", "zone.."} {
 		if got := syncer.BundlePath(badZone); got != "" {
 			t.Fatalf("BundlePath(%q) = %q, want empty string", badZone, got)
 		}
@@ -276,6 +276,38 @@ func (m *mockRPZServer) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 		defer wg.Done()
 		_ = tr.Out(w, r, ch)
 	}()
+
+	if q.Qtype == dns.TypeIXFR && mode == "ixfr_malformed_3rr" {
+		ch <- &dns.Envelope{RR: []dns.RR{
+			makeSOA(serial),
+			makeSOA(ixfrFrom),
+			makeSOA(serial),
+		}}
+		close(ch)
+		wg.Wait()
+		_ = w.Close()
+		return
+	}
+
+	if q.Qtype == dns.TypeIXFR && mode == "ixfr_2rr_new_serial" {
+		ch <- &dns.Envelope{RR: []dns.RR{
+			makeSOA(serial),
+			makeSOA(serial),
+		}}
+		close(ch)
+		wg.Wait()
+		return
+	}
+
+	if q.Qtype == dns.TypeIXFR && mode == "ixfr_2rr_same_serial" {
+		ch <- &dns.Envelope{RR: []dns.RR{
+			makeSOA(ixfrFrom),
+			makeSOA(ixfrFrom),
+		}}
+		close(ch)
+		wg.Wait()
+		return
+	}
 
 	if q.Qtype == dns.TypeIXFR && mode == "ixfr" {
 		rrs := []dns.RR{
@@ -590,13 +622,116 @@ func TestApplyTransferRecordsMultiDiffIXFR(t *testing.T) {
 		makeCNAME("d.test.trustpositifkominfo.", "."),
 		makeSOA(102),
 	}
-	got, serial, mode, err := applyTransferRecords(DefaultKomdigiZone, true, []string{"a.test", "c.test", "keep.test"}, rrs)
+	got, serial, mode, err := applyTransferRecords(DefaultKomdigiZone, true, 100, []string{"a.test", "c.test", "keep.test"}, rrs)
 	if err != nil {
 		t.Fatalf("applyTransferRecords failed: %v", err)
 	}
 	want := []string{"b.test", "d.test", "keep.test"}
 	if serial != 102 || mode != "ixfr" || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got (%v, %d, %q), want (%v, 102, %q)", got, serial, mode, want, "ixfr")
+	}
+}
+
+func TestKomdigiSyncIXFRMalformed3RRAnd2RRGuards(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	st, err := store.Open(filepath.Join(dataDir, "deka-dns.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv := startMockRPZServer(t)
+	syncer := NewKomdigiSyncer(dataDir, "ns1", st)
+	cfg := KomdigiConfig{
+		Enabled:             true,
+		Zone:                DefaultKomdigiZone,
+		PrimaryServers:      []string{srv.tcpAddr},
+		PollIntervalSeconds: 300,
+		Mode:                ModeDirectPull,
+	}
+
+	// Pre-seed valid domains at serial 100.
+	want100 := []string{"alpha.test", "beta.test", "gamma.test"}
+	srv.setState(100, "axfr", []string{
+		"alpha.test.trustpositifkominfo.",
+		"beta.test.trustpositifkominfo.",
+		"gamma.test.trustpositifkominfo.",
+	}, 0, nil, nil)
+	resInit, err := syncer.SyncOnce(ctx, cfg)
+	if err != nil {
+		t.Fatalf("initial AXFR failed: %v", err)
+	}
+	if resInit.Serial != 100 || resInit.DomainCount != 3 {
+		t.Fatalf("unexpected initial AXFR result: %+v", resInit)
+	}
+
+	// 1. 3-RR malformed IXFR [SOA(101), SOA(100), SOA(101)] must error and preserve serial 100 domains.
+	srv.setState(101, "ixfr_malformed_3rr", nil, 100, nil, nil)
+	if _, err := syncer.SyncOnce(ctx, cfg); err == nil {
+		t.Fatal("expected error for 3-RR malformed IXFR, got nil")
+	}
+	domains, serial, err := syncer.LoadDomains(DefaultKomdigiZone)
+	if err != nil || serial != 100 || !reflect.DeepEqual(domains, want100) {
+		t.Fatalf("3-RR malformed IXFR corrupted bundle: got (%v, %d, err=%v), want (%v, 100)", domains, serial, err, want100)
+	}
+	dbState, err := st.GetKomdigiSyncState(ctx, DefaultKomdigiZone)
+	if err != nil || dbState.LastError == "" || dbState.SOASerial != 100 {
+		t.Fatalf("expected LastError recorded and SOASerial=100 preserved, got %+v err=%v", dbState, err)
+	}
+
+	// 2. 2-RR mismatched-serial IXFR [SOA(101), SOA(101)] must error and preserve serial 100 domains.
+	srv.setState(101, "ixfr_2rr_new_serial", nil, 100, nil, nil)
+	if _, err := syncer.SyncOnce(ctx, cfg); err == nil {
+		t.Fatal("expected error for 2-RR new-serial IXFR without delta records, got nil")
+	}
+	domains, serial, err = syncer.LoadDomains(DefaultKomdigiZone)
+	if err != nil || serial != 100 || !reflect.DeepEqual(domains, want100) {
+		t.Fatalf("2-RR new-serial IXFR corrupted bundle: got (%v, %d, err=%v), want (%v, 100)", domains, serial, err, want100)
+	}
+
+	// 3. 2-RR unchanged-serial IXFR [SOA(100), SOA(100)] must behave as noop and preserve serial 100 domains.
+	srv.setState(101, "ixfr_2rr_same_serial", nil, 100, nil, nil)
+	resNoop, err := syncer.SyncOnce(ctx, cfg)
+	if err != nil {
+		t.Fatalf("2-RR unchanged-serial IXFR should noop cleanly, got err: %v", err)
+	}
+	if resNoop.Changed || resNoop.TransferMode != "noop" || resNoop.Serial != 100 || resNoop.DomainCount != 3 {
+		t.Fatalf("unexpected 2-RR unchanged-serial IXFR result: %+v", resNoop)
+	}
+	domains, serial, err = syncer.LoadDomains(DefaultKomdigiZone)
+	if err != nil || serial != 100 || !reflect.DeepEqual(domains, want100) {
+		t.Fatalf("2-RR unchanged-serial IXFR modified bundle: got (%v, %d, err=%v), want (%v, 100)", domains, serial, err, want100)
+	}
+
+	// 4. Direct applyTransferRecords assertions for 3-RR malformed IXFR, 2-RR mismatched/unchanged IXFR, and 3-RR same-serial IXFR.
+	if _, _, _, err := applyTransferRecords(DefaultKomdigiZone, true, 100, want100, []dns.RR{
+		makeSOA(101), makeSOA(100), makeSOA(101),
+	}); err == nil || !strings.Contains(err.Error(), "missing add SOA") {
+		t.Fatalf("expected missing add SOA error for 3-RR malformed IXFR, got %v", err)
+	}
+	if _, _, _, err := applyTransferRecords(DefaultKomdigiZone, true, 100, want100, []dns.RR{
+		makeSOA(101), makeSOA(101), makeSOA(101),
+	}); err == nil {
+		t.Fatal("expected error for 3-RR same-serial IXFR")
+	}
+	if _, _, _, err := applyTransferRecords(DefaultKomdigiZone, true, 100, want100, []dns.RR{
+		makeSOA(101), makeSOA(101),
+	}); err == nil {
+		t.Fatal("expected error for 2-RR mismatched-serial IXFR")
+	}
+	noopDomains, noopSerial, noopMode, err := applyTransferRecords(DefaultKomdigiZone, true, 100, want100, []dns.RR{
+		makeSOA(100), makeSOA(100),
+	})
+	if err != nil || noopMode != "noop" || noopSerial != 100 || !reflect.DeepEqual(noopDomains, want100) {
+		t.Fatalf("expected direct 2-RR unchanged IXFR noop, got (%v, %d, %q, err=%v)", noopDomains, noopSerial, noopMode, err)
+	}
+
+	// 5. Direct unit check for RecordSyncError preserving existing SOASerial while setting LastError.
+	syncer.RecordSyncError(ctx, DefaultKomdigiZone, fmt.Errorf("mirror peer unreachable"))
+	dbState2, err := st.GetKomdigiSyncState(ctx, DefaultKomdigiZone)
+	if err != nil || dbState2.SOASerial != 100 || !strings.Contains(dbState2.LastError, "mirror peer unreachable") {
+		t.Fatalf("RecordSyncError failed to preserve serial or set LastError: %+v err=%v", dbState2, err)
 	}
 }
 

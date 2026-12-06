@@ -456,6 +456,10 @@ func TestPullKomdigiOrMirrorClusterMirror(t *testing.T) {
 	if err != nil || serial != 2026120555 || len(domains) != 2 {
 		t.Fatalf("existing RPZ bundle corrupted after tampered mirror: domains=%v serial=%d err=%v", domains, serial, err)
 	}
+	mirrorState, err := st.GetKomdigiSyncState(ctx, rpz.DefaultKomdigiZone)
+	if err != nil || mirrorState.SOASerial != 2026120555 || mirrorState.LastError == "" {
+		t.Fatalf("expected preserved SOASerial=2026120555 and non-empty LastError after tampered mirror, got %+v err=%v", mirrorState, err)
+	}
 }
 
 func TestPullKomdigiOrMirrorDirectPull(t *testing.T) {
@@ -661,7 +665,7 @@ func TestApplyLocalNowAllCanonicalKeysAndInvalidBlockPage(t *testing.T) {
 		{Key: KeyCustomBlocklist, PayloadJSON: `[{"domain":"blocked.test","action":"no_data"}]`, Version: 6, UpdatedLamport: 6, UpdatedBy: "ns1"},
 		{Key: KeyKomdigiConfig, PayloadJSON: `{"enabled":false,"zone":"trustpositifkominfo","mode":"cluster_mirror"}`, Version: 7, UpdatedLamport: 7, UpdatedBy: "ns1"},
 		{Key: KeyBlockPageConfig, PayloadJSON: `{"enabled":true,"brand_name":"DekaNet","https_mode":"disabled","default_block_ipv4":"103.180.196.169","block_ttl":120}`, Version: 8, UpdatedLamport: 8, UpdatedBy: "ns1"},
-		{Key: KeyUnboundConfig, PayloadJSON: `{"NumThreads":4,"MsgCacheSizeMB":64}`, Version: 9, UpdatedLamport: 9, UpdatedBy: "ns1"},
+		{Key: KeyUnboundConfig, PayloadJSON: `{"num_threads":4,"msg_cache_size_mb":64}`, Version: 9, UpdatedLamport: 9, UpdatedBy: "ns1"},
 	}
 	for _, p := range allPolicies {
 		if err := st.UpsertClusterPolicy(ctx, p); err != nil {
@@ -1050,6 +1054,161 @@ func TestApplyLocalNowNormalizesEmptyDefaultBlockIPs(t *testing.T) {
 	}
 	if meta.DefaultBlockIPv6 != nil {
 		t.Fatalf("expected empty DefaultBlockIPv6 to normalize to nil, got %q", *meta.DefaultBlockIPv6)
+	}
+}
+
+func TestApplyLocalNowPreservesAndRemovesSnapshotOnReloadFailure(t *testing.T) {
+	ctx := context.Background()
+
+	// Case A: Prior valid active-edge.bin exists -> failed ReloadSnapshot restores exact previous bytes.
+	dataDir, st, bundle, mgr := newTestNode(t, "ns1", config.RoleResolver)
+	mockIPC := startMockEdgeIPC(t, "")
+	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
+	komdigi := rpz.NewKomdigiSyncer(dataDir, "ns1", st)
+	coord := NewCoordinator(dataDir, st, mgr, bundle, edgeClient, komdigi, nil, 2*time.Second)
+
+	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key:            KeyWhitelist,
+		PayloadJSON:    `["initial-good.test"]`,
+		Version:        1,
+		UpdatedLamport: 1,
+		UpdatedBy:      "ns1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coord.ApplyLocalNow(ctx, "admin"); err != nil {
+		t.Fatalf("initial ApplyLocalNow failed: %v", err)
+	}
+
+	snapPath := filepath.Join(dataDir, "snapshots", "active-edge.bin")
+	wantBytes, err := os.ReadFile(snapPath)
+	if err != nil {
+		t.Fatalf("read initial active-edge.bin: %v", err)
+	}
+
+	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key:            KeySubnetPolicies,
+		PayloadJSON:    `[{"cidr":"bad-cidr","group_name":"broken","policy_profile":1,"allow_recursion":true,"filtering_enabled":true,"block_action":"nx_domain","whitelist_domains":[]}]`,
+		Version:        2,
+		UpdatedLamport: 2,
+		UpdatedBy:      "ns1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mockIPC.setFailErr("invalid CIDR \"bad-cidr\"")
+	if _, err := coord.ApplyLocalNow(ctx, "admin"); err == nil {
+		t.Fatal("expected ApplyLocalNow to fail when deka-edge rejects snapshot")
+	}
+
+	gotBytes, err := os.ReadFile(snapPath)
+	if err != nil {
+		t.Fatalf("read active-edge.bin after failed reload: %v", err)
+	}
+	if !bytes.Equal(gotBytes, wantBytes) {
+		t.Fatalf("active-edge.bin was overwritten despite failed ReloadSnapshot (len=%d, want=%d)", len(gotBytes), len(wantBytes))
+	}
+
+	// Case B: No prior active-edge.bin exists -> failed ReloadSnapshot removes broken file.
+	dataDir2, st2, bundle2, mgr2 := newTestNode(t, "ns2", config.RoleResolver)
+	mockIPC2 := startMockEdgeIPC(t, "rejected by edge")
+	edgeClient2 := edge.NewClient(mockIPC2.sockPath, 2*time.Second)
+	komdigi2 := rpz.NewKomdigiSyncer(dataDir2, "ns2", st2)
+	coord2 := NewCoordinator(dataDir2, st2, mgr2, bundle2, edgeClient2, komdigi2, nil, 2*time.Second)
+
+	if err := st2.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key:            KeyWhitelist,
+		PayloadJSON:    `["example.test"]`,
+		Version:        1,
+		UpdatedLamport: 1,
+		UpdatedBy:      "ns2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coord2.ApplyLocalNow(ctx, "admin"); err == nil {
+		t.Fatal("expected ApplyLocalNow error when ReloadSnapshot fails with no prior snapshot")
+	}
+	snapPath2 := filepath.Join(dataDir2, "snapshots", "active-edge.bin")
+	if _, err := os.Stat(snapPath2); !os.IsNotExist(err) {
+		t.Fatalf("expected broken active-edge.bin to be removed when no prior file existed, stat err=%v", err)
+	}
+}
+
+func TestApplyLocalNowPartialBlockPageConfigPreservesDefaults(t *testing.T) {
+	ctx := context.Background()
+	dataDir, st, bundle, mgr := newTestNode(t, "ns1", config.RoleResolver)
+
+	mockIPC := startMockEdgeIPC(t, "")
+	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
+	komdigi := rpz.NewKomdigiSyncer(dataDir, "ns1", st)
+	bp, err := blockpage.NewServer(blockpage.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key:            KeyBlockPageConfig,
+		PayloadJSON:    `{"brand_name":"Custom ISP","default_block_ipv4":"103.180.196.169"}`,
+		Version:        1,
+		UpdatedLamport: 1,
+		UpdatedBy:      "ns1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	coord := NewCoordinator(dataDir, st, mgr, bundle, edgeClient, komdigi, bp, 2*time.Second)
+	if _, err := coord.ApplyLocalNow(ctx, "admin"); err != nil {
+		t.Fatalf("ApplyLocalNow failed: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	bp.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://blocked.test/", nil))
+	body := rec.Body.String()
+	defaults := blockpage.DefaultConfig()
+	for _, want := range []string{"Custom ISP", defaults.Title, defaults.Message, defaults.RegulationText} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected %q preserved in blockpage response after partial config sync, got:\n%s", want, body)
+		}
+	}
+}
+
+func TestPullKomdigiOrMirrorRecordsLastErrorOnFailure(t *testing.T) {
+	ctx := context.Background()
+	mirrorDir, st, mirrorBundle, mgr := newTestNode(t, "ns2", config.RoleRPZMirror)
+
+	// Unreachable rpz_puller peer triggers cluster_mirror failure.
+	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadAddr := deadLn.Addr().String()
+	_ = deadLn.Close()
+
+	if err := st.UpsertPeer(ctx, store.Peer{
+		NodeID:        "ns1",
+		Name:          "ns1",
+		AdvertiseAddr: deadAddr,
+		Role:          string(config.RoleRPZPuller),
+		Status:        "online",
+		LastSeenAt:    time.Now().UTC().Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mockIPC := startMockEdgeIPC(t, "")
+	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
+	komdigi := rpz.NewKomdigiSyncer(mirrorDir, "ns2", st)
+	coord := NewCoordinator(mirrorDir, st, mgr, mirrorBundle, edgeClient, komdigi, nil, 500*time.Millisecond)
+
+	if _, err := coord.PullKomdigiOrMirror(ctx, "poller"); err == nil {
+		t.Fatal("expected PullKomdigiOrMirror to fail against unreachable puller")
+	}
+
+	syncState, err := st.GetKomdigiSyncState(ctx, rpz.DefaultKomdigiZone)
+	if err != nil {
+		t.Fatalf("GetKomdigiSyncState failed: %v", err)
+	}
+	if syncState.LastError == "" {
+		t.Fatal("expected non-empty LastError in komdigi_sync_state after cluster_mirror failure")
 	}
 }
 

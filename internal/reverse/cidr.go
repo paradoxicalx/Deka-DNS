@@ -276,11 +276,16 @@ func normalizeSOA(soa edge.SoaSpec) (edge.SoaSpec, error) {
 
 func normalizeNSList(raw []string) ([]string, error) {
 	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
 	for _, ns := range raw {
 		norm, err := normalizeFQDN(ns, "NS record")
 		if err != nil {
 			return nil, err
 		}
+		if _, exists := seen[norm]; exists {
+			continue
+		}
+		seen[norm] = struct{}{}
 		out = append(out, norm)
 	}
 	return out, nil

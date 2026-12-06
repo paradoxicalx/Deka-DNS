@@ -22,9 +22,11 @@ const (
 	secondsPerDay          int64 = 86400
 	metrics5mRetentionDays int64 = 90
 
-	guardPruneBatch    = 250
-	guardMaxIterations = 2048
-	guardMaxCompacts   = 4
+	guardSmallPruneBatch       = 250
+	guardLargePruneBatch       = 4096
+	guardLargeDBThresholdBytes = int64(1 << 20)
+	guardMaxIterations         = 512
+	guardMaxCompacts           = 4
 )
 
 // QueryWriter asynchronously samples, batches, and persists raw query_events to SQLite
@@ -39,7 +41,10 @@ type QueryWriter struct {
 	queue       chan store.QueryEventRow
 	batchNotify chan struct{}
 	dropped     atomic.Uint64
-	flushMu     sync.Mutex
+	guardBusy   atomic.Bool
+
+	flushMu sync.Mutex
+	pending []store.QueryEventRow
 }
 
 // NewQueryWriter constructs a non-blocking batched writer for sampled query_events.
@@ -114,7 +119,9 @@ func (w *QueryWriter) Enqueue(events []edge.QueryEvent) {
 	}
 }
 
-// FlushNow drains queued query_events in batchSize transactions into SQLite.
+// FlushNow drains pending and queued query_events in batchSize transactions into SQLite.
+// If ctx is cancelled or InsertQueryEventsBatch fails, unsaved rows are preserved in FIFO order
+// in an internal pending buffer for the next FlushNow call.
 func (w *QueryWriter) FlushNow(ctx context.Context) error {
 	if w.store == nil {
 		return errors.New("telemetry writer: store is nil")
@@ -126,11 +133,31 @@ func (w *QueryWriter) FlushNow(ctx context.Context) error {
 	w.flushMu.Lock()
 	defer w.flushMu.Unlock()
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	remaining := cap(w.queue)
 	batch := make([]store.QueryEventRow, 0, w.batchSize)
 
-	for remaining > 0 {
+	for len(w.pending) > 0 || remaining > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
 		batch = batch[:0]
+		if len(w.pending) > 0 {
+			n := len(w.pending)
+			if n > w.batchSize {
+				n = w.batchSize
+			}
+			batch = append(batch, w.pending[:n]...)
+			w.pending = w.pending[n:]
+			if len(w.pending) == 0 {
+				w.pending = nil
+			}
+		}
+
 		for len(batch) < w.batchSize && remaining > 0 {
 			select {
 			case row := <-w.queue:
@@ -143,11 +170,27 @@ func (w *QueryWriter) FlushNow(ctx context.Context) error {
 		if len(batch) == 0 {
 			break
 		}
+
+		if err := ctx.Err(); err != nil {
+			w.prependPendingLocked(batch)
+			return err
+		}
 		if err := w.store.InsertQueryEventsBatch(ctx, batch); err != nil {
+			w.prependPendingLocked(batch)
 			return err
 		}
 	}
 	return nil
+}
+
+func (w *QueryWriter) prependPendingLocked(batch []store.QueryEventRow) {
+	if len(batch) == 0 {
+		return
+	}
+	restored := make([]store.QueryEventRow, 0, len(batch)+len(w.pending))
+	restored = append(restored, batch...)
+	restored = append(restored, w.pending...)
+	w.pending = restored
 }
 
 // RunRetention deletes raw events, node metrics, and hourly rollups older than the configured retention windows.
@@ -196,6 +239,8 @@ func (w *QueryWriter) EnforceDBSizeGuard(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+
+	targetLogical := maxBytes
 	if used <= maxBytes {
 		if err := w.store.Compact(ctx); err != nil {
 			return 0, err
@@ -204,30 +249,31 @@ func (w *QueryWriter) EnforceDBSizeGuard(ctx context.Context) (int64, error) {
 		if err != nil || size <= maxBytes {
 			return 0, err
 		}
+		used, err = w.store.LogicalUsedBytes(ctx)
+		if err != nil {
+			return 0, err
+		}
+		targetLogical = adjustedLogicalTarget(maxBytes, size, used)
+	}
+
+	pruneBatch := guardSmallPruneBatch
+	if maxBytes > guardLargeDBThresholdBytes {
+		pruneBatch = guardLargePruneBatch
 	}
 
 	var prunedRows int64
 	iterations := 0
 
 	for round := 0; round < guardMaxCompacts && iterations < guardMaxIterations; round++ {
-		targetLogical := maxBytes
-		if round > 0 && size > maxBytes {
-			overhead := size - used
-			if overhead < 0 {
-				overhead = 0
-			}
-			if maxBytes > overhead {
-				targetLogical = maxBytes - overhead
-			} else {
-				targetLogical = 0
-			}
+		if round > 0 {
+			targetLogical = adjustedLogicalTarget(maxBytes, size, used)
 		}
 
 		var roundPruned int64
 		exhausted := false
 		for iterations < guardMaxIterations && (used > targetLogical || (round > 0 && roundPruned == 0)) {
 			iterations++
-			deleted, err := w.store.PruneOldestQueryEvents(ctx, guardPruneBatch)
+			deleted, err := w.store.PruneOldestQueryEvents(ctx, pruneBatch)
 			if err != nil {
 				return prunedRows, err
 			}
@@ -244,7 +290,7 @@ func (w *QueryWriter) EnforceDBSizeGuard(ctx context.Context) (int64, error) {
 			}
 		}
 
-		if prunedRows > 0 {
+		if roundPruned > 0 {
 			size, err = w.store.DatabaseSizeBytes(ctx)
 			if err != nil {
 				return prunedRows, err
@@ -275,6 +321,17 @@ func (w *QueryWriter) EnforceDBSizeGuard(ctx context.Context) (int64, error) {
 	return prunedRows, nil
 }
 
+func adjustedLogicalTarget(maxBytes, physicalSize, logicalUsed int64) int64 {
+	overhead := physicalSize - logicalUsed
+	if overhead < 0 {
+		overhead = 0
+	}
+	if maxBytes > overhead {
+		return maxBytes - overhead
+	}
+	return 0
+}
+
 // Start runs the periodic flush, batch-threshold flush, retention, and DB size guard loop until ctx is cancelled,
 // draining and flushing remaining queued events before returning.
 func (w *QueryWriter) Start(ctx context.Context) {
@@ -288,24 +345,54 @@ func (w *QueryWriter) Start(ctx context.Context) {
 	guardTicker := time.NewTicker(w.guardInterval)
 	defer guardTicker.Stop()
 
+	var wg sync.WaitGroup
+
 	for {
+		if ctx.Err() != nil {
+			w.shutdownFlush(&wg)
+			return
+		}
 		select {
 		case <-ctx.Done():
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), defaultWriterShutdownTimeout)
-			_ = w.FlushNow(shutdownCtx)
-			cancel()
+			w.shutdownFlush(&wg)
 			return
 		case <-w.batchNotify:
+			if ctx.Err() != nil {
+				w.shutdownFlush(&wg)
+				return
+			}
 			if len(w.queue) >= w.batchSize {
 				_ = w.FlushNow(ctx)
 			}
 		case <-flushTicker.C:
+			if ctx.Err() != nil {
+				w.shutdownFlush(&wg)
+				return
+			}
 			_ = w.FlushNow(ctx)
 		case <-guardTicker.C:
-			_ = w.RunRetention(ctx)
-			_, _ = w.EnforceDBSizeGuard(ctx)
+			if ctx.Err() != nil {
+				w.shutdownFlush(&wg)
+				return
+			}
+			if w.guardBusy.CompareAndSwap(false, true) {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer w.guardBusy.Store(false)
+					_ = w.RunRetention(ctx)
+					_, _ = w.EnforceDBSizeGuard(ctx)
+				}()
+			}
 		}
 	}
+}
+
+func (w *QueryWriter) shutdownFlush(wg *sync.WaitGroup) {
+	wg.Wait()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), defaultWriterShutdownTimeout)
+	defer cancel()
+	_ = w.FlushNow(shutdownCtx)
 }
 
 func toQueryEventRow(ev edge.QueryEvent, fallbackTS int64) store.QueryEventRow {

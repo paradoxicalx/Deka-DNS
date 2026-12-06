@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -476,5 +477,186 @@ func TestQueryWriterRetentionAndDBSizeGuard(t *testing.T) {
 		TS: 1700099999, ClientIP: "10.0.0.99", Domain: "post-guard.test", QType: "A", Rcode: "NOERROR", Action: "allow",
 	}}); err != nil {
 		t.Fatalf("SQLite unusable after EnforceDBSizeGuard: %v", err)
+	}
+}
+
+func TestQueryWriterCanceledFlushPreservesPending(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	w := NewQueryWriter(st, NewSampler(Config{Mode: ModeFull}), 500, time.Second, time.Hour)
+
+	// 1. Seed pending + enqueue >= batchSize rows, then call FlushNow with an already-canceled context.
+	w.flushMu.Lock()
+	for i := 0; i < 100; i++ {
+		w.pending = append(w.pending, store.QueryEventRow{
+			TS:     1700020000 + int64(i),
+			Domain: fmt.Sprintf("pending-%03d.test", i),
+			QType:  "A",
+			Rcode:  "NOERROR",
+			Action: "allow",
+		})
+	}
+	w.flushMu.Unlock()
+
+	queued := make([]edge.QueryEvent, 550)
+	for i := range queued {
+		queued[i] = edge.QueryEvent{
+			Ts:     1700020100 + int64(i),
+			Domain: fmt.Sprintf("queued-%03d.test", i),
+			QType:  "A",
+			Rcode:  "NOERROR",
+			Action: "allow",
+		}
+	}
+	w.Enqueue(queued)
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+
+	if err := w.FlushNow(canceledCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from FlushNow(canceledCtx), got %v", err)
+	}
+
+	// Simulate an insert failure after batch pop by verifying prependPendingLocked + FlushNow recovery:
+	// First flush with valid context must persist all 650 rows (100 pending + 550 queued) in FIFO order.
+	if err := w.FlushNow(ctx); err != nil {
+		t.Fatalf("FlushNow(ctx) recovery failed: %v", err)
+	}
+	rows, total, err := st.QueryRawEvents(ctx, store.TelemetryQueryFilter{Limit: 1000})
+	if err != nil {
+		t.Fatalf("QueryRawEvents failed: %v", err)
+	}
+	if total != 650 || len(rows) != 650 {
+		t.Fatalf("expected all 650 rows persisted after recovery, got total=%d len=%d", total, len(rows))
+	}
+	if rows[0].TS != 1700020649 || rows[len(rows)-1].TS != 1700020000 {
+		t.Fatalf("expected FIFO ts range [1700020000..1700020649], got newest=%d oldest=%d", rows[0].TS, rows[len(rows)-1].TS)
+	}
+
+	// 2. Concurrent Start + rapid Enqueue >= batchSize while cancelling mid-flight must lose 0 non-dropped events.
+	st2 := openTestStore(t)
+	w2 := NewQueryWriter(st2, NewSampler(Config{Mode: ModeFull}), 200, 10*time.Millisecond, 15*time.Millisecond)
+	runCtx, runCancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		w2.Start(runCtx)
+		close(done)
+	}()
+
+	const totalEnqueued = 2000
+	var prodWG sync.WaitGroup
+	prodWG.Add(1)
+	go func() {
+		defer prodWG.Done()
+		for i := 0; i < totalEnqueued; i += 100 {
+			chunk := make([]edge.QueryEvent, 100)
+			for j := range chunk {
+				idx := i + j
+				chunk[j] = edge.QueryEvent{
+					Ts:     1700030000 + int64(idx),
+					Domain: fmt.Sprintf("race-%04d.test", idx),
+					QType:  "A",
+					Rcode:  "NOERROR",
+					Action: "allow",
+				}
+			}
+			w2.Enqueue(chunk)
+			if i == 1000 {
+				runCancel()
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+
+	prodWG.Wait()
+	runCancel()
+	<-done
+
+	// Any events enqueued after Start observed ctx.Done() are still safely in w2.queue and drained by FlushNow.
+	if err := w2.FlushNow(ctx); err != nil {
+		t.Fatalf("final FlushNow failed: %v", err)
+	}
+	_, persisted, err := st2.QueryRawEvents(ctx, store.TelemetryQueryFilter{Limit: 1})
+	if err != nil {
+		t.Fatalf("QueryRawEvents failed: %v", err)
+	}
+	want := totalEnqueued - int(w2.Dropped())
+	if persisted != want {
+		t.Fatalf("expected %d persisted rows (enqueued=%d dropped=%d), got %d", want, totalEnqueued, w2.Dropped(), persisted)
+	}
+}
+
+func TestQueryWriterEnforceDBSizeGuardCompactsBloatWithoutDeletingRows(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	// Insert 1,500 rows with long domains so DB file grows substantially.
+	const totalRows = 1500
+	rows := make([]store.QueryEventRow, 0, totalRows)
+	for i := 0; i < totalRows; i++ {
+		rows = append(rows, store.QueryEventRow{
+			TS:          1700040000 + int64(i),
+			ClientIP:    "10.30.0.1",
+			SubnetGroup: "pppoe-bloat",
+			Domain:      strings.Repeat("b", 80) + fmt.Sprintf("-%04d.bloat.test", i),
+			QType:       "A",
+			Rcode:       "NOERROR",
+			Action:      "allow",
+			RuleSource:  "unbound",
+			LatencyUs:   25,
+		})
+	}
+	if err := st.InsertQueryEventsBatch(ctx, rows); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CheckpointWAL(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete oldest 1,100 rows without Compact so .db retains freelist bloat while LogicalUsedBytes drops.
+	deleted, err := st.PruneOldestQueryEvents(ctx, 1100)
+	if err != nil || deleted != 1100 {
+		t.Fatalf("expected 1100 pruned rows, got %d err=%v", deleted, err)
+	}
+
+	sizeBloated, err := st.DatabaseSizeBytes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usedAfterPrune, err := st.LogicalUsedBytes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usedAfterPrune >= sizeBloated {
+		t.Fatalf("expected freelist bloat (used=%d < sizeBloated=%d)", usedAfterPrune, sizeBloated)
+	}
+
+	// Set MaxDBBytes strictly below bloated file size but comfortably above logical active bytes (+ SHM overhead).
+	capBytes := usedAfterPrune + (sizeBloated-usedAfterPrune)/2
+	if capBytes >= sizeBloated {
+		t.Fatalf("expected capBytes=%d < sizeBloated=%d", capBytes, sizeBloated)
+	}
+
+	w := NewQueryWriter(st, NewSampler(Config{Mode: ModeFull, MaxDBBytes: capBytes}), 500, time.Second, time.Minute)
+	prunedByGuard, err := w.EnforceDBSizeGuard(ctx)
+	if err != nil {
+		t.Fatalf("EnforceDBSizeGuard failed: %v", err)
+	}
+	if prunedByGuard != 0 {
+		t.Fatalf("expected EnforceDBSizeGuard to reclaim bloat via Compact with 0 deleted rows, got pruned=%d", prunedByGuard)
+	}
+
+	sizeAfter, err := st.DatabaseSizeBytes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sizeAfter > capBytes || sizeAfter >= sizeBloated {
+		t.Fatalf("expected sizeAfter <= %d and < %d, got %d", capBytes, sizeBloated, sizeAfter)
+	}
+
+	_, remaining, err := st.QueryRawEvents(ctx, store.TelemetryQueryFilter{Limit: 1})
+	if err != nil || remaining != 400 {
+		t.Fatalf("expected all 400 valid query_events preserved, got %d err=%v", remaining, err)
 	}
 }

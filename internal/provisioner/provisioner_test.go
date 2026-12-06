@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/deka-dns/deka-dns/internal/config"
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -38,10 +41,12 @@ type mockRemoteSession struct {
 	bind9Active  bool
 	bindSvcName  string
 	namedConf    string
-	unboundFound bool
-	ufwFound     bool
-	failCmdMatch string
-	failCmdErr   error
+	unboundFound    bool
+	unboundConfDir  string
+	unboundHintsOut string
+	ufwFound        bool
+	failCmdMatch    string
+	failCmdErr      error
 }
 
 func newMockRemoteSession() *mockRemoteSession {
@@ -94,6 +99,13 @@ func (m *mockRemoteSession) Run(_ context.Context, cmd string) (string, string, 
 		return strings.Join(out, "\n"), "", nil
 	case strings.Contains(cmd, "ss -tuln"):
 		return m.ssOutput, "", nil
+	case strings.Contains(cmd, "/etc/unbound/unbound.conf.d") && strings.Contains(cmd, "grep"):
+		if m.unboundConfDir != "" {
+			return m.unboundConfDir + "/deka-dns.conf\n", "", nil
+		}
+		return "", "", nil
+	case strings.Contains(cmd, "HINTS:$p"):
+		return m.unboundHintsOut, "", nil
 	case strings.Contains(cmd, "command -v unbound"):
 		if m.unboundFound {
 			return "/usr/sbin/unbound\n", "", nil
@@ -766,5 +778,422 @@ zone "8.b.d.0.1.0.0.2.ip6.arpa" {
 	}
 	if paths[0] != "/var/named/db.196.180.103" || paths[1] != "/etc/bind/db.2001.db8" {
 		t.Fatalf("unexpected reverse zone paths: %v", paths)
+	}
+}
+
+func TestExtractReverseZonePathsFromNamedConf_NestedBracesAndComments(t *testing.T) {
+	t.Parallel()
+
+	conf := `
+// C++ style comment with fake zone "fake.in-addr.arpa" { file "/bad"; };
+# Shell style comment
+options {
+	directory "/var/named";
+	allow-recursion { 127.0.0.1; 10.0.0.0/8; };
+};
+
+view "external" {
+	match-clients { any; };
+	zone "196.180.103.in-addr.arpa" IN {
+		type slave;
+		allow-transfer { 10.0.0.2; 10.0.0.3; };
+		masters { 10.0.0.4; };
+		/* file "/etc/bind/commented-out"; */
+		file "/etc/bind/db.103.180.196";
+	};
+	zone "relative.10.in-addr.arpa" {
+		type master;
+		also-notify { 192.168.1.2; };
+		file "db.10.relative";
+	};
+	zone "forward.example.com" {
+		type master;
+		file "db.forward";
+	};
+};
+`
+	paths := extractReverseZonePathsFromNamedConf(conf)
+	if len(paths) != 2 {
+		t.Fatalf("expected 2 reverse zone paths, got %v", paths)
+	}
+	if paths[0] != "/etc/bind/db.103.180.196" {
+		t.Fatalf("paths[0] = %q, want /etc/bind/db.103.180.196", paths[0])
+	}
+	if paths[1] != "/var/named/db.10.relative" {
+		t.Fatalf("paths[1] = %q, want /var/named/db.10.relative", paths[1])
+	}
+}
+
+func TestProvisionNode_DNFUnboundConfDAndRootHints(t *testing.T) {
+	t.Parallel()
+
+	artDir := t.TempDir()
+	createFakeArtifacts(t, artDir, "amd64")
+
+	sess := newMockRemoteSession()
+	sess.osRelease = "ID=rocky\nVERSION_ID=\"9.4\"\nID_LIKE=\"rhel centos fedora\"\n"
+	sess.arch = "x86_64"
+	sess.unboundFound = false
+	sess.unboundConfDir = "/etc/unbound/conf.d"
+	sess.unboundHintsOut = "" // no root.hints or root.key on target
+
+	spec := TargetSpec{
+		Host:              "10.10.0.40",
+		Port:              22,
+		Username:          "root",
+		Password:          "pw",
+		TrustHostKey:      true,
+		NodeName:          "ns4-rocky",
+		AdvertiseAddr:     "10.10.0.40:8443",
+		NodeRole:          config.RoleResolver,
+		JoinToken:         "deka_join_rocky_tok",
+		RollbackOnFailure: true,
+	}
+
+	cfg := EngineConfig{
+		ArtifactDir:   artDir,
+		VerifyTimeout: 5 * time.Second,
+	}
+
+	res, err := ProvisionNode(context.Background(), cfg, sess, spec, nil, func(_ context.Context, _ RemoteSession, _ TargetSpec) error {
+		return nil
+	}, nil)
+	if err != nil {
+		t.Fatalf("ProvisionNode failed: %v", err)
+	}
+	if res.Status != "provisioned" {
+		t.Fatalf("got status %q, want provisioned", res.Status)
+	}
+
+	if _, ok := sess.files["/etc/unbound/conf.d/deka-dns.conf"]; !ok {
+		t.Fatal("expected Unbound config uploaded to /etc/unbound/conf.d/deka-dns.conf on dnf distro")
+	}
+	if _, ok := sess.files["/etc/unbound/unbound.conf.d/deka-dns.conf"]; ok {
+		t.Fatal("did not expect Debian path /etc/unbound/unbound.conf.d/deka-dns.conf on dnf distro")
+	}
+	ubText := string(sess.files["/etc/unbound/conf.d/deka-dns.conf"])
+	if strings.Contains(ubText, "root-hints:") {
+		t.Fatalf("expected root-hints omitted when absent on target, got:\n%s", ubText)
+	}
+	if strings.Contains(ubText, "auto-trust-anchor-file:") {
+		t.Fatalf("expected auto-trust-anchor-file omitted when absent on target, got:\n%s", ubText)
+	}
+	cfgText := string(sess.files["/etc/deka-dns/config.yaml"])
+	if !strings.Contains(cfgText, "unbound_conf_path: /etc/unbound/conf.d/deka-dns.conf") {
+		t.Fatalf("expected config.yaml unbound_conf_path set to /etc/unbound/conf.d/deka-dns.conf, got:\n%s", cfgText)
+	}
+}
+
+type scriptMockSession struct {
+	mu      sync.Mutex
+	handler func(cmd string) (string, string, error)
+}
+
+func (s *scriptMockSession) Run(_ context.Context, cmd string) (string, string, error) {
+	s.mu.Lock()
+	h := s.handler
+	s.mu.Unlock()
+	return h(cmd)
+}
+
+func (s *scriptMockSession) UploadBytes(context.Context, string, []byte, os.FileMode) error {
+	return nil
+}
+func (s *scriptMockSession) UploadFile(context.Context, string, string, os.FileMode) error {
+	return nil
+}
+func (s *scriptMockSession) DownloadFile(context.Context, string, int64) ([]byte, error) {
+	return nil, nil
+}
+func (s *scriptMockSession) Close() error { return nil }
+
+func TestDefaultVerifyFunc_Port53BoundaryAndValidationEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	// Empty Host rejected.
+	artDir := t.TempDir()
+	createFakeArtifacts(t, artDir, "amd64")
+	_, err := ProvisionNode(context.Background(), EngineConfig{ArtifactDir: artDir}, newMockRemoteSession(), TargetSpec{
+		Host:          "   ",
+		NodeName:      "ns1",
+		AdvertiseAddr: "10.0.0.1:8443",
+		JoinToken:     "tok",
+	}, nil, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "host is required") {
+		t.Fatalf("expected host required error, got: %v", err)
+	}
+
+	// Empty BIND9 backup directories error.
+	err = createBind9Backup(context.Background(), &scriptMockSession{
+		handler: func(cmd string) (string, string, error) {
+			if strings.Contains(cmd, "no BIND9 configuration directories found") {
+				return "", "no BIND9 configuration directories found to back up", errors.New("exit status 1")
+			}
+			return "", "", nil
+		},
+	}, "/var/lib/deka-dns/backups/pre-migration-bind9-test.tar.gz", func(string, ...any) {})
+	if err == nil || !strings.Contains(err.Error(), "no BIND9 configuration directories found") {
+		t.Fatalf("expected descriptive error on empty BIND9 backup paths, got: %v", err)
+	}
+
+	// DefaultVerifyFunc retries transient failure and checks word-boundary regex for :53.
+	var attempts int
+	var sawBoundaryRegex bool
+	err = DefaultVerifyFunc(context.Background(), &scriptMockSession{
+		handler: func(cmd string) (string, string, error) {
+			if strings.Contains(cmd, "systemctl is-active --quiet deka-edge") {
+				attempts++
+				if attempts == 1 {
+					return "", "", errors.New("activating")
+				}
+				return "", "", nil
+			}
+			if strings.Contains(cmd, `(:|\])53([^0-9]|$)`) {
+				sawBoundaryRegex = true
+			}
+			return "", "", nil
+		},
+	}, TargetSpec{})
+	if err != nil {
+		t.Fatalf("expected DefaultVerifyFunc to succeed on retry: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("expected 2 verification attempts, got %d", attempts)
+	}
+	if !sawBoundaryRegex {
+		t.Fatal("expected DefaultVerifyFunc to use word-boundary regex for port 53")
+	}
+}
+
+func startFullTestSSHServer(t *testing.T) (addr string, hostSigner ssh.Signer, cleanup func()) {
+	t.Helper()
+
+	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate host key: %v", err)
+	}
+	hostSigner, err = ssh.NewSignerFromKey(hostPriv)
+	if err != nil {
+		t.Fatalf("signer from host key: %v", err)
+	}
+
+	srvCfg := &ssh.ServerConfig{
+		PasswordCallback: func(_ ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+			if string(pass) == "valid-pass" {
+				return &ssh.Permissions{}, nil
+			}
+			return nil, errors.New("invalid password")
+		},
+	}
+	srvCfg.AddHostKey(hostSigner)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ssh test server: %v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				sconn, chans, reqs, err := ssh.NewServerConn(c, srvCfg)
+				if err != nil {
+					return
+				}
+				defer sconn.Close()
+				go ssh.DiscardRequests(reqs)
+
+				for newCh := range chans {
+					if newCh.ChannelType() != "session" {
+						_ = newCh.Reject(ssh.UnknownChannelType, "unknown channel type")
+						continue
+					}
+					ch, chReqs, err := newCh.Accept()
+					if err != nil {
+						continue
+					}
+					go handleTestSSHSessionChannel(ch, chReqs)
+				}
+			}(conn)
+		}
+	}()
+
+	return ln.Addr().String(), hostSigner, func() {
+		_ = ln.Close()
+		<-done
+	}
+}
+
+func handleTestSSHSessionChannel(ch ssh.Channel, reqs <-chan *ssh.Request) {
+	defer ch.Close()
+	for req := range reqs {
+		switch req.Type {
+		case "exec":
+			var payload struct {
+				Command string
+			}
+			if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
+				if req.WantReply {
+					_ = req.Reply(false, nil)
+				}
+				continue
+			}
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+
+			switch payload.Command {
+			case "echo hello":
+				_, _ = io.WriteString(ch, "hello\n")
+				_, _ = io.WriteString(ch.Stderr(), "warn\n")
+				var status [4]byte
+				binary.BigEndian.PutUint32(status[:], 0)
+				_, _ = ch.SendRequest("exit-status", false, status[:])
+				return
+			case "stream-and-cancel":
+				// Continuously stream output to stdout/stderr while context cancels to stress -race.
+				for i := 0; i < 200; i++ {
+					if _, err := fmt.Fprintf(ch, "chunk-%d\n", i); err != nil {
+						return
+					}
+					if _, err := fmt.Fprintf(ch.Stderr(), "err-%d\n", i); err != nil {
+						return
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+				var status [4]byte
+				_, _ = ch.SendRequest("exit-status", false, status[:])
+				return
+			default:
+				var status [4]byte
+				binary.BigEndian.PutUint32(status[:], 1)
+				_, _ = ch.SendRequest("exit-status", false, status[:])
+				return
+			}
+
+		case "subsystem":
+			var sub struct {
+				Name string
+			}
+			if err := ssh.Unmarshal(req.Payload, &sub); err != nil || sub.Name != "sftp" {
+				if req.WantReply {
+					_ = req.Reply(false, nil)
+				}
+				continue
+			}
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+			srv, err := sftp.NewServer(ch)
+			if err != nil {
+				return
+			}
+			_ = srv.Serve()
+			return
+
+		case "signal":
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+
+		default:
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+		}
+	}
+}
+
+func TestSSHSessionExecSFTPAndCancelRace(t *testing.T) {
+	t.Parallel()
+
+	addr, hostSigner, cleanup := startFullTestSSHServer(t)
+	defer cleanup()
+
+	host, portStr, _ := net.SplitHostPort(addr)
+	var port int
+	fmt.Sscanf(portStr, "%d", &port)
+	fp := ssh.FingerprintSHA256(hostSigner.PublicKey())
+
+	dialer := SSHDialer{DialTimeout: 5 * time.Second}
+	sess, err := dialer.Dial(context.Background(), TargetSpec{
+		Host:               host,
+		Port:               port,
+		Username:           "root",
+		Password:           "valid-pass",
+		HostKeyFingerprint: fp,
+	})
+	if err != nil {
+		t.Fatalf("SSHDialer.Dial failed: %v", err)
+	}
+	defer sess.Close()
+
+	// 1. Exec success capturing stdout and stderr.
+	stdout, stderr, err := sess.Run(context.Background(), "echo hello")
+	if err != nil {
+		t.Fatalf("Run echo hello failed: %v", err)
+	}
+	if stdout != "hello\n" || stderr != "warn\n" {
+		t.Fatalf("unexpected output: stdout=%q stderr=%q", stdout, stderr)
+	}
+
+	// 2. Context cancellation mid-output must not trigger -race on stdout/stderr buffers.
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	_, _, runErr := sess.Run(cancelCtx, "stream-and-cancel")
+	if !errors.Is(runErr, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got: %v", runErr)
+	}
+
+	// 3. SFTP UploadBytes (0600), UploadFile (0755), DownloadFile, and maxBytes enforcement.
+	tmpRoot := t.TempDir()
+	remoteBytesPath := filepath.Join(tmpRoot, "nested", "config.yaml")
+	if err := sess.UploadBytes(context.Background(), remoteBytesPath, []byte("node_name: ns1\n"), 0o600); err != nil {
+		t.Fatalf("UploadBytes failed: %v", err)
+	}
+	info, err := os.Stat(remoteBytesPath)
+	if err != nil {
+		t.Fatalf("stat uploaded bytes file: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected uploaded mode 0600, got %v", info.Mode().Perm())
+	}
+
+	localBin := filepath.Join(tmpRoot, "local-bin")
+	if err := os.WriteFile(localBin, []byte("ELF-PAYLOAD"), 0o755); err != nil {
+		t.Fatalf("write local bin: %v", err)
+	}
+	remoteBinPath := filepath.Join(tmpRoot, "bin", "deka-edge")
+	if err := sess.UploadFile(context.Background(), localBin, remoteBinPath, 0o755); err != nil {
+		t.Fatalf("UploadFile failed: %v", err)
+	}
+	binInfo, err := os.Stat(remoteBinPath)
+	if err != nil {
+		t.Fatalf("stat uploaded bin: %v", err)
+	}
+	if binInfo.Mode().Perm() != 0o755 {
+		t.Fatalf("expected uploaded bin mode 0755, got %v", binInfo.Mode().Perm())
+	}
+
+	got, err := sess.DownloadFile(context.Background(), remoteBytesPath, 1024)
+	if err != nil {
+		t.Fatalf("DownloadFile failed: %v", err)
+	}
+	if string(got) != "node_name: ns1\n" {
+		t.Fatalf("DownloadFile content = %q", string(got))
+	}
+
+	if _, err := sess.DownloadFile(context.Background(), remoteBytesPath, 5); err == nil {
+		t.Fatal("expected DownloadFile to fail when exceeding maxBytes")
+	}
+
+	if err := sess.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
 	}
 }

@@ -29,7 +29,10 @@ const (
 	remoteEdgeUnitPath   = "/etc/systemd/system/deka-edge.service"
 	remoteDNSUnitPath    = "/etc/systemd/system/deka-dns.service"
 	remoteUnboundConf    = "/etc/unbound/unbound.conf.d/deka-dns.conf"
+	remoteUnboundConfRHL = "/etc/unbound/conf.d/deka-dns.conf"
 	maxZoneFileBytes     = 16 << 20
+	defaultVerifyRetries = 5
+	defaultVerifyDelay   = 500 * time.Millisecond
 )
 
 // DefaultEdgeServiceUnit defines the systemd unit for the independent deka-edge Rust data plane.
@@ -79,15 +82,36 @@ WantedBy=multi-user.target
 `
 
 // DefaultVerifyFunc verifies that deka-edge and deka-dns systemd units are active
-// and that the edge DNS listener/IPC socket are present.
+// and that the edge DNS listener on :53 is bound, retrying briefly for unit startup.
 func DefaultVerifyFunc(ctx context.Context, sess RemoteSession, _ TargetSpec) error {
+	var lastErr error
+	for attempt := 0; attempt < defaultVerifyRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		lastErr = verifyOnce(ctx, sess)
+		if lastErr == nil {
+			return nil
+		}
+		if attempt < defaultVerifyRetries-1 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(defaultVerifyDelay):
+			}
+		}
+	}
+	return lastErr
+}
+
+func verifyOnce(ctx context.Context, sess RemoteSession) error {
 	if _, _, err := sess.Run(ctx, "systemctl is-active --quiet deka-edge"); err != nil {
 		return fmt.Errorf("deka-edge service is not active: %w", err)
 	}
 	if _, _, err := sess.Run(ctx, "systemctl is-active --quiet deka-dns"); err != nil {
 		return fmt.Errorf("deka-dns service is not active: %w", err)
 	}
-	if _, _, err := sess.Run(ctx, `sh -c 'if command -v dig >/dev/null 2>&1; then dig +time=2 +tries=1 @127.0.0.1 localhost A >/dev/null; else ss -tuln | grep -q ":53 "; fi'`); err != nil {
+	if _, _, err := sess.Run(ctx, `sh -c 'if command -v dig >/dev/null 2>&1; then dig +time=2 +tries=1 @127.0.0.1 localhost A >/dev/null; else ss -tuln | grep -Eq "(:|\])53([^0-9]|$)"; fi'`); err != nil {
 		return fmt.Errorf("dns listener verification on :53 failed: %w", err)
 	}
 	return nil
@@ -201,11 +225,12 @@ func ProvisionNode(
 		bind9Stopped = true
 	}
 
-	if err := ensureUnboundConfigured(ctx, sess, report, safeLog); err != nil {
+	unboundConfPath, err := ensureUnboundConfigured(ctx, sess, report, safeLog)
+	if err != nil {
 		return rollbackIfNeeded(err)
 	}
 
-	if err := deployBinariesAndUnits(ctx, sess, edgeLocalPath, ctrlLocalPath, spec, safeLog); err != nil {
+	if err := deployBinariesAndUnits(ctx, sess, edgeLocalPath, ctrlLocalPath, unboundConfPath, spec, safeLog); err != nil {
 		return rollbackIfNeeded(err)
 	}
 
@@ -248,6 +273,9 @@ func validateTargetSpec(spec *TargetSpec) error {
 	spec.AdvertiseAddr = strings.TrimSpace(spec.AdvertiseAddr)
 	spec.JoinToken = strings.TrimSpace(spec.JoinToken)
 
+	if spec.Host == "" {
+		return errors.New("provisioner: host is required")
+	}
 	if spec.NodeName == "" {
 		return errors.New("provisioner: node_name is required")
 	}
@@ -376,9 +404,8 @@ func inferReverseOriginFromFilename(zp string) string {
 func createBind9Backup(ctx context.Context, sess RemoteSession, backupPath string, logStepFn func(string, ...any)) error {
 	logStepFn("Creating pre-migration BIND9 backup at %s", backupPath)
 	cmd := fmt.Sprintf(
-		`mkdir -p %s && srcs=""; for p in /etc/bind /var/named /var/cache/bind /etc/named.conf; do [ -e "$p" ] && srcs="$srcs $p"; done; if [ -n "$srcs" ]; then tar -czf %s $srcs; else tar -czf %s --files-from /dev/null; fi && test -s %s`,
+		`mkdir -p %s && srcs=""; for p in /etc/bind /var/named /var/cache/bind /etc/named.conf; do [ -e "$p" ] && srcs="$srcs $p"; done; if [ -z "$srcs" ]; then echo "no BIND9 configuration directories found to back up" >&2; exit 1; fi; tar -czf %s $srcs && test -s %s`,
 		ShellQuote(remoteBackupsDir),
-		ShellQuote(backupPath),
 		ShellQuote(backupPath),
 		ShellQuote(backupPath),
 	)
@@ -398,7 +425,7 @@ func stopAndDisableBind9(ctx context.Context, sess RemoteSession, svcName string
 	return nil
 }
 
-func ensureUnboundConfigured(ctx context.Context, sess RemoteSession, report PreflightReport, logStepFn func(string, ...any)) error {
+func ensureUnboundConfigured(ctx context.Context, sess RemoteSession, report PreflightReport, logStepFn func(string, ...any)) (string, error) {
 	if !report.UnboundInstalled {
 		logStepFn("Installing Unbound recursive backend via %s", report.PackageManager)
 		var installCmd string
@@ -408,31 +435,66 @@ func ensureUnboundConfigured(ctx context.Context, sess RemoteSession, report Pre
 		case "dnf":
 			installCmd = "dnf install -y -q unbound"
 		default:
-			return fmt.Errorf("cannot install unbound: unsupported package manager %q", report.PackageManager)
+			return "", fmt.Errorf("cannot install unbound: unsupported package manager %q", report.PackageManager)
 		}
 		if _, stderr, err := sess.Run(ctx, installCmd); err != nil {
-			return fmt.Errorf("install unbound: %w (%s)", err, strings.TrimSpace(stderr))
+			return "", fmt.Errorf("install unbound: %w (%s)", err, strings.TrimSpace(stderr))
 		}
 	}
+
+	confPath := detectUnboundConfPath(ctx, sess, report)
+	rootHintsPath, trustAnchorPath := detectUnboundDataPaths(ctx, sess)
 
 	numCPU, totalRAMMB := detectRemoteResources(ctx, sess)
 	uCfg := unbound.AutoTuneConfig(numCPU, totalRAMMB)
+	uCfg.RootHintsPath = rootHintsPath
+	uCfg.AutoTrustAnchorPath = trustAnchorPath
+
 	rendered, err := unbound.RenderConfig(uCfg)
 	if err != nil {
-		return fmt.Errorf("render unbound config: %w", err)
+		return "", fmt.Errorf("render unbound config: %w", err)
 	}
 
-	logStepFn("Uploading loopback Unbound configuration to %s", remoteUnboundConf)
-	if err := sess.UploadBytes(ctx, remoteUnboundConf, []byte(rendered), 0o644); err != nil {
-		return fmt.Errorf("upload unbound config: %w", err)
+	logStepFn("Uploading loopback Unbound configuration to %s", confPath)
+	if err := sess.UploadBytes(ctx, confPath, []byte(rendered), 0o644); err != nil {
+		return "", fmt.Errorf("upload unbound config: %w", err)
 	}
-	if _, stderr, err := sess.Run(ctx, "unbound-checkconf "+ShellQuote(remoteUnboundConf)); err != nil {
-		return fmt.Errorf("unbound-checkconf failed: %w (%s)", err, strings.TrimSpace(stderr))
+	if _, stderr, err := sess.Run(ctx, "unbound-checkconf "+ShellQuote(confPath)); err != nil {
+		return "", fmt.Errorf("unbound-checkconf failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}
 	if _, stderr, err := sess.Run(ctx, "systemctl enable unbound && systemctl restart unbound"); err != nil {
-		return fmt.Errorf("start unbound service: %w (%s)", err, strings.TrimSpace(stderr))
+		return "", fmt.Errorf("start unbound service: %w (%s)", err, strings.TrimSpace(stderr))
 	}
-	return nil
+	return confPath, nil
+}
+
+func detectUnboundConfPath(ctx context.Context, sess RemoteSession, report PreflightReport) string {
+	out, _, err := sess.Run(ctx, `sh -c 'if [ -d /etc/unbound/unbound.conf.d ] && grep -qsE "unbound\.conf\.d" /etc/unbound/unbound.conf 2>/dev/null; then echo "/etc/unbound/unbound.conf.d/deka-dns.conf"; elif [ -d /etc/unbound/conf.d ] && grep -qsE "conf\.d" /etc/unbound/unbound.conf 2>/dev/null; then echo "/etc/unbound/conf.d/deka-dns.conf"; elif [ -d /etc/unbound/conf.d ]; then echo "/etc/unbound/conf.d/deka-dns.conf"; elif [ -d /etc/unbound/unbound.conf.d ]; then echo "/etc/unbound/unbound.conf.d/deka-dns.conf"; fi'`)
+	if err == nil {
+		if trimmed := strings.TrimSpace(out); trimmed != "" {
+			return trimmed
+		}
+	}
+	if report.PackageManager == "dnf" {
+		return remoteUnboundConfRHL
+	}
+	return remoteUnboundConf
+}
+
+func detectUnboundDataPaths(ctx context.Context, sess RemoteSession) (rootHints, trustAnchor string) {
+	out, _, err := sess.Run(ctx, `sh -c 'for p in /usr/share/dns/root.hints /var/lib/unbound/root.hints /etc/unbound/root.hints /etc/unbound/named.root; do if [ -f "$p" ]; then echo "HINTS:$p"; break; fi; done; for p in /var/lib/unbound/root.key /etc/unbound/root.key /usr/share/dns/root.key; do if [ -f "$p" ]; then echo "KEY:$p"; break; fi; done'`)
+	if err != nil {
+		return "", ""
+	}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "HINTS:") {
+			rootHints = strings.TrimSpace(strings.TrimPrefix(line, "HINTS:"))
+		} else if strings.HasPrefix(line, "KEY:") {
+			trustAnchor = strings.TrimSpace(strings.TrimPrefix(line, "KEY:"))
+		}
+	}
+	return rootHints, trustAnchor
 }
 
 func detectRemoteResources(ctx context.Context, sess RemoteSession) (numCPU, totalRAMMB int) {
@@ -458,7 +520,7 @@ func detectRemoteResources(ctx context.Context, sess RemoteSession) (numCPU, tot
 func deployBinariesAndUnits(
 	ctx context.Context,
 	sess RemoteSession,
-	edgeLocalPath, ctrlLocalPath string,
+	edgeLocalPath, ctrlLocalPath, unboundConfPath string,
 	spec TargetSpec,
 	logStepFn func(string, ...any),
 ) error {
@@ -497,6 +559,9 @@ func deployBinariesAndUnits(
 	nodeCfg.AdvertiseAddr = spec.AdvertiseAddr
 	nodeCfg.NodeName = spec.NodeName
 	nodeCfg.NodeRole = spec.NodeRole
+	if unboundConfPath != "" {
+		nodeCfg.UnboundConfPath = unboundConfPath
+	}
 	cfgYAML, err := yaml.Marshal(nodeCfg)
 	if err != nil {
 		return fmt.Errorf("marshal node config YAML: %w", err)

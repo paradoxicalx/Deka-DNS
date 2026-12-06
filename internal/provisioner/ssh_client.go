@@ -11,13 +11,46 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
-const defaultSSHDialTimeout = 15 * time.Second
+const (
+	defaultSSHDialTimeout = 15 * time.Second
+	cancelWaitGrace       = 2 * time.Second
+)
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (cr contextReader) Read(p []byte) (int, error) {
+	if err := cr.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return cr.r.Read(p)
+}
 
 // ShellQuote escapes s for safe interpolation as a single POSIX shell argument.
 // NUL bytes are stripped before single-quote escaping.
@@ -121,9 +154,11 @@ func (d SSHDialer) Dial(ctx context.Context, spec TargetSpec) (RemoteSession, er
 		return nil, fmt.Errorf("ssh dial %s: %w", addr, err)
 	}
 
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = rawConn.SetDeadline(deadline)
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(timeout)
 	}
+	_ = rawConn.SetDeadline(deadline)
 
 	clientConn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
 	if err != nil {
@@ -197,7 +232,7 @@ func (s *SSHSession) Run(ctx context.Context, cmd string) (string, string, error
 	}
 	defer sess.Close()
 
-	var stdout, stderr bytes.Buffer
+	var stdout, stderr syncBuffer
 	sess.Stdout = &stdout
 	sess.Stderr = &stderr
 
@@ -214,6 +249,10 @@ func (s *SSHSession) Run(ctx context.Context, cmd string) (string, string, error
 	case <-ctx.Done():
 		_ = sess.Signal(ssh.SIGTERM)
 		_ = sess.Close()
+		select {
+		case <-done:
+		case <-time.After(cancelWaitGrace):
+		}
 		return stdout.String(), stderr.String(), ctx.Err()
 	case err := <-done:
 		return stdout.String(), stderr.String(), err
@@ -269,15 +308,16 @@ func (s *SSHSession) uploadReader(ctx context.Context, remotePath string, r io.R
 		}
 	}()
 
-	if _, err := io.Copy(f, r); err != nil {
+	if err := s.sftp.Chmod(tmpPath, mode); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("sftp chmod %q: %w", tmpPath, err)
+	}
+	if _, err := io.Copy(f, contextReader{ctx: ctx, r: r}); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("sftp write %q: %w", tmpPath, err)
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("sftp close %q: %w", tmpPath, err)
-	}
-	if err := s.sftp.Chmod(tmpPath, mode); err != nil {
-		return fmt.Errorf("sftp chmod %q: %w", tmpPath, err)
 	}
 	if err := s.sftp.PosixRename(tmpPath, remotePath); err != nil {
 		if renameErr := s.sftp.Rename(tmpPath, remotePath); renameErr != nil {

@@ -5,15 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"regexp"
 	"sort"
 	"strings"
-)
-
-var (
-	bindZoneBlockRe = regexp.MustCompile(`(?is)zone\s+"([^"]+)"\s*(?:IN\s*)?\{([^}]*)\}`)
-	bindFileStmtRe  = regexp.MustCompile(`(?i)file\s+"([^"]+)"`)
-	bindDirStmtRe   = regexp.MustCompile(`(?i)directory\s+"([^"]+)"`)
 )
 
 // RunPreflight inspects the target VPS over sess without making any mutations,
@@ -187,34 +180,221 @@ func discoverBindReverseZoneFiles(ctx context.Context, sess RemoteSession) []str
 	return paths
 }
 
-func extractReverseZonePathsFromNamedConf(conf string) []string {
-	baseDir := "/etc/bind"
-	if m := bindDirStmtRe.FindStringSubmatch(conf); len(m) == 2 && strings.TrimSpace(m[1]) != "" {
-		baseDir = strings.TrimSpace(m[1])
-	}
+type namedToken struct {
+	val    string
+	quoted bool
+}
 
+func stripNamedComments(src string) string {
+	var out strings.Builder
+	out.Grow(len(src))
+
+	inQuote := false
+	escaped := false
+	n := len(src)
+
+	for i := 0; i < n; i++ {
+		ch := src[i]
+		if inQuote {
+			out.WriteByte(ch)
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == '"' {
+				inQuote = false
+			}
+			continue
+		}
+
+		if ch == '"' {
+			inQuote = true
+			out.WriteByte(ch)
+			continue
+		}
+		if ch == '/' && i+1 < n && src[i+1] == '*' {
+			i += 2
+			for i < n-1 && !(src[i] == '*' && src[i+1] == '/') {
+				if src[i] == '\n' {
+					out.WriteByte('\n')
+				}
+				i++
+			}
+			if i < n-1 {
+				i++ // skip '/'
+			}
+			out.WriteByte(' ')
+			continue
+		}
+		if (ch == '/' && i+1 < n && src[i+1] == '/') || ch == '#' {
+			for i < n && src[i] != '\n' {
+				i++
+			}
+			if i < n {
+				out.WriteByte('\n')
+			}
+			continue
+		}
+		out.WriteByte(ch)
+	}
+	return out.String()
+}
+
+func tokenizeNamedConf(src string) []namedToken {
+	clean := stripNamedComments(src)
+	var tokens []namedToken
+	n := len(clean)
+
+	for i := 0; i < n; {
+		ch := clean[i]
+		switch {
+		case ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n':
+			i++
+		case ch == '{' || ch == '}' || ch == ';':
+			tokens = append(tokens, namedToken{val: string(ch)})
+			i++
+		case ch == '"':
+			i++
+			var sb strings.Builder
+			escaped := false
+			for i < n {
+				c := clean[i]
+				if escaped {
+					sb.WriteByte(c)
+					escaped = false
+					i++
+					continue
+				}
+				if c == '\\' {
+					escaped = true
+					i++
+					continue
+				}
+				if c == '"' {
+					i++
+					break
+				}
+				sb.WriteByte(c)
+				i++
+			}
+			tokens = append(tokens, namedToken{val: sb.String(), quoted: true})
+		default:
+			start := i
+			for i < n {
+				c := clean[i]
+				if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '{' || c == '}' || c == ';' || c == '"' {
+					break
+				}
+				i++
+			}
+			tokens = append(tokens, namedToken{val: clean[start:i]})
+		}
+	}
+	return tokens
+}
+
+func findMatchingBrace(tokens []namedToken, openIdx int) int {
+	depth := 0
+	for i := openIdx; i < len(tokens); i++ {
+		if !tokens[i].quoted {
+			if tokens[i].val == "{" {
+				depth++
+			} else if tokens[i].val == "}" {
+				depth--
+				if depth == 0 {
+					return i
+				}
+			}
+		}
+	}
+	return len(tokens) - 1
+}
+
+func extractDirectiveString(body []namedToken, directive string) string {
+	depth := 0
+	for i := 0; i < len(body); i++ {
+		tok := body[i]
+		if !tok.quoted {
+			if tok.val == "{" {
+				depth++
+				continue
+			}
+			if tok.val == "}" {
+				if depth > 0 {
+					depth--
+				}
+				continue
+			}
+			if depth == 0 && strings.EqualFold(tok.val, directive) && i+1 < len(body) {
+				val := strings.TrimSpace(body[i+1].val)
+				if val != "" && val != "{" && val != "}" && val != ";" {
+					return val
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func extractReverseZonePathsFromNamedConf(conf string) []string {
+	tokens := tokenizeNamedConf(conf)
+	baseDir := "/etc/bind"
+	seen := make(map[string]struct{})
 	var result []string
-	matches := bindZoneBlockRe.FindAllStringSubmatch(conf, -1)
-	for _, m := range matches {
-		if len(m) < 3 {
+
+	depth := 0
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok.quoted {
 			continue
 		}
-		zoneName := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(m[1])), ".")
-		if !strings.HasSuffix(zoneName, ".in-addr.arpa") && !strings.HasSuffix(zoneName, ".ip6.arpa") {
+		switch tok.val {
+		case "{":
+			depth++
+			continue
+		case "}":
+			if depth > 0 {
+				depth--
+			}
 			continue
 		}
-		fileMatch := bindFileStmtRe.FindStringSubmatch(m[2])
-		if len(fileMatch) < 2 {
+
+		if depth == 0 && strings.EqualFold(tok.val, "options") && i+1 < len(tokens) && !tokens[i+1].quoted && tokens[i+1].val == "{" {
+			endIdx := findMatchingBrace(tokens, i+1)
+			if dir := extractDirectiveString(tokens[i+2:endIdx], "directory"); dir != "" {
+				baseDir = dir
+			}
+			i = endIdx
 			continue
 		}
-		zp := strings.TrimSpace(fileMatch[1])
-		if zp == "" {
-			continue
+
+		if depth <= 1 && strings.EqualFold(tok.val, "zone") && i+1 < len(tokens) {
+			zoneName := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(tokens[i+1].val)), ".")
+			braceIdx := i + 2
+			for braceIdx < len(tokens) && (tokens[braceIdx].quoted || (tokens[braceIdx].val != "{" && tokens[braceIdx].val != ";")) {
+				braceIdx++
+			}
+			if braceIdx < len(tokens) && !tokens[braceIdx].quoted && tokens[braceIdx].val == "{" {
+				endIdx := findMatchingBrace(tokens, braceIdx)
+				if strings.HasSuffix(zoneName, ".in-addr.arpa") || strings.HasSuffix(zoneName, ".ip6.arpa") {
+					zp := extractDirectiveString(tokens[braceIdx+1:endIdx], "file")
+					if zp != "" {
+						if !strings.HasPrefix(zp, "/") {
+							zp = path.Join(baseDir, zp)
+						}
+						if _, ok := seen[zp]; !ok {
+							seen[zp] = struct{}{}
+							result = append(result, zp)
+						}
+					}
+				}
+				i = endIdx
+			}
 		}
-		if !strings.HasPrefix(zp, "/") {
-			zp = path.Join(baseDir, zp)
-		}
-		result = append(result, zp)
 	}
 	return result
 }

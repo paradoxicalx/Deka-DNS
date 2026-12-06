@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/deka-dns/deka-dns/internal/store"
@@ -79,6 +80,7 @@ type SyncResult struct {
 
 // KomdigiSyncer manages Komdigi RPZ AXFR/IXFR synchronization and atomic .list.zst storage.
 type KomdigiSyncer struct {
+	mu         sync.Mutex
 	dataDir    string
 	selfNodeID string
 	store      *store.Store
@@ -207,6 +209,12 @@ func (k *KomdigiSyncer) BundlePath(zone string) string {
 // LoadDomains loads the sorted RPZ domain list and SOA serial from <DataDir>/rpz/<zone>.list.zst.
 // If the bundle file does not exist on disk yet, it returns (nil, 0, nil).
 func (k *KomdigiSyncer) LoadDomains(zone string) ([]string, uint32, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.loadDomainsLocked(zone)
+}
+
+func (k *KomdigiSyncer) loadDomainsLocked(zone string) ([]string, uint32, error) {
 	clean, err := sanitizeZoneName(zone)
 	if err != nil {
 		return nil, 0, err
@@ -262,6 +270,9 @@ func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncRe
 		return SyncResult{}, errors.New("rpz: no valid primary servers configured")
 	}
 
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
 	var prevState store.KomdigiSyncState
 	if k.store != nil {
 		st, err := k.store.GetKomdigiSyncState(ctx, zone)
@@ -280,14 +291,14 @@ func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncRe
 	var prevDomains []string
 	localSerial := prevState.SOASerial
 	if hasLocalBundle {
-		loadedDomains, loadedSerial, loadErr := k.LoadDomains(zone)
+		loadedDomains, loadedSerial, loadErr := k.loadDomainsLocked(zone)
 		if loadErr != nil {
 			// Corrupt local bundle: force a clean full AXFR recovery.
 			hasLocalBundle = false
 			localSerial = 0
 		} else {
 			prevDomains = loadedDomains
-			if localSerial == 0 {
+			if loadedSerial > 0 {
 				localSerial = loadedSerial
 			}
 		}
@@ -303,12 +314,19 @@ func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncRe
 	}
 
 	if hasLocalBundle && localSerial > 0 && remoteSOA.Serial == localSerial {
+		bundleSHA := prevState.BundleSHA256
+		if bundleSHA == "" || prevState.SOASerial != localSerial {
+			if computed, shaErr := fileSHA256(bundlePath); shaErr == nil {
+				bundleSHA = computed
+			}
+		}
 		if k.store != nil {
 			prevState.Zone = zone
 			prevState.SOASerial = localSerial
 			prevState.DomainCount = len(prevDomains)
 			prevState.LastSyncAt = time.Now().Unix()
 			prevState.LastError = ""
+			prevState.BundleSHA256 = bundleSHA
 			if err := k.store.UpsertKomdigiSyncState(ctx, prevState); err != nil {
 				return SyncResult{}, err
 			}
@@ -317,7 +335,7 @@ func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncRe
 			Serial:       localSerial,
 			DomainCount:  len(prevDomains),
 			TransferMode: "noop",
-			BundleSHA256: prevState.BundleSHA256,
+			BundleSHA256: bundleSHA,
 			Changed:      false,
 		}, nil
 	}
@@ -407,6 +425,9 @@ func (k *KomdigiSyncer) ApplyMirroredBundle(
 	if _, err := hex.DecodeString(wantSHA); err != nil {
 		return SyncResult{}, fmt.Errorf("rpz: invalid expectedSHA256: %w", err)
 	}
+
+	k.mu.Lock()
+	defer k.mu.Unlock()
 
 	dir := filepath.Join(k.dataDir, "rpz")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -516,7 +537,22 @@ func (k *KomdigiSyncer) recordError(ctx context.Context, zone string, prev store
 	}
 	prev.Zone = zone
 	prev.LastError = syncErr.Error()
-	_ = k.store.UpsertKomdigiSyncState(ctx, prev)
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	_ = k.store.UpsertKomdigiSyncState(persistCtx, prev)
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func ensurePort(addr, defaultPort string) string {

@@ -101,20 +101,22 @@ func TestNormalizeRPZTrigger(t *testing.T) {
 }
 
 type mockRPZServer struct {
-	mu           sync.Mutex
-	serial       uint32
-	mode         string // "axfr", "ixfr", "ixfr_fallback_axfr", "drop_mid_transfer"
-	axfrDomains  []string
-	ixfrFrom     uint32
-	ixfrDeletes  []string
-	ixfrAdds     []string
-	xfrCount     atomic.Int32
-	soaCount     atomic.Int32
-	tcpAddr      string
-	udpServer    *dns.Server
-	tcpListener  net.Listener
-	udpConn      net.PacketConn
-	tcpServer    *dns.Server
+	mu             sync.Mutex
+	serial         uint32
+	mode           string // "axfr", "ixfr", "ixfr_fallback_axfr", "drop_mid_transfer"
+	axfrDomains    []string
+	ixfrFrom       uint32
+	ixfrDeletes    []string
+	ixfrAdds       []string
+	soaDelay       time.Duration
+	lastIxfrSerial atomic.Uint32
+	xfrCount       atomic.Int32
+	soaCount       atomic.Int32
+	tcpAddr        string
+	udpServer      *dns.Server
+	tcpListener    net.Listener
+	udpConn        net.PacketConn
+	tcpServer      *dns.Server
 }
 
 func startMockRPZServer(t *testing.T) *mockRPZServer {
@@ -221,9 +223,13 @@ func (m *mockRPZServer) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 	ixfrFrom := m.ixfrFrom
 	dels := append([]string(nil), m.ixfrDeletes...)
 	adds := append([]string(nil), m.ixfrAdds...)
+	soaDelay := m.soaDelay
 	m.mu.Unlock()
 
 	if q.Qtype == dns.TypeSOA {
+		if soaDelay > 0 {
+			time.Sleep(soaDelay)
+		}
 		m.soaCount.Add(1)
 		resp := new(dns.Msg)
 		resp.SetReply(r)
@@ -238,6 +244,12 @@ func (m *mockRPZServer) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 		resp.SetRcode(r, dns.RcodeRefused)
 		_ = w.WriteMsg(resp)
 		return
+	}
+
+	if q.Qtype == dns.TypeIXFR && len(r.Ns) > 0 {
+		if reqSOA, ok := r.Ns[0].(*dns.SOA); ok {
+			m.lastIxfrSerial.Store(reqSOA.Serial)
+		}
 	}
 
 	m.xfrCount.Add(1)
@@ -688,6 +700,227 @@ func TestParseBulkBlocklist(t *testing.T) {
 			t.Fatalf("InvalidCount = %d, want 1", prev.InvalidCount)
 		}
 	})
+}
+
+func TestKomdigiSyncerConcurrentSyncOnce(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	st, err := store.Open(filepath.Join(dataDir, "deka-dns.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv := startMockRPZServer(t)
+	srv.setState(100, "axfr", []string{
+		"judi1.test.trustpositifkominfo.",
+		"judi2.test.trustpositifkominfo.",
+	}, 0, nil, nil)
+
+	syncer := NewKomdigiSyncer(dataDir, "ns1", st)
+	cfg := KomdigiConfig{
+		Enabled:             true,
+		Zone:                DefaultKomdigiZone,
+		PrimaryServers:      []string{srv.tcpAddr},
+		PollIntervalSeconds: 300,
+		Mode:                ModeDirectPull,
+	}
+
+	const workers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	results := make(chan SyncResult, workers)
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, syncErr := syncer.SyncOnce(ctx, cfg)
+			if syncErr != nil {
+				errs <- syncErr
+				return
+			}
+			results <- res
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	close(results)
+
+	for syncErr := range errs {
+		t.Fatalf("concurrent SyncOnce failed: %v", syncErr)
+	}
+
+	changedCount := 0
+	for res := range results {
+		if res.Serial != 100 || res.DomainCount != 2 {
+			t.Fatalf("unexpected concurrent result: %+v", res)
+		}
+		if res.Changed {
+			changedCount++
+		}
+	}
+	if changedCount != 1 {
+		t.Fatalf("expected exactly 1 Changed=true result across concurrent calls, got %d", changedCount)
+	}
+	if srv.xfrCount.Load() != 1 {
+		t.Fatalf("expected exactly 1 AXFR transfer across concurrent calls, got %d", srv.xfrCount.Load())
+	}
+
+	domains, serial, err := syncer.LoadDomains(DefaultKomdigiZone)
+	if err != nil {
+		t.Fatalf("LoadDomains failed: %v", err)
+	}
+	if serial != 100 || !reflect.DeepEqual(domains, []string{"judi1.test", "judi2.test"}) {
+		t.Fatalf("final LoadDomains = (%v, %d), want ([judi1.test judi2.test], 100)", domains, serial)
+	}
+}
+
+func TestKomdigiSyncerDiskSerialPrecedenceOverStaleDB(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	st, err := store.Open(filepath.Join(dataDir, "deka-dns.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv := startMockRPZServer(t)
+	syncer := NewKomdigiSyncer(dataDir, "ns1", st)
+	cfg := KomdigiConfig{
+		Enabled:             true,
+		Zone:                DefaultKomdigiZone,
+		PrimaryServers:      []string{srv.tcpAddr},
+		PollIntervalSeconds: 300,
+		Mode:                ModeDirectPull,
+	}
+
+	// Simulate disk bundle already updated to serial 101 while SQLite remains stale at 100.
+	bundleSHA101, err := writeBundleAtomic(syncer.BundlePath(DefaultKomdigiZone), 101, []string{"judi1.test", "judi4.test"})
+	if err != nil {
+		t.Fatalf("writeBundleAtomic: %v", err)
+	}
+	if err := st.UpsertKomdigiSyncState(ctx, store.KomdigiSyncState{
+		Zone:         DefaultKomdigiZone,
+		SOASerial:    100,
+		DomainCount:  2,
+		LastSyncAt:   1000,
+		LastSyncMode: "axfr",
+		SourceNodeID: "ns1",
+		BundleSHA256: "stale-sha",
+	}); err != nil {
+		t.Fatalf("UpsertKomdigiSyncState: %v", err)
+	}
+
+	// 1. Remote server is at 101: must recognize disk serial 101, skip transfer, and heal DB.
+	srv.setState(101, "axfr", []string{"judi1.test.trustpositifkominfo.", "judi4.test.trustpositifkominfo."}, 0, nil, nil)
+	resNoop, err := syncer.SyncOnce(ctx, cfg)
+	if err != nil {
+		t.Fatalf("SyncOnce noop failed: %v", err)
+	}
+	if resNoop.Changed || resNoop.Serial != 101 || resNoop.TransferMode != "noop" || resNoop.BundleSHA256 != bundleSHA101 {
+		t.Fatalf("expected noop at disk serial 101, got %+v", resNoop)
+	}
+	if srv.xfrCount.Load() != 0 {
+		t.Fatalf("expected 0 transfers when disk serial matches remote 101, got %d", srv.xfrCount.Load())
+	}
+	healed, err := st.GetKomdigiSyncState(ctx, DefaultKomdigiZone)
+	if err != nil {
+		t.Fatalf("GetKomdigiSyncState failed: %v", err)
+	}
+	if healed.SOASerial != 101 || healed.BundleSHA256 != bundleSHA101 {
+		t.Fatalf("expected healed DB serial 101 and sha %s, got %+v", bundleSHA101, healed)
+	}
+
+	// 2. Reset DB back to stale 100 while disk is 101, advance server to 102 via IXFR (101 -> 102):
+	// SyncOnce must request IXFR=101 (not 100) and apply delta cleanly against disk domains.
+	if err := st.UpsertKomdigiSyncState(ctx, store.KomdigiSyncState{
+		Zone:         DefaultKomdigiZone,
+		SOASerial:    100,
+		DomainCount:  2,
+		LastSyncAt:   1000,
+		LastSyncMode: "axfr",
+		SourceNodeID: "ns1",
+		BundleSHA256: "stale-sha",
+	}); err != nil {
+		t.Fatalf("UpsertKomdigiSyncState stale: %v", err)
+	}
+
+	srv.setState(102, "ixfr", nil, 101,
+		[]string{"judi1.test.trustpositifkominfo."},
+		[]string{"judi5.test.trustpositifkominfo."},
+	)
+	resIXFR, err := syncer.SyncOnce(ctx, cfg)
+	if err != nil {
+		t.Fatalf("SyncOnce IXFR from disk serial 101 failed: %v", err)
+	}
+	if !resIXFR.Changed || resIXFR.Serial != 102 || resIXFR.TransferMode != "ixfr" {
+		t.Fatalf("unexpected IXFR result: %+v", resIXFR)
+	}
+	if gotReqSerial := srv.lastIxfrSerial.Load(); gotReqSerial != 101 {
+		t.Fatalf("expected IXFR request serial 101 (from disk bundle), got %d", gotReqSerial)
+	}
+	domains102, serial102, err := syncer.LoadDomains(DefaultKomdigiZone)
+	if err != nil {
+		t.Fatalf("LoadDomains 102 failed: %v", err)
+	}
+	if serial102 != 102 || !reflect.DeepEqual(domains102, []string{"judi4.test", "judi5.test"}) {
+		t.Fatalf("LoadDomains 102 = (%v, %d), want ([judi4.test judi5.test], 102)", domains102, serial102)
+	}
+}
+
+func TestKomdigiSyncerTimeoutPersistsLastError(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	st, err := store.Open(filepath.Join(dataDir, "deka-dns.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv := startMockRPZServer(t)
+	srv.setState(100, "axfr", []string{"judi1.test.trustpositifkominfo."}, 0, nil, nil)
+
+	syncer := NewKomdigiSyncer(dataDir, "ns1", st)
+	cfg := KomdigiConfig{
+		Enabled:             true,
+		Zone:                DefaultKomdigiZone,
+		PrimaryServers:      []string{srv.tcpAddr},
+		PollIntervalSeconds: 300,
+		Mode:                ModeDirectPull,
+	}
+
+	if _, err := syncer.SyncOnce(ctx, cfg); err != nil {
+		t.Fatalf("initial SyncOnce failed: %v", err)
+	}
+
+	// Make SOA responses sleep longer than the caller context deadline.
+	srv.mu.Lock()
+	srv.soaDelay = 250 * time.Millisecond
+	srv.mu.Unlock()
+	t.Cleanup(func() {
+		srv.mu.Lock()
+		srv.soaDelay = 0
+		srv.mu.Unlock()
+	})
+
+	timeoutCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer cancel()
+
+	if _, err := syncer.SyncOnce(timeoutCtx, cfg); err == nil {
+		t.Fatal("expected timeout error from SyncOnce, got nil")
+	}
+
+	dbState, err := st.GetKomdigiSyncState(ctx, DefaultKomdigiZone)
+	if err != nil {
+		t.Fatalf("GetKomdigiSyncState failed: %v", err)
+	}
+	if dbState.SOASerial != 100 {
+		t.Fatalf("expected preserved SOASerial=100, got %d", dbState.SOASerial)
+	}
+	if dbState.LastError == "" {
+		t.Fatal("expected LastError to be persisted even when caller context timed out")
+	}
 }
 
 func ExampleSyncResult() {

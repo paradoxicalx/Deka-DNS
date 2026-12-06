@@ -6,8 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 )
+
+type queryExecutor interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
 
 // InsertNodeMetricsRaw inserts or replaces a 5-second point-in-time node metrics sample.
 func (s *Store) InsertNodeMetricsRaw(ctx context.Context, m NodeMetricsRaw) error {
@@ -68,7 +74,7 @@ func (s *Store) UpsertNodeMetrics5m(ctx context.Context, m NodeMetrics5m) error 
 	return nil
 }
 
-// ListNodeMetricsRaw returns raw 5-second node metrics ordered chronologically.
+// ListNodeMetricsRaw returns the newest raw 5-second node metrics (up to limit) ordered chronologically.
 func (s *Store) ListNodeMetricsRaw(ctx context.Context, fromTS, toTS int64, limit int) ([]NodeMetricsRaw, error) {
 	if limit <= 0 {
 		limit = 1000
@@ -80,7 +86,7 @@ func (s *Store) ListNodeMetricsRaw(ctx context.Context, fromTS, toTS int64, limi
 		`SELECT ts, qps, l1_hit_ratio, unbound_hit_ratio, avg_latency_ms,
 			blocked_count, rrl_drops, servfail_count, dropped_events,
 			cpu_pct, mem_used_mb, mem_total_mb, disk_used_pct
-		 FROM node_metrics_raw`+where+` ORDER BY ts ASC LIMIT ?`,
+		 FROM node_metrics_raw`+where+` ORDER BY ts DESC LIMIT ?`,
 		args...,
 	)
 	if err != nil {
@@ -103,10 +109,11 @@ func (s *Store) ListNodeMetricsRaw(ctx context.Context, fromTS, toTS int64, limi
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate node_metrics_raw: %w", err)
 	}
+	slices.Reverse(out)
 	return out, nil
 }
 
-// ListNodeMetrics5m returns 5-minute node metric buckets ordered chronologically.
+// ListNodeMetrics5m returns the newest 5-minute node metric buckets (up to limit) ordered chronologically.
 func (s *Store) ListNodeMetrics5m(ctx context.Context, fromTS, toTS int64, limit int) ([]NodeMetrics5m, error) {
 	if limit <= 0 {
 		limit = 1000
@@ -117,7 +124,7 @@ func (s *Store) ListNodeMetrics5m(ctx context.Context, fromTS, toTS int64, limit
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT bucket_ts, qps_avg, qps_max, l1_hit_ratio, unbound_hit_ratio, avg_latency_ms,
 			blocked_count, rrl_drops, servfail_count, cpu_pct, mem_used_mb, disk_used_pct
-		 FROM node_metrics_5m`+where+` ORDER BY bucket_ts ASC LIMIT ?`,
+		 FROM node_metrics_5m`+where+` ORDER BY bucket_ts DESC LIMIT ?`,
 		args...,
 	)
 	if err != nil {
@@ -139,6 +146,7 @@ func (s *Store) ListNodeMetrics5m(ctx context.Context, fromTS, toTS int64, limit
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate node_metrics_5m: %w", err)
 	}
+	slices.Reverse(out)
 	return out, nil
 }
 
@@ -186,7 +194,7 @@ func (s *Store) UpsertHourlyRollups(
 	defer func() { _ = tx.Rollback() }()
 
 	if len(domains) > 0 {
-		stmt, err := tx.PrepareContext(ctx,
+		if err := execPreparedTx(ctx, tx,
 			`INSERT INTO domain_hourly_stats (
 				hour_ts, domain, total_count, blocked_count, cache_hit_count, error_count, latency_sum_us
 			) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -196,22 +204,24 @@ func (s *Store) UpsertHourlyRollups(
 				cache_hit_count = cache_hit_count + excluded.cache_hit_count,
 				error_count = error_count + excluded.error_count,
 				latency_sum_us = latency_sum_us + excluded.latency_sum_us`,
-		)
-		if err != nil {
-			return fmt.Errorf("prepare domain_hourly_stats upsert: %w", err)
-		}
-		defer stmt.Close()
-		for _, d := range domains {
-			if _, err := stmt.ExecContext(ctx,
-				d.HourTS, d.Domain, d.TotalCount, d.BlockedCount, d.CacheHitCount, d.ErrorCount, d.LatencySumUs,
-			); err != nil {
-				return fmt.Errorf("upsert domain_hourly_stats (%d,%s): %w", d.HourTS, d.Domain, err)
-			}
+			"domain_hourly_stats",
+			func(stmt *sql.Stmt) error {
+				for _, d := range domains {
+					if _, err := stmt.ExecContext(ctx,
+						d.HourTS, d.Domain, d.TotalCount, d.BlockedCount, d.CacheHitCount, d.ErrorCount, d.LatencySumUs,
+					); err != nil {
+						return fmt.Errorf("upsert domain_hourly_stats (%d,%s): %w", d.HourTS, d.Domain, err)
+					}
+				}
+				return nil
+			},
+		); err != nil {
+			return err
 		}
 	}
 
 	if len(clients) > 0 {
-		stmt, err := tx.PrepareContext(ctx,
+		if err := execPreparedTx(ctx, tx,
 			`INSERT INTO client_hourly_stats (
 				hour_ts, client_ip, subnet_group, total_count, blocked_count, error_count
 			) VALUES (?, ?, ?, ?, ?, ?)
@@ -220,22 +230,24 @@ func (s *Store) UpsertHourlyRollups(
 				total_count = total_count + excluded.total_count,
 				blocked_count = blocked_count + excluded.blocked_count,
 				error_count = error_count + excluded.error_count`,
-		)
-		if err != nil {
-			return fmt.Errorf("prepare client_hourly_stats upsert: %w", err)
-		}
-		defer stmt.Close()
-		for _, c := range clients {
-			if _, err := stmt.ExecContext(ctx,
-				c.HourTS, c.ClientIP, c.SubnetGroup, c.TotalCount, c.BlockedCount, c.ErrorCount,
-			); err != nil {
-				return fmt.Errorf("upsert client_hourly_stats (%d,%s): %w", c.HourTS, c.ClientIP, err)
-			}
+			"client_hourly_stats",
+			func(stmt *sql.Stmt) error {
+				for _, c := range clients {
+					if _, err := stmt.ExecContext(ctx,
+						c.HourTS, c.ClientIP, c.SubnetGroup, c.TotalCount, c.BlockedCount, c.ErrorCount,
+					); err != nil {
+						return fmt.Errorf("upsert client_hourly_stats (%d,%s): %w", c.HourTS, c.ClientIP, err)
+					}
+				}
+				return nil
+			},
+		); err != nil {
+			return err
 		}
 	}
 
 	if len(subnets) > 0 {
-		stmt, err := tx.PrepareContext(ctx,
+		if err := execPreparedTx(ctx, tx,
 			`INSERT INTO subnet_hourly_stats (
 				hour_ts, subnet_group, total_count, blocked_count, error_count
 			) VALUES (?, ?, ?, ?, ?)
@@ -243,38 +255,42 @@ func (s *Store) UpsertHourlyRollups(
 				total_count = total_count + excluded.total_count,
 				blocked_count = blocked_count + excluded.blocked_count,
 				error_count = error_count + excluded.error_count`,
-		)
-		if err != nil {
-			return fmt.Errorf("prepare subnet_hourly_stats upsert: %w", err)
-		}
-		defer stmt.Close()
-		for _, sn := range subnets {
-			if _, err := stmt.ExecContext(ctx,
-				sn.HourTS, sn.SubnetGroup, sn.TotalCount, sn.BlockedCount, sn.ErrorCount,
-			); err != nil {
-				return fmt.Errorf("upsert subnet_hourly_stats (%d,%s): %w", sn.HourTS, sn.SubnetGroup, err)
-			}
+			"subnet_hourly_stats",
+			func(stmt *sql.Stmt) error {
+				for _, sn := range subnets {
+					if _, err := stmt.ExecContext(ctx,
+						sn.HourTS, sn.SubnetGroup, sn.TotalCount, sn.BlockedCount, sn.ErrorCount,
+					); err != nil {
+						return fmt.Errorf("upsert subnet_hourly_stats (%d,%s): %w", sn.HourTS, sn.SubnetGroup, err)
+					}
+				}
+				return nil
+			},
+		); err != nil {
+			return err
 		}
 	}
 
 	if len(qtypes) > 0 {
-		stmt, err := tx.PrepareContext(ctx,
+		if err := execPreparedTx(ctx, tx,
 			`INSERT INTO qtype_hourly_stats (
 				hour_ts, qtype, rcode, total_count
 			) VALUES (?, ?, ?, ?)
 			ON CONFLICT(hour_ts, qtype, rcode) DO UPDATE SET
 				total_count = total_count + excluded.total_count`,
-		)
-		if err != nil {
-			return fmt.Errorf("prepare qtype_hourly_stats upsert: %w", err)
-		}
-		defer stmt.Close()
-		for _, q := range qtypes {
-			if _, err := stmt.ExecContext(ctx,
-				q.HourTS, q.QType, q.Rcode, q.TotalCount,
-			); err != nil {
-				return fmt.Errorf("upsert qtype_hourly_stats (%d,%s,%s): %w", q.HourTS, q.QType, q.Rcode, err)
-			}
+			"qtype_hourly_stats",
+			func(stmt *sql.Stmt) error {
+				for _, q := range qtypes {
+					if _, err := stmt.ExecContext(ctx,
+						q.HourTS, q.QType, q.Rcode, q.TotalCount,
+					); err != nil {
+						return fmt.Errorf("upsert qtype_hourly_stats (%d,%s,%s): %w", q.HourTS, q.QType, q.Rcode, err)
+					}
+				}
+				return nil
+			},
+		); err != nil {
+			return err
 		}
 	}
 
@@ -338,10 +354,16 @@ func (s *Store) QueryTelemetrySummary(ctx context.Context, fromTS, toTS int64, t
 		HourlySeries:      make([]TelemetryHourlyPoint, 0),
 	}
 
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return TelemetrySummary{}, fmt.Errorf("begin summary read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	where, args := buildHourRangeWhere("hour_ts", fromTS, toTS)
 
 	var latencySumUs int64
-	if err := s.db.QueryRowContext(ctx,
+	if err := tx.QueryRowContext(ctx,
 		`SELECT
 			COALESCE(SUM(total_count), 0),
 			COALESCE(SUM(blocked_count), 0),
@@ -365,7 +387,7 @@ func (s *Store) QueryTelemetrySummary(ctx context.Context, fromTS, toTS int64, t
 		summary.AvgLatencyMs = float64(latencySumUs) / float64(summary.TotalQueries) / 1000.0
 	}
 
-	if err := s.db.QueryRowContext(ctx,
+	if err := tx.QueryRowContext(ctx,
 		`SELECT COUNT(DISTINCT client_ip) FROM client_hourly_stats`+where,
 		args...,
 	).Scan(&summary.UniqueClients); err != nil {
@@ -373,7 +395,7 @@ func (s *Store) QueryTelemetrySummary(ctx context.Context, fromTS, toTS int64, t
 	}
 
 	topDomainArgs := append(append([]any(nil), args...), topLimit)
-	topDomains, err := s.queryGroupedDomainStats(ctx,
+	topDomains, err := queryGroupedDomainStats(ctx, tx,
 		`SELECT 0, domain, SUM(total_count), SUM(blocked_count), SUM(cache_hit_count), SUM(error_count), SUM(latency_sum_us)
 		 FROM domain_hourly_stats`+where+` GROUP BY domain ORDER BY SUM(total_count) DESC, domain ASC LIMIT ?`,
 		topDomainArgs...,
@@ -383,7 +405,7 @@ func (s *Store) QueryTelemetrySummary(ctx context.Context, fromTS, toTS int64, t
 	}
 	summary.TopDomains = topDomains
 
-	topBlocked, err := s.queryGroupedDomainStats(ctx,
+	topBlocked, err := queryGroupedDomainStats(ctx, tx,
 		`SELECT 0, domain, SUM(total_count), SUM(blocked_count), SUM(cache_hit_count), SUM(error_count), SUM(latency_sum_us)
 		 FROM domain_hourly_stats`+where+` GROUP BY domain HAVING SUM(blocked_count) > 0 ORDER BY SUM(blocked_count) DESC, domain ASC LIMIT ?`,
 		topDomainArgs...,
@@ -393,7 +415,7 @@ func (s *Store) QueryTelemetrySummary(ctx context.Context, fromTS, toTS int64, t
 	}
 	summary.TopBlockedDomains = topBlocked
 
-	clientRows, err := s.db.QueryContext(ctx,
+	clientRows, err := tx.QueryContext(ctx,
 		`SELECT 0, client_ip, MAX(subnet_group), SUM(total_count), SUM(blocked_count), SUM(error_count)
 		 FROM client_hourly_stats`+where+` GROUP BY client_ip ORDER BY SUM(total_count) DESC, client_ip ASC LIMIT ?`,
 		topDomainArgs...,
@@ -413,7 +435,7 @@ func (s *Store) QueryTelemetrySummary(ctx context.Context, fromTS, toTS int64, t
 		return TelemetrySummary{}, fmt.Errorf("iterate top clients: %w", err)
 	}
 
-	subnetRows, err := s.db.QueryContext(ctx,
+	subnetRows, err := tx.QueryContext(ctx,
 		`SELECT 0, subnet_group, SUM(total_count), SUM(blocked_count), SUM(error_count)
 		 FROM subnet_hourly_stats`+where+` GROUP BY subnet_group ORDER BY SUM(total_count) DESC, subnet_group ASC LIMIT ?`,
 		topDomainArgs...,
@@ -433,7 +455,7 @@ func (s *Store) QueryTelemetrySummary(ctx context.Context, fromTS, toTS int64, t
 		return TelemetrySummary{}, fmt.Errorf("iterate top subnets: %w", err)
 	}
 
-	qtypeRows, err := s.db.QueryContext(ctx,
+	qtypeRows, err := tx.QueryContext(ctx,
 		`SELECT 0, qtype, rcode, SUM(total_count)
 		 FROM qtype_hourly_stats`+where+` GROUP BY qtype, rcode ORDER BY SUM(total_count) DESC, qtype ASC, rcode ASC`,
 		args...,
@@ -453,7 +475,7 @@ func (s *Store) QueryTelemetrySummary(ctx context.Context, fromTS, toTS int64, t
 		return TelemetrySummary{}, fmt.Errorf("iterate qtype breakdown: %w", err)
 	}
 
-	seriesRows, err := s.db.QueryContext(ctx,
+	seriesRows, err := tx.QueryContext(ctx,
 		`SELECT hour_ts, SUM(total_count), SUM(blocked_count), SUM(cache_hit_count), SUM(error_count), SUM(latency_sum_us)
 		 FROM domain_hourly_stats`+where+` GROUP BY hour_ts ORDER BY hour_ts ASC`,
 		args...,
@@ -492,7 +514,7 @@ func (s *Store) ListDomainRollups(
 	}
 
 	clauses, args := buildHourRangeClauses("hour_ts", fromTS, toTS)
-	if trimmed := strings.ToLower(strings.TrimSpace(search)); trimmed != "" {
+	if trimmed := normalizeDomainName(search); trimmed != "" {
 		clauses = append(clauses, `domain LIKE ? ESCAPE '\'`)
 		args = append(args, domainLikePattern(trimmed))
 	}
@@ -512,7 +534,7 @@ func (s *Store) ListDomainRollups(
 	query := `SELECT 0, domain, SUM(total_count), SUM(blocked_count), SUM(cache_hit_count), SUM(error_count), SUM(latency_sum_us)
 		 FROM domain_hourly_stats` + where + ` GROUP BY domain` + having + orderBy + ` LIMIT ? OFFSET ?`
 
-	return s.queryGroupedDomainStats(ctx, query, args...)
+	return queryGroupedDomainStats(ctx, s.db, query, args...)
 }
 
 // GetDomainDrilldown returns hourly history, top clients, qtype breakdown, and recent raw hits for a single domain.
@@ -530,6 +552,12 @@ func (s *Store) GetDomainDrilldown(ctx context.Context, domain string, fromTS, t
 		RecentEvents: make([]QueryEventRow, 0),
 	}
 
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return DomainDrilldown{}, fmt.Errorf("begin drilldown read tx %q: %w", norm, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	hClauses := []string{"domain = ?"}
 	hArgs := []any{norm}
 	rangeClauses, rangeArgs := buildHourRangeClauses("hour_ts", fromTS, toTS)
@@ -537,7 +565,7 @@ func (s *Store) GetDomainDrilldown(ctx context.Context, domain string, fromTS, t
 	hArgs = append(hArgs, rangeArgs...)
 	hWhere := " WHERE " + strings.Join(hClauses, " AND ")
 
-	hourly, err := s.queryGroupedDomainStats(ctx,
+	hourly, err := queryGroupedDomainStats(ctx, tx,
 		`SELECT hour_ts, domain, total_count, blocked_count, cache_hit_count, error_count, latency_sum_us
 		 FROM domain_hourly_stats`+hWhere+` ORDER BY hour_ts ASC`,
 		hArgs...,
@@ -566,7 +594,7 @@ func (s *Store) GetDomainDrilldown(ctx context.Context, domain string, fromTS, t
 	rArgs = append(rArgs, tsArgs...)
 	rWhere := " WHERE " + strings.Join(rClauses, " AND ")
 
-	clientRows, err := s.db.QueryContext(ctx,
+	clientRows, err := tx.QueryContext(ctx,
 		`SELECT 0, client_ip, MAX(subnet_group), COUNT(*),
 			SUM(CASE WHEN `+blockedActionSQL()+` THEN 1 ELSE 0 END),
 			SUM(CASE WHEN rcode IN ('SERVFAIL', 'REFUSED') THEN 1 ELSE 0 END)
@@ -588,7 +616,7 @@ func (s *Store) GetDomainDrilldown(ctx context.Context, domain string, fromTS, t
 		return DomainDrilldown{}, fmt.Errorf("iterate drilldown clients: %w", err)
 	}
 
-	qtypeRows, err := s.db.QueryContext(ctx,
+	qtypeRows, err := tx.QueryContext(ctx,
 		`SELECT 0, qtype, rcode, COUNT(*)
 		 FROM query_events`+rWhere+` GROUP BY qtype, rcode ORDER BY COUNT(*) DESC, qtype ASC, rcode ASC`,
 		rArgs...,
@@ -609,7 +637,7 @@ func (s *Store) GetDomainDrilldown(ctx context.Context, domain string, fromTS, t
 	}
 
 	recentArgs := append(append([]any(nil), rArgs...), rawLimit)
-	recent, err := s.scanQueryEvents(ctx,
+	recent, err := scanQueryEvents(ctx, tx,
 		`SELECT id, ts, client_ip, subnet_group, domain, qtype, rcode, action, rule_source, latency_us, cache_hit
 		 FROM query_events`+rWhere+` ORDER BY ts DESC, id DESC LIMIT ?`,
 		recentArgs...,
@@ -676,13 +704,19 @@ func (s *Store) QueryRawEvents(ctx context.Context, filter TelemetryQueryFilter)
 		where = " WHERE " + strings.Join(clauses, " AND ")
 	}
 
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, fmt.Errorf("begin query raw events read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var total int
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM query_events"+where, args...).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM query_events"+where, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count raw query_events: %w", err)
 	}
 
 	qArgs := append(append([]any(nil), args...), limit, offset)
-	rows, err := s.scanQueryEvents(ctx,
+	rows, err := scanQueryEvents(ctx, tx,
 		`SELECT id, ts, client_ip, subnet_group, domain, qtype, rcode, action, rule_source, latency_us, cache_hit
 		 FROM query_events`+where+` ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`,
 		qArgs...,
@@ -944,8 +978,17 @@ func (s *Store) AckAlertEvent(ctx context.Context, id, actor string, ackedAt int
 	return nil
 }
 
-func (s *Store) queryGroupedDomainStats(ctx context.Context, query string, args ...any) ([]DomainHourlyStat, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+func execPreparedTx(ctx context.Context, tx *sql.Tx, query, table string, fn func(*sql.Stmt) error) error {
+	stmt, err := tx.PrepareContext(ctx, query)
+	if err != nil {
+		return fmt.Errorf("prepare %s upsert: %w", table, err)
+	}
+	defer stmt.Close()
+	return fn(stmt)
+}
+
+func queryGroupedDomainStats(ctx context.Context, q queryExecutor, query string, args ...any) ([]DomainHourlyStat, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -968,8 +1011,8 @@ func (s *Store) queryGroupedDomainStats(ctx context.Context, query string, args 
 	return out, nil
 }
 
-func (s *Store) scanQueryEvents(ctx context.Context, query string, args ...any) ([]QueryEventRow, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+func scanQueryEvents(ctx context.Context, q queryExecutor, query string, args ...any) ([]QueryEventRow, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1089,5 +1132,5 @@ func domainLikePattern(pattern string) string {
 }
 
 func blockedActionSQL() string {
-	return `(action IN ('block', 'blocked', 'block_page_redirect', 'nx_domain', 'no_data', 'cname_block') OR rule_source IN ('komdigi', 'custom_blocklist'))`
+	return `(action IN ('block', 'blocked', 'block_page_redirect', 'nx_domain', 'no_data', 'cname_block', 'cname') OR rule_source IN ('komdigi', 'komdigi_rpz', 'custom_blocklist', 'custom'))`
 }

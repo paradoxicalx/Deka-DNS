@@ -190,8 +190,8 @@ func TestUpsertHourlyRollupsAdditiveAndExplorer(t *testing.T) {
 		t.Fatalf("unexpected top subnets: %+v", summary.TopSubnets)
 	}
 
-	// ListDomainRollups search & onlyBlocked
-	listAll, err := st.ListDomainRollups(ctx, h1, h2, "example", false, 10, 0)
+	// ListDomainRollups search (including trailing dot / uppercase normalization) & onlyBlocked
+	listAll, err := st.ListDomainRollups(ctx, h1, h2, "EXAMPLE.COM.", false, 10, 0)
 	if err != nil || len(listAll) != 1 || listAll[0].TotalCount != 16 {
 		t.Fatalf("unexpected ListDomainRollups search: %+v err=%v", listAll, err)
 	}
@@ -457,5 +457,93 @@ func TestAlertEventsCRUDAndAck(t *testing.T) {
 	allList, err := st.ListAlertEvents(ctx, "", 10)
 	if err != nil || len(allList) != 1 || allList[0].AckedBy != "admin" || allList[0].ResolvedAt != 1700000200 {
 		t.Fatalf("unexpected alert list: %+v err=%v", allList, err)
+	}
+}
+
+func TestListNodeMetricsReturnsNewestInAscendingOrder(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "newest-metrics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	for i := 0; i < 10; i++ {
+		if err := st.InsertNodeMetricsRaw(ctx, NodeMetricsRaw{
+			TS:  int64(1000 + i*5),
+			QPS: float64(10 + i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.UpsertNodeMetrics5m(ctx, NodeMetrics5m{
+			BucketTS: int64((i + 1) * 300),
+			QPSAvg:   float64(20 + i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rawSeries, err := st.ListNodeMetrics(ctx, 1000, 1100, "raw", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawSeries.Raw) != 4 {
+		t.Fatalf("expected 4 raw metrics, got %d", len(rawSeries.Raw))
+	}
+	// Newest 4 of [1000..1045 step 5] are 1030, 1035, 1040, 1045 in ascending order.
+	wantRawTS := []int64{1030, 1035, 1040, 1045}
+	for i, want := range wantRawTS {
+		if rawSeries.Raw[i].TS != want {
+			t.Fatalf("raw[%d].TS = %d, want %d (all=%+v)", i, rawSeries.Raw[i].TS, want, rawSeries.Raw)
+		}
+	}
+
+	rollupSeries, err := st.ListNodeMetrics(ctx, 300, 3000, "5m", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rollupSeries.Rollup5m) != 4 {
+		t.Fatalf("expected 4 5m metrics, got %d", len(rollupSeries.Rollup5m))
+	}
+	want5mTS := []int64{2100, 2400, 2700, 3000}
+	for i, want := range want5mTS {
+		if rollupSeries.Rollup5m[i].BucketTS != want {
+			t.Fatalf("5m[%d].BucketTS = %d, want %d (all=%+v)", i, rollupSeries.Rollup5m[i].BucketTS, want, rollupSeries.Rollup5m)
+		}
+	}
+}
+
+func TestBlockedActionSQLMatchesEdgeRuleSourcesAndCname(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "blocked-variants.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	events := []QueryEventRow{
+		{TS: 1001, ClientIP: "10.0.0.1", Domain: "allowed.test", QType: "A", Rcode: "NOERROR", Action: "allow", RuleSource: ""},
+		{TS: 1002, ClientIP: "10.0.0.2", Domain: "komdigi-rpz.test", QType: "A", Rcode: "NOERROR", Action: "block_page", RuleSource: "komdigi_rpz"},
+		{TS: 1003, ClientIP: "10.0.0.3", Domain: "custom-src.test", QType: "A", Rcode: "NXDOMAIN", Action: "nxdomain", RuleSource: "custom"},
+		{TS: 1004, ClientIP: "10.0.0.4", Domain: "cname-act.test", QType: "A", Rcode: "NOERROR", Action: "cname", RuleSource: ""},
+	}
+	if err := st.InsertQueryEventsBatch(ctx, events); err != nil {
+		t.Fatal(err)
+	}
+
+	blocked, total, err := st.QueryRawEvents(ctx, TelemetryQueryFilter{OnlyBlocked: true, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 3 || len(blocked) != 3 {
+		t.Fatalf("expected 3 blocked events (komdigi_rpz, custom, cname), got total=%d rows=%+v", total, blocked)
+	}
+
+	dd, err := st.GetDomainDrilldown(ctx, "komdigi-rpz.test", 1000, 1010, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dd.TopClients) != 1 || dd.TopClients[0].BlockedCount != 1 {
+		t.Fatalf("expected drilldown blocked_count=1 for komdigi_rpz, got %+v", dd.TopClients)
 	}
 }

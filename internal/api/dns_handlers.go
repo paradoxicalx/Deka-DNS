@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"runtime"
 	"sort"
@@ -878,54 +877,5 @@ func (s *Server) callPeerJSON(
 	body []byte,
 	out any,
 ) error {
-	host := cleanPeerHost(peer.AdvertiseAddr)
-	if host == "" {
-		return fmt.Errorf("peer %q has empty advertise_addr", peer.NodeID)
-	}
-
-	tr, err := s.peerTransport(peer.NodeID)
-	if err != nil {
-		return err
-	}
-
-	u := &url.URL{
-		Scheme: "https",
-		Host:   host,
-		Path:   apiPath,
-	}
-	var bodyReader io.Reader
-	if body != nil {
-		bodyReader = bytes.NewReader(body)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), bodyReader)
-	if err != nil {
-		return err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	auth.SignActorHeaders(req.Header, s.tm.Secret(), claims, time.Now())
-
-	client := &http.Client{
-		Transport: tr,
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return &peerHTTPError{
-			Status: resp.StatusCode,
-			Body:   strings.TrimSpace(string(errBody)),
-		}
-	}
-	if out != nil {
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out); err != nil {
-			return fmt.Errorf("decode peer response %s: %w", apiPath, err)
-		}
-	}
-	return nil
+	return s.callPeerJSONWithLimit(ctx, peer, claims, method, apiPath, nil, body, out, 8<<20)
 }

@@ -356,7 +356,13 @@ func (s *Server) handleClusterTelemetryDomains(w http.ResponseWriter, r *http.Re
 
 	perNode, unreachable := fanoutPeers(ctx, s, peers, func(peerCtx context.Context, p store.Peer) ([]store.DomainHourlyStat, error) {
 		if p.NodeID == s.mgr.SelfID() {
+			if fetchLimit > maxTelemetryLimit {
+				return s.fetchLocalDomainsChunked(peerCtx, fromTS, toTS, search, onlyBlocked, fetchLimit)
+			}
 			return s.store.ListDomainRollups(peerCtx, fromTS, toTS, search, onlyBlocked, fetchLimit, 0)
+		}
+		if fetchLimit > maxTelemetryLimit {
+			return s.fetchRemoteDomainsChunked(peerCtx, p, claims, fromTS, toTS, search, onlyBlocked, fetchLimit)
 		}
 		var res DomainRollupsResponse
 		if err := s.callPeerJSONWithQuery(peerCtx, p, claims, http.MethodGet, "/api/v1/local/telemetry/domains", peerQuery, nil, &res); err != nil {
@@ -474,6 +480,19 @@ func (s *Server) handleClusterTelemetryQueries(w http.ResponseWriter, r *http.Re
 				Queries: annotated,
 			}, nil
 		}
+		if fetchLimit > maxTelemetryLimit {
+			rows, total, err := s.fetchRemoteQueriesChunked(peerCtx, p, claims, localFilter)
+			if err != nil {
+				return LocalQueriesResponse{}, err
+			}
+			return LocalQueriesResponse{
+				NodeID:  p.NodeID,
+				Total:   total,
+				Limit:   localFilter.Limit,
+				Offset:  0,
+				Queries: rows,
+			}, nil
+		}
 		var res LocalQueriesResponse
 		if err := s.callPeerJSONWithQuery(peerCtx, p, claims, http.MethodGet, "/api/v1/local/telemetry/queries", peerQuery, nil, &res); err != nil {
 			return LocalQueriesResponse{}, err
@@ -574,31 +593,12 @@ func (s *Server) handleClusterTelemetryExport(w http.ResponseWriter, r *http.Req
 	if scope == "domains" {
 		search := firstNonEmpty(q.Get("search"), q.Get("q"), filter.Domain)
 		fetchLimit := min(filter.Offset+filter.Limit, maxExportLimit)
-		peerQuery := url.Values{}
-		if filter.FromTS > 0 {
-			peerQuery.Set("from", strconv.FormatInt(filter.FromTS, 10))
-		}
-		if filter.ToTS > 0 {
-			peerQuery.Set("to", strconv.FormatInt(filter.ToTS, 10))
-		}
-		if strings.TrimSpace(search) != "" {
-			peerQuery.Set("search", search)
-		}
-		if filter.OnlyBlocked {
-			peerQuery.Set("only_blocked", "true")
-		}
-		peerQuery.Set("limit", strconv.Itoa(fetchLimit))
-		peerQuery.Set("offset", "0")
 
 		perNode, unreachable := fanoutPeers(ctx, s, peers, func(peerCtx context.Context, p store.Peer) ([]store.DomainHourlyStat, error) {
 			if p.NodeID == s.mgr.SelfID() {
 				return s.fetchLocalDomainsChunked(peerCtx, filter.FromTS, filter.ToTS, search, filter.OnlyBlocked, fetchLimit)
 			}
-			var res DomainRollupsResponse
-			if err := s.callPeerJSONWithQuery(peerCtx, p, claims, http.MethodGet, "/api/v1/local/telemetry/domains", peerQuery, nil, &res); err != nil {
-				return nil, err
-			}
-			return res.Domains, nil
+			return s.fetchRemoteDomainsChunked(peerCtx, p, claims, filter.FromTS, filter.ToTS, search, filter.OnlyBlocked, fetchLimit)
 		})
 
 		merged := mergeDomainRollups(perNode, filter.OnlyBlocked)
@@ -626,7 +626,8 @@ func (s *Server) handleClusterTelemetryExport(w http.ResponseWriter, r *http.Req
 		if p.NodeID == s.mgr.SelfID() {
 			return s.fetchLocalQueriesChunked(peerCtx, localFilter)
 		}
-		return s.fetchRemoteQueriesChunked(peerCtx, p, claims, localFilter)
+		rows, _, err := s.fetchRemoteQueriesChunked(peerCtx, p, claims, localFilter)
+		return rows, err
 	})
 
 	allRows := make([]NodeQueryEventRow, 0)
@@ -942,6 +943,23 @@ func (s *Server) callPeerJSONWithQuery(
 	body []byte,
 	out any,
 ) error {
+	return s.callPeerJSONWithLimit(ctx, peer, claims, method, apiPath, query, body, out, 16<<20)
+}
+
+func (s *Server) callPeerJSONWithLimit(
+	ctx context.Context,
+	peer store.Peer,
+	claims auth.Claims,
+	method string,
+	apiPath string,
+	query url.Values,
+	body []byte,
+	out any,
+	maxRespBytes int64,
+) error {
+	if maxRespBytes <= 0 {
+		maxRespBytes = 16 << 20
+	}
 	host := cleanPeerHost(peer.AdvertiseAddr)
 	if host == "" {
 		return fmt.Errorf("peer %q has empty advertise_addr", peer.NodeID)
@@ -989,7 +1007,7 @@ func (s *Server) callPeerJSONWithQuery(
 		}
 	}
 	if out != nil {
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out); err != nil {
+		if err := json.NewDecoder(io.LimitReader(resp.Body, maxRespBytes)).Decode(out); err != nil {
 			return fmt.Errorf("decode peer response %s: %w", apiPath, err)
 		}
 	}
@@ -1065,6 +1083,48 @@ func (s *Server) fetchLocalDomainsChunked(ctx context.Context, fromTS, toTS int6
 	return out, nil
 }
 
+func (s *Server) fetchRemoteDomainsChunked(
+	ctx context.Context,
+	peer store.Peer,
+	claims auth.Claims,
+	fromTS, toTS int64,
+	search string,
+	onlyBlocked bool,
+	maxRows int,
+) ([]store.DomainHourlyStat, error) {
+	out := make([]store.DomainHourlyStat, 0)
+	offset := 0
+	for len(out) < maxRows {
+		chunkLim := min(exportChunkSize, maxRows-len(out))
+		peerQuery := url.Values{}
+		if fromTS > 0 {
+			peerQuery.Set("from", strconv.FormatInt(fromTS, 10))
+		}
+		if toTS > 0 {
+			peerQuery.Set("to", strconv.FormatInt(toTS, 10))
+		}
+		if strings.TrimSpace(search) != "" {
+			peerQuery.Set("search", search)
+		}
+		if onlyBlocked {
+			peerQuery.Set("only_blocked", "true")
+		}
+		peerQuery.Set("limit", strconv.Itoa(chunkLim))
+		peerQuery.Set("offset", strconv.Itoa(offset))
+
+		var res DomainRollupsResponse
+		if err := s.callPeerJSONWithQuery(ctx, peer, claims, http.MethodGet, "/api/v1/local/telemetry/domains", peerQuery, nil, &res); err != nil {
+			return nil, err
+		}
+		out = append(out, res.Domains...)
+		if len(res.Domains) < chunkLim {
+			break
+		}
+		offset += len(res.Domains)
+	}
+	return out, nil
+}
+
 func (s *Server) fetchLocalQueriesChunked(ctx context.Context, filter store.TelemetryQueryFilter) ([]NodeQueryEventRow, error) {
 	selfID := s.mgr.SelfID()
 	out := make([]NodeQueryEventRow, 0)
@@ -1090,8 +1150,10 @@ func (s *Server) fetchLocalQueriesChunked(ctx context.Context, filter store.Tele
 	return out, nil
 }
 
-func (s *Server) fetchRemoteQueriesChunked(ctx context.Context, peer store.Peer, claims auth.Claims, filter store.TelemetryQueryFilter) ([]NodeQueryEventRow, error) {
+func (s *Server) fetchRemoteQueriesChunked(ctx context.Context, peer store.Peer, claims auth.Claims, filter store.TelemetryQueryFilter) ([]NodeQueryEventRow, int, error) {
 	out := make([]NodeQueryEventRow, 0)
+	total := 0
+	first := true
 	remaining := filter.Limit
 	offset := filter.Offset
 	for remaining > 0 {
@@ -1100,7 +1162,11 @@ func (s *Server) fetchRemoteQueriesChunked(ctx context.Context, peer store.Peer,
 		chunkFilter.Offset = offset
 		var res LocalQueriesResponse
 		if err := s.callPeerJSONWithQuery(ctx, peer, claims, http.MethodGet, "/api/v1/local/telemetry/queries", buildTelemetryFilterQuery(chunkFilter), nil, &res); err != nil {
-			return nil, err
+			return nil, 0, err
+		}
+		if first {
+			total = res.Total
+			first = false
 		}
 		for i := range res.Queries {
 			if res.Queries[i].NodeID == "" {
@@ -1114,7 +1180,7 @@ func (s *Server) fetchRemoteQueriesChunked(ctx context.Context, peer store.Peer,
 		offset += len(res.Queries)
 		remaining -= len(res.Queries)
 	}
-	return out, nil
+	return out, total, nil
 }
 
 func streamLocalQueriesCSV(

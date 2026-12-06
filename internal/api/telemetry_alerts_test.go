@@ -7,6 +7,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -268,6 +269,15 @@ func TestTelemetryNilServicesGracefulDegradeAnd503(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := env.st1.UpsertNodeMetrics5m(ctx, store.NodeMetrics5m{
+		BucketTS:     hour,
+		QPSAvg:       110.2,
+		QPSMax:       140.0,
+		L1HitRatio:   0.8,
+		AvgLatencyMs: 2.5,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := env.st1.UpsertHourlyRollups(ctx,
 		[]store.DomainHourlyStat{{HourTS: hour, Domain: "example.com", TotalCount: 10, CacheHitCount: 7, LatencySumUs: 25000}},
 		[]store.ClientHourlyStat{{HourTS: hour, ClientIP: "10.0.0.10", SubnetGroup: "pppoe-a", TotalCount: 10}},
@@ -289,6 +299,19 @@ func TestTelemetryNilServicesGracefulDegradeAnd503(t *testing.T) {
 	resp.Body.Close()
 	if len(metricsResp.Raw) != 1 || metricsResp.Latest != nil {
 		t.Fatalf("unexpected metrics response: %+v", metricsResp)
+	}
+
+	resp, err = env.viewer.Get("https://" + env.addr1 + "/api/v1/local/metrics?resolution=5m")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /local/metrics?resolution=5m: status=%v err=%v", resp, err)
+	}
+	var metrics5m LocalMetricsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&metrics5m); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if metrics5m.Resolution != "5m" || len(metrics5m.Rollup5m) != 1 || metrics5m.Rollup5m[0].QPSMax != 140.0 {
+		t.Fatalf("unexpected 5m metrics response: %+v", metrics5m)
 	}
 
 	resp, err = env.viewer.Get("https://" + env.addr1 + "/api/v1/local/telemetry/summary")
@@ -590,6 +613,24 @@ func TestTelemetryExplorerMergeDrilldownCSVExportAndLiveWS(t *testing.T) {
 		t.Fatalf("unexpected JSON export response: %+v", jsonExport)
 	}
 
+	// Cluster domains CSV export.
+	resp, err = env.viewer.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/export?scope=domains&format=csv")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /cluster/telemetry/export?scope=domains&format=csv: status=%v err=%v", resp, err)
+	}
+	domCSVBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/csv") {
+		t.Fatalf("expected text/csv for domain export, got %q", resp.Header.Get("Content-Type"))
+	}
+	domRecs, err := csv.NewReader(bytes.NewReader(domCSVBytes)).ReadAll()
+	if err != nil {
+		t.Fatalf("parse domains CSV: %v", err)
+	}
+	if len(domRecs) != 5 || domRecs[0][0] != "domain" { // header + 4 unique merged domains
+		t.Fatalf("unexpected domain CSV rows: %+v", domRecs)
+	}
+
 	// 6. Live WebSocket stream: cross-origin rejected, invalid CIDR rejected, filtered streaming + pause/resume + proxy.
 	wsDialer := websocket.Dialer{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
@@ -842,6 +883,20 @@ func TestTelemetryQuickActionAndAlertsAPI(t *testing.T) {
 		t.Fatalf("expected unreachable=[n3], got %+v", clAlerts.Unreachable)
 	}
 
+	// Local alerts listing on n1.
+	resp, err = env.viewer.Get("https://" + env.addr1 + "/api/v1/local/alerts?status=firing")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /local/alerts failed: status=%v err=%v", resp, err)
+	}
+	var localAlerts LocalAlertsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&localAlerts); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if localAlerts.NodeID != "n1" || len(localAlerts.Alerts) != 1 || localAlerts.Alerts[0].ID != "al-n1" {
+		t.Fatalf("unexpected local alerts response: %+v", localAlerts)
+	}
+
 	// Local ack on n1.
 	resp, err = env.op.Post("https://"+env.addr1+"/api/v1/local/alerts/ack/al-n1", "application/json", nil)
 	if err != nil || resp.StatusCode != http.StatusOK {
@@ -936,6 +991,166 @@ func TestTelemetryQuickActionAndAlertsAPI(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("expected 502 when webhook dispatch fails, got %d", resp.StatusCode)
+	}
+
+	// Saved webhooks policy resolution: test specific target_id and all enabled targets.
+	dispSaved := &mockAlertDispatcher{}
+	env.srv1.SetTelemetryServices(&TelemetryServices{Dispatcher: dispSaved})
+	savedWebhooks := `[
+		{"id":"wh-1","name":"Primary","type":"generic_json","url":"https://hooks.example.test/1","enabled":true,"min_severity":"warning"},
+		{"id":"wh-2","name":"Secondary","type":"discord","url":"https://hooks.example.test/2","enabled":true,"min_severity":"critical"},
+		{"id":"wh-off","name":"Disabled","type":"slack","url":"https://hooks.example.test/off","enabled":false,"min_severity":"info"}
+	]`
+	if err := env.st1.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key:            alerts.PolicyKeyWebhooks,
+		PayloadJSON:    savedWebhooks,
+		Version:        10,
+		UpdatedLamport: 10,
+		UpdatedBy:      "n1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err = env.op.Post("https://"+env.addr1+"/api/v1/cluster/alerts/test-webhook", "application/json",
+		strings.NewReader(`{"target_id":"wh-1"}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("test-webhook target_id=wh-1 failed: status=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+	if got := dispSaved.snapshot(); len(got) != 1 || got[0].Target.ID != "wh-1" {
+		t.Fatalf("expected only wh-1 dispatched, got %+v", got)
+	}
+
+	resp, err = env.op.Post("https://"+env.addr1+"/api/v1/cluster/alerts/test-webhook", "application/json", strings.NewReader(`{}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("test-webhook empty body failed: status=%v err=%v", resp, err)
+	}
+	var allTestResp WebhookTestResponse
+	_ = json.NewDecoder(resp.Body).Decode(&allTestResp)
+	resp.Body.Close()
+	if !allTestResp.OK || len(allTestResp.Results) != 2 {
+		t.Fatalf("expected 2 enabled webhook test results, got %+v", allTestResp)
+	}
+	if got := dispSaved.snapshot(); len(got) != 3 { // 1 + 2 enabled (wh-off skipped)
+		t.Fatalf("expected 3 total dispatches (skipping disabled wh-off), got %d", len(got))
+	}
+}
+
+func TestTelemetryClusterRemotePaginationOver1000(t *testing.T) {
+	env := setupTelemetryClusterEnv(t)
+	ctx := env.ctx
+	hour := int64(1700002000)
+
+	const (
+		n1Count = 50
+		n2Count = 1200
+		total   = n1Count + n2Count
+	)
+
+	n1Domains := make([]store.DomainHourlyStat, 0, n1Count)
+	n1Queries := make([]store.QueryEventRow, 0, n1Count)
+	for i := 0; i < n1Count; i++ {
+		dom := fmt.Sprintf("n1-%04d.example.test", i)
+		n1Domains = append(n1Domains, store.DomainHourlyStat{
+			HourTS:     hour,
+			Domain:     dom,
+			TotalCount: int64(2000 - i),
+		})
+		n1Queries = append(n1Queries, store.QueryEventRow{
+			TS:       hour + int64(2000-i),
+			ClientIP: "10.1.0.1",
+			Domain:   dom,
+			QType:    "A",
+			Rcode:    "NOERROR",
+			Action:   "allow",
+		})
+	}
+	if err := env.st1.UpsertHourlyRollups(ctx, n1Domains, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st1.InsertQueryEventsBatch(ctx, n1Queries); err != nil {
+		t.Fatal(err)
+	}
+
+	n2Domains := make([]store.DomainHourlyStat, 0, n2Count)
+	n2Queries := make([]store.QueryEventRow, 0, n2Count)
+	for i := 0; i < n2Count; i++ {
+		dom := fmt.Sprintf("n2-%04d.example.test", i)
+		n2Domains = append(n2Domains, store.DomainHourlyStat{
+			HourTS:     hour,
+			Domain:     dom,
+			TotalCount: int64(1500 - i),
+		})
+		n2Queries = append(n2Queries, store.QueryEventRow{
+			TS:       hour + int64(1500-i),
+			ClientIP: "10.2.0.1",
+			Domain:   dom,
+			QType:    "A",
+			Rcode:    "NOERROR",
+			Action:   "allow",
+		})
+	}
+	if err := env.st2.UpsertHourlyRollups(ctx, n2Domains, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st2.InsertQueryEventsBatch(ctx, n2Queries); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Export domains across cluster with limit=5000: must not truncate remote n2 at 1000!
+	resp, err := env.viewer.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/export?scope=domains&format=json&limit=5000")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /cluster/telemetry/export?scope=domains: status=%v err=%v", resp, err)
+	}
+	var expDomains ClusterExportDomainsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&expDomains); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if len(expDomains.Rows) != total {
+		t.Fatalf("expected %d merged exported domains (no 1000-row remote clamp), got %d", total, len(expDomains.Rows))
+	}
+
+	// 2. Paginated /cluster/telemetry/domains with offset=900&limit=350 (fetchLimit=1250 > 1000).
+	resp, err = env.viewer.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/domains?offset=900&limit=350")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /cluster/telemetry/domains?offset=900&limit=350: status=%v err=%v", resp, err)
+	}
+	var clDom ClusterDomainRollupsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&clDom); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if clDom.Total != total || len(clDom.Domains) != 350 {
+		t.Fatalf("expected Total=%d and len(Domains)=350, got Total=%d len=%d", total, clDom.Total, len(clDom.Domains))
+	}
+
+	// 3. Paginated /cluster/telemetry/queries with offset=900&limit=350 (fetchLimit=1250 > 1000).
+	resp, err = env.viewer.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/queries?offset=900&limit=350")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /cluster/telemetry/queries?offset=900&limit=350: status=%v err=%v", resp, err)
+	}
+	var clQ ClusterQueriesResponse
+	if err := json.NewDecoder(resp.Body).Decode(&clQ); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if clQ.Total != total || len(clQ.Queries) != 350 {
+		t.Fatalf("expected Total=%d and len(Queries)=350, got Total=%d len=%d", total, clQ.Total, len(clQ.Queries))
+	}
+
+	// 4. Export queries across cluster with limit=5000: must return all 1250 rows.
+	resp, err = env.viewer.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/export?scope=queries&format=json&limit=5000")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /cluster/telemetry/export?scope=queries: status=%v err=%v", resp, err)
+	}
+	var expQueries ClusterExportQueriesResponse
+	if err := json.NewDecoder(resp.Body).Decode(&expQueries); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if len(expQueries.Rows) != total {
+		t.Fatalf("expected %d merged exported queries, got %d", total, len(expQueries.Rows))
 	}
 }
 

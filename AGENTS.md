@@ -30,6 +30,7 @@ When running outside the owner's login shell, ensure toolchains are on `PATH`:
 1. **TDD First:** Write a failing test before implementing behavior or fixing a bug.
 2. **All Quality Gates Pass:** Never claim a task, build, or test passes without running and observing the command output.
 3. **No Silent Scope Drift:** Do not re-introduce BIND9 or general authoritative forward-zone hosting. Legacy BIND9 support is strictly limited to one-time backup + Reverse DNS zone import during migration.
+4. **Strict Commit Attribution:** Every git commit MUST use only the repository owner's configured git identity; NEVER include any AI agent or other person as Author, Committer, or `Co-Authored-By` trailer.
 
 ## 3. Non-Negotiable Architecture & Security Invariants
 

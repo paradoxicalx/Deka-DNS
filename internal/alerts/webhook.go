@@ -53,7 +53,6 @@ func NewHTTPWebhookDispatcher(timeout time.Duration, allowPrivate bool) *HTTPWeb
 	}
 
 	tr := &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
 		ForceAttemptHTTP2:   true,
 		MaxIdleConns:        32,
 		IdleConnTimeout:     60 * time.Second,
@@ -65,8 +64,11 @@ func NewHTTPWebhookDispatcher(timeout time.Duration, allowPrivate bool) *HTTPWeb
 	}
 
 	if allowPrivate {
+		tr.Proxy = http.ProxyFromEnvironment
 		tr.DialContext = dialer.DialContext
 	} else {
+		// Disable environment proxies in strict mode so HTTP(S)_PROXY cannot bypass SSRF dial checks.
+		tr.Proxy = nil
 		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return safeDialContext(ctx, dialer, network, addr)
 		}
@@ -81,10 +83,12 @@ func NewHTTPWebhookDispatcher(timeout time.Duration, allowPrivate bool) *HTTPWeb
 		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
-				return errors.New("stopped after 5 redirects")
+				return &nonRetryableError{err: errors.New("stopped after 5 redirects")}
 			}
-			_, err := validateWebhookURL(req.URL.String(), d.allowPrivate)
-			return err
+			if _, err := validateWebhookURL(req.URL.String(), d.allowPrivate); err != nil {
+				return &nonRetryableError{err: err}
+			}
+			return nil
 		},
 	}
 	return d
@@ -134,10 +138,22 @@ func (d *HTTPWebhookDispatcher) Send(ctx context.Context, target WebhookTarget, 
 	return lastErr
 }
 
+type nonRetryableError struct {
+	err error
+}
+
+func (e *nonRetryableError) Error() string {
+	return e.err.Error()
+}
+
+func (e *nonRetryableError) Unwrap() error {
+	return e.err
+}
+
 func (d *HTTPWebhookDispatcher) doPost(ctx context.Context, targetURL string, body []byte) (retryable bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
-		return false, fmt.Errorf("build webhook request: %w", err)
+		return false, fmt.Errorf("build webhook request: %w", unwrapURLError(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "Deka-DNS-AlertManager/1.0")
@@ -147,7 +163,8 @@ func (d *HTTPWebhookDispatcher) doPost(ctx context.Context, targetURL string, bo
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		return isRetryableTransportError(err), fmt.Errorf("webhook POST %s: %w", sanitizeURLForError(targetURL), err)
+		cleanErr := unwrapURLError(err)
+		return isRetryableTransportError(cleanErr), fmt.Errorf("webhook POST %s: %w", sanitizeURLForError(targetURL), cleanErr)
 	}
 	defer resp.Body.Close()
 
@@ -164,16 +181,32 @@ func (d *HTTPWebhookDispatcher) doPost(ctx context.Context, targetURL string, bo
 	return retry, fmt.Errorf("webhook %s returned HTTP %d: %s", sanitizeURLForError(targetURL), resp.StatusCode, msg)
 }
 
+func unwrapURLError(err error) error {
+	for {
+		var urlErr *url.Error
+		if !errors.As(err, &urlErr) || urlErr.Err == nil {
+			return err
+		}
+		err = urlErr.Err
+	}
+}
+
 func isRetryableTransportError(err error) bool {
 	if err == nil {
 		return false
 	}
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) && urlErr.Err != nil {
-		err = urlErr.Err
+	err = unwrapURLError(err)
+	var nonRetry *nonRetryableError
+	if errors.As(err, &nonRetry) {
+		return false
 	}
 	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "disallowed") || strings.Contains(msg, "private") || strings.Contains(msg, "loopback") {
+	if strings.Contains(msg, "disallowed") ||
+		strings.Contains(msg, "private") ||
+		strings.Contains(msg, "loopback") ||
+		strings.Contains(msg, "unsupported webhook url") ||
+		strings.Contains(msg, "stopped after") ||
+		strings.Contains(msg, "redirect") {
 		return false
 	}
 	return true
@@ -182,28 +215,28 @@ func isRetryableTransportError(err error) bool {
 func validateWebhookURL(rawURL string, allowPrivate bool) (*url.URL, error) {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
-		return nil, errors.New("webhook URL is required")
+		return nil, &nonRetryableError{err: errors.New("webhook URL is required")}
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return nil, fmt.Errorf("invalid webhook URL: %w", err)
+		return nil, &nonRetryableError{err: errors.New("invalid webhook URL")}
 	}
 	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
 	if scheme != "http" && scheme != "https" {
-		return nil, fmt.Errorf("unsupported webhook URL scheme %q (must be http or https)", u.Scheme)
+		return nil, &nonRetryableError{err: fmt.Errorf("unsupported webhook URL scheme %q (must be http or https)", u.Scheme)}
 	}
 	host := strings.TrimSpace(u.Hostname())
 	if host == "" {
-		return nil, errors.New("webhook URL missing host")
+		return nil, &nonRetryableError{err: errors.New("webhook URL missing host")}
 	}
 
 	if !allowPrivate {
 		if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
-			return nil, fmt.Errorf("disallowed private/loopback webhook host %q", host)
+			return nil, &nonRetryableError{err: fmt.Errorf("disallowed private/loopback webhook host %q", host)}
 		}
 		if ip, err := netip.ParseAddr(host); err == nil {
 			if isDisallowedWebhookIP(ip) {
-				return nil, fmt.Errorf("disallowed private/loopback webhook IP %q", ip.String())
+				return nil, &nonRetryableError{err: fmt.Errorf("disallowed private/loopback webhook IP %q", ip.String())}
 			}
 		}
 	}
@@ -215,12 +248,12 @@ func validateWebhookURL(rawURL string, allowPrivate bool) (*url.URL, error) {
 func safeDialContext(ctx context.Context, dialer *net.Dialer, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return nil, fmt.Errorf("invalid target address %q: %w", addr, err)
+		return nil, &nonRetryableError{err: fmt.Errorf("invalid target address %q: %w", addr, err)}
 	}
 
 	if ip, err := netip.ParseAddr(host); err == nil {
 		if isDisallowedWebhookIP(ip) {
-			return nil, fmt.Errorf("disallowed private/loopback webhook IP %q", ip.String())
+			return nil, &nonRetryableError{err: fmt.Errorf("disallowed private/loopback webhook IP %q", ip.String())}
 		}
 		return dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
 	}
@@ -235,7 +268,7 @@ func safeDialContext(ctx context.Context, dialer *net.Dialer, network, addr stri
 
 	for _, ip := range ips {
 		if isDisallowedWebhookIP(ip) {
-			return nil, fmt.Errorf("disallowed private/loopback IP %q resolved for %q", ip.String(), host)
+			return nil, &nonRetryableError{err: fmt.Errorf("disallowed private/loopback IP %q resolved for %q", ip.String(), host)}
 		}
 	}
 
@@ -255,7 +288,11 @@ func isDisallowedWebhookIP(ip netip.Addr) bool {
 		return true
 	}
 	ip = ip.Unmap()
-	return ip.IsLoopback() ||
+	if ip.Is4() && ip.As4()[0] == 0 {
+		return true
+	}
+	return !ip.IsGlobalUnicast() ||
+		ip.IsLoopback() ||
 		ip.IsPrivate() ||
 		ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() ||
@@ -265,13 +302,10 @@ func isDisallowedWebhookIP(ip netip.Addr) bool {
 
 func sanitizeURLForError(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil {
-		return "<invalid-url>"
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "<redacted-url>"
 	}
-	u.RawQuery = ""
-	u.Fragment = ""
-	u.User = nil
-	return u.String()
+	return strings.ToLower(u.Scheme) + "://" + u.Host
 }
 
 func formatWebhookPayload(target WebhookTarget, alert store.AlertEvent) ([]byte, error) {
@@ -365,7 +399,7 @@ func formatWebhookPayload(target WebhookTarget, alert store.AlertEvent) ([]byte,
 			escapeTelegramMarkdown(strings.ToUpper(severity)),
 			escapeTelegramMarkdown(alert.RuleType),
 			escapeTelegramMarkdown(alert.NodeID),
-			escapeTelegramMarkdown(status),
+			strings.ReplaceAll(status, "`", ""),
 			escapeTelegramMarkdown(alert.Message),
 		)
 		if alert.TriggeredAt > 0 {
@@ -465,6 +499,7 @@ func slackColor(severity, status string) string {
 
 func escapeTelegramMarkdown(s string) string {
 	replacer := strings.NewReplacer(
+		`\`, `\\`,
 		"_", "\\_",
 		"*", "\\*",
 		"`", "\\`",

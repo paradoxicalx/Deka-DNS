@@ -188,33 +188,38 @@ func (e *Evaluator) EvaluateOnce(ctx context.Context, now time.Time) ([]store.Al
 	}
 
 	e.evalMu.Lock()
-	defer e.evalMu.Unlock()
 
 	rules, err := e.loadRulesConfig(ctx)
 	if err != nil {
+		e.evalMu.Unlock()
 		return nil, err
 	}
 	if !rules.Enabled {
+		e.evalMu.Unlock()
 		return []store.AlertEvent{}, nil
 	}
 
 	targets, err := e.loadWebhookTargets(ctx)
 	if err != nil {
+		e.evalMu.Unlock()
 		return nil, err
 	}
 
 	komdigiEnabled, err := e.isKomdigiEnabled(ctx)
 	if err != nil {
+		e.evalMu.Unlock()
 		return nil, err
 	}
 
 	state, err := e.state.CurrentState(ctx)
 	if err != nil {
+		e.evalMu.Unlock()
 		return nil, fmt.Errorf("fetch node state: %w", err)
 	}
 
 	activeByKey, err := e.loadActiveAlerts(ctx)
 	if err != nil {
+		e.evalMu.Unlock()
 		return nil, err
 	}
 
@@ -225,8 +230,10 @@ func (e *Evaluator) EvaluateOnce(ctx context.Context, now time.Time) ([]store.Al
 	}
 
 	touched := make([]store.AlertEvent, 0, len(conditions)+len(activeByKey))
+	toNotify := make([]store.AlertEvent, 0, len(conditions)+len(activeByKey))
 
-	// Process active/firing conditions.
+	// Phase 1 (fast, no network I/O): persist all state transitions and updates before dispatching webhooks
+	// so slow HTTP calls never widen a stale read window that could clobber concurrent AckAlertEvent calls.
 	for _, cond := range conditions {
 		existing, exists := activeByKey[cond.key]
 		if !exists {
@@ -242,34 +249,35 @@ func (e *Evaluator) EvaluateOnce(ctx context.Context, now time.Time) ([]store.Al
 				TriggeredAt: now.Unix(),
 			}
 			if err := e.store.UpsertAlertEvent(ctx, ev); err != nil {
+				e.evalMu.Unlock()
 				return nil, fmt.Errorf("persist new firing alert (%s,%s): %w", cond.key.ruleType, cond.key.nodeID, err)
 			}
 			if e.canNotifyLocked(cond.key, now, rules.CooldownSeconds) {
-				e.dispatchTargets(ctx, targets, ev)
+				toNotify = append(toNotify, ev)
 				e.lastNotified[cond.key] = now
 			}
 			touched = append(touched, ev)
 			continue
 		}
 
-		// Update latest diagnostic message/detail while preserving TriggeredAt, ID, Status, and Ack fields.
+		// Update diagnostic fields only when changed, preserving TriggeredAt, ID, Status, and Ack fields.
 		if existing.Message != cond.message || existing.DetailJSON != cond.detailJSON || existing.Severity != cond.severity {
 			existing.Message = cond.message
 			existing.DetailJSON = cond.detailJSON
 			existing.Severity = cond.severity
 			if err := e.store.UpsertAlertEvent(ctx, existing); err != nil {
+				e.evalMu.Unlock()
 				return nil, fmt.Errorf("update active alert (%s,%s): %w", cond.key.ruleType, cond.key.nodeID, err)
 			}
 		}
 
 		if !isAlertAcked(existing) && e.canNotifyLocked(cond.key, now, rules.CooldownSeconds) {
-			e.dispatchTargets(ctx, targets, existing)
+			toNotify = append(toNotify, existing)
 			e.lastNotified[cond.key] = now
 		}
 		touched = append(touched, existing)
 	}
 
-	// Process resolutions for previously active alerts whose conditions are now healthy.
 	activeKeys := make([]alertKey, 0, len(activeByKey))
 	for k := range activeByKey {
 		activeKeys = append(activeKeys, k)
@@ -290,14 +298,26 @@ func (e *Evaluator) EvaluateOnce(ctx context.Context, now time.Time) ([]store.Al
 		resolved.Status = "resolved"
 		resolved.ResolvedAt = now.Unix()
 		if err := e.store.UpsertAlertEvent(ctx, resolved); err != nil {
+			e.evalMu.Unlock()
 			return nil, fmt.Errorf("persist resolved alert (%s,%s): %w", k.ruleType, k.nodeID, err)
 		}
 		delete(e.lastNotified, k)
 
 		if rules.NotifyOnResolved {
-			e.dispatchTargets(ctx, targets, resolved)
+			toNotify = append(toNotify, resolved)
 		}
 		touched = append(touched, resolved)
+	}
+
+	disp := e.dispatcher
+	logf := e.logf
+	e.evalMu.Unlock()
+
+	// Phase 2 (outside evalMu & DB writes): deliver queued webhook notifications.
+	if disp != nil {
+		for _, alert := range toNotify {
+			dispatchTargets(ctx, disp, logf, targets, alert)
+		}
 	}
 
 	return touched, nil
@@ -413,8 +433,8 @@ func evaluateRules(rules RulesConfig, state NodeState, komdigiEnabled bool, now 
 		}
 	}
 
-	// 6-7. Komdigi RPZ sync rules.
-	if state.HasKomdigiState {
+	// 6-7. Komdigi RPZ sync rules (gated on komdigiEnabled).
+	if state.HasKomdigiState && komdigiEnabled {
 		kd := state.KomdigiState
 		if strings.TrimSpace(kd.LastError) != "" {
 			out = append(out, evaluatedCondition{
@@ -429,7 +449,7 @@ func evaluateRules(rules RulesConfig, state NodeState, komdigiEnabled bool, now 
 			})
 		}
 
-		if komdigiEnabled && kd.LastSyncAt > 0 && (nowUnix-kd.LastSyncAt) > rules.KomdigiStaleSeconds {
+		if kd.LastSyncAt > 0 && (nowUnix-kd.LastSyncAt) > rules.KomdigiStaleSeconds {
 			staleSecs := nowUnix - kd.LastSyncAt
 			out = append(out, evaluatedCondition{
 				key:      alertKey{ruleType: RuleKomdigiStale, nodeID: selfNodeID},
@@ -546,16 +566,16 @@ func (e *Evaluator) canNotifyLocked(key alertKey, now time.Time, cooldownSeconds
 	return now.Sub(last) >= time.Duration(cooldownSeconds)*time.Second
 }
 
-func (e *Evaluator) dispatchTargets(ctx context.Context, targets []WebhookTarget, alert store.AlertEvent) {
-	if e.dispatcher == nil {
+func dispatchTargets(ctx context.Context, disp Dispatcher, logf func(string, ...any), targets []WebhookTarget, alert store.AlertEvent) {
+	if disp == nil {
 		return
 	}
 	for _, target := range targets {
 		if !ShouldNotify(target, alert.Severity) {
 			continue
 		}
-		if err := e.dispatcher.Send(ctx, target, alert); err != nil {
-			e.logf("alerts: webhook target %q (%s) failed for %s/%s: %v", target.ID, target.Type, alert.RuleType, alert.NodeID, err)
+		if err := disp.Send(ctx, target, alert); err != nil && logf != nil {
+			logf("alerts: webhook target %q (%s) failed for %s/%s: %v", target.ID, target.Type, alert.RuleType, alert.NodeID, err)
 		}
 	}
 }

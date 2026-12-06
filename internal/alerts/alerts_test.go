@@ -414,7 +414,7 @@ func TestEvaluatorDisabledKomdigiDisabledAndTargetFailureTolerance(t *testing.T)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Disable Komdigi in cluster_policies -> komdigi_stale must NOT fire.
+	// Disable Komdigi in cluster_policies -> neither komdigi_stale nor komdigi_sync_failed fires.
 	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
 		Key: "komdigi_config", PayloadJSON: `{"enabled":false}`, Version: 2, UpdatedLamport: 2, UpdatedBy: "ns1",
 	}); err != nil {
@@ -434,6 +434,7 @@ func TestEvaluatorDisabledKomdigiDisabledAndTargetFailureTolerance(t *testing.T)
 			KomdigiState: store.KomdigiSyncState{
 				Zone:       "trustpositifkominfo",
 				LastSyncAt: now.Unix() - 200000,
+				LastError:  "AXFR failed",
 			},
 		},
 	}
@@ -449,6 +450,38 @@ func TestEvaluatorDisabledKomdigiDisabledAndTargetFailureTolerance(t *testing.T)
 	}
 	if got := disp.snapshot(); len(got) != 1 || got[0].TargetID != "wh-ok" {
 		t.Fatalf("expected wh-ok to still receive webhook when wh-fail errored, got %+v", got)
+	}
+
+	// Re-enable Komdigi -> komdigi_sync_failed & komdigi_stale fire; then disable again -> both auto-resolve!
+	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key: "komdigi_config", PayloadJSON: `{"enabled":true}`, Version: 3, UpdatedLamport: 3, UpdatedBy: "ns1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	alertsEnabled, err := ev.EvaluateOnce(ctx, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("EvaluateOnce komdigi enabled: %v", err)
+	}
+	if len(alertsEnabled) != 3 {
+		t.Fatalf("expected 3 firing alerts when komdigi enabled, got %d (%+v)", len(alertsEnabled), alertsEnabled)
+	}
+	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key: "komdigi_config", PayloadJSON: `{"enabled":false}`, Version: 4, UpdatedLamport: 4, UpdatedBy: "ns1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	alertsReDisabled, err := ev.EvaluateOnce(ctx, now.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("EvaluateOnce komdigi re-disabled: %v", err)
+	}
+	resolvedKomdigi := 0
+	for _, a := range alertsReDisabled {
+		if (a.RuleType == RuleKomdigiFailed || a.RuleType == RuleKomdigiStale) && a.Status == "resolved" && a.ResolvedAt > 0 {
+			resolvedKomdigi++
+		}
+	}
+	if resolvedKomdigi != 2 {
+		t.Fatalf("expected both komdigi_sync_failed and komdigi_stale to resolve when disabled, got %+v", alertsReDisabled)
 	}
 
 	// Now disable alert_rules globally -> EvaluateOnce must skip evaluation and dispatch nothing.
@@ -733,5 +766,296 @@ func TestStoreStateProviderNotifyOnResolvedFalseAndStartLoop(t *testing.T) {
 	}
 	if len(disp.snapshot()) != 0 {
 		t.Fatalf("expected 0 recovery webhooks when notify_on_resolved=false, got %+v", disp.snapshot())
+	}
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestEvaluatorConcurrentAckNotClobberedDuringSlowWebhook(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key:            PolicyKeyWebhooks,
+		PayloadJSON:    `[{"id":"wh-slow","type":"generic_json","url":"https://hooks.example.test/slow","enabled":true,"min_severity":"info"}]`,
+		Version:        1,
+		UpdatedLamport: 1,
+		UpdatedBy:      "ns1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	base := time.Unix(1700005000, 0).UTC()
+	state := &mockStateProvider{
+		state: NodeState{
+			SelfNodeID: "ns1",
+			HasMetrics: true,
+			Metrics: telemetry.CollectorSnapshot{
+				EdgeConfigured:    true,
+				UnboundConfigured: true,
+				EdgeUp:            false, // rule 1: edge_down
+				UnboundUp:         false, // rule 2: unbound_down
+			},
+		},
+	}
+
+	// Pre-seed unbound_down as an existing active alert that will be acked while edge_down's webhook is in flight.
+	existingUnbound := store.AlertEvent{
+		ID:          "al-unbound-1",
+		RuleID:      RuleUnboundDown,
+		RuleType:    RuleUnboundDown,
+		NodeID:      "ns1",
+		Severity:    SeverityCritical,
+		Status:      "firing",
+		Message:     "unbound recursive resolver is down on ns1",
+		DetailJSON:  `{}`,
+		TriggeredAt: base.Unix() - 10,
+	}
+	if err := st.UpsertAlertEvent(ctx, existingUnbound); err != nil {
+		t.Fatal(err)
+	}
+
+	webhookEntered := make(chan struct{})
+	releaseWebhook := make(chan struct{})
+	var enteredOnce sync.Once
+	var sent []string
+	var sentMu sync.Mutex
+
+	slowDisp := &blockingDispatcher{
+		onSend: func(target WebhookTarget, alert store.AlertEvent) error {
+			sentMu.Lock()
+			sent = append(sent, alert.RuleType)
+			sentMu.Unlock()
+			if alert.RuleType == RuleEdgeDown {
+				enteredOnce.Do(func() { close(webhookEntered) })
+				<-releaseWebhook
+			}
+			return nil
+		},
+	}
+
+	ev := NewEvaluator(st, state, slowDisp)
+	evalDone := make(chan error, 1)
+	go func() {
+		_, err := ev.EvaluateOnce(ctx, base)
+		evalDone <- err
+	}()
+
+	<-webhookEntered
+	// While rule 1's slow webhook is in flight, operator acknowledges rule 2 (unbound_down).
+	if err := st.AckAlertEvent(ctx, existingUnbound.ID, "oncall-op", base.Unix()+1); err != nil {
+		t.Fatalf("concurrent AckAlertEvent: %v", err)
+	}
+	close(releaseWebhook)
+
+	if err := <-evalDone; err != nil {
+		t.Fatalf("EvaluateOnce returned error: %v", err)
+	}
+
+	// Rule 2 MUST retain AckedBy/AckedAt in SQLite (not clobbered by EvaluateOnce).
+	gotUnbound, err := st.GetActiveAlertByKey(ctx, RuleUnboundDown, "ns1")
+	if err != nil {
+		t.Fatalf("GetActiveAlertByKey unbound_down: %v", err)
+	}
+	if gotUnbound.AckedBy != "oncall-op" || gotUnbound.AckedAt != base.Unix()+1 {
+		t.Fatalf("AckAlertEvent was clobbered: got %+v", gotUnbound)
+	}
+
+	// Subsequent tick after cooldown expires MUST NOT re-notify the acked unbound_down alert.
+	sentMu.Lock()
+	sent = nil
+	sentMu.Unlock()
+	if _, err := ev.EvaluateOnce(ctx, base.Add(301*time.Second)); err != nil {
+		t.Fatalf("EvaluateOnce post-cooldown: %v", err)
+	}
+	sentMu.Lock()
+	for _, rt := range sent {
+		if rt == RuleUnboundDown {
+			t.Fatalf("expected acked unbound_down NOT to re-notify, sent=%v", sent)
+		}
+	}
+	sentMu.Unlock()
+}
+
+type blockingDispatcher struct {
+	onSend func(target WebhookTarget, alert store.AlertEvent) error
+}
+
+func (b *blockingDispatcher) Send(ctx context.Context, target WebhookTarget, alert store.AlertEvent) error {
+	return b.onSend(target, alert)
+}
+
+func TestEvaluatorAckedStatusAndPeerOfflineExplicitStatus(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key:            PolicyKeyWebhooks,
+		PayloadJSON:    `[{"id":"wh-1","type":"generic_json","url":"https://hooks.example.test/ops","enabled":true,"min_severity":"info"}]`,
+		Version:        1,
+		UpdatedLamport: 1,
+		UpdatedBy:      "ns1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	base := time.Unix(1700008000, 0).UTC()
+	// Seed a peer_offline alert with status="acked" directly.
+	if err := st.UpsertAlertEvent(ctx, store.AlertEvent{
+		ID:          "al-acked-status",
+		RuleID:      RulePeerOffline,
+		RuleType:    RulePeerOffline,
+		NodeID:      "ns2",
+		Severity:    SeverityCritical,
+		Status:      "acked",
+		Message:     "peer ns2 reported status offline",
+		DetailJSON:  `{}`,
+		TriggeredAt: base.Unix() - 600,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	state := &mockStateProvider{
+		state: NodeState{
+			SelfNodeID: "ns1",
+			Peers: []store.Peer{
+				{NodeID: "ns2", Name: "ns2", Status: "offline", LastSeenAt: 0}, // explicit offline even with LastSeenAt=0
+			},
+		},
+	}
+	disp := &mockDispatcher{}
+	ev := NewEvaluator(st, state, disp)
+
+	alerts, err := ev.EvaluateOnce(ctx, base)
+	if err != nil {
+		t.Fatalf("EvaluateOnce: %v", err)
+	}
+	if len(alerts) != 1 || alerts[0].Status != "acked" {
+		t.Fatalf("expected status=acked preserved, got %+v", alerts)
+	}
+	if got := disp.snapshot(); len(got) != 0 {
+		t.Fatalf("expected 0 webhooks for status=acked alert, got %+v", got)
+	}
+
+	// When peer status returns to online (LastSeenAt=base.Unix()), acked alert resolves.
+	state.set(NodeState{
+		SelfNodeID: "ns1",
+		Peers: []store.Peer{
+			{NodeID: "ns2", Name: "ns2", Status: "online", LastSeenAt: base.Unix()},
+		},
+	})
+	resolved, err := ev.EvaluateOnce(ctx, base.Add(10*time.Second))
+	if err != nil {
+		t.Fatalf("EvaluateOnce resolve: %v", err)
+	}
+	if len(resolved) != 1 || resolved[0].Status != "resolved" || resolved[0].ResolvedAt == 0 {
+		t.Fatalf("expected acked alert to resolve, got %+v", resolved)
+	}
+}
+
+func TestWebhookSecretRedactionRedirectSSRFAnd429Retry(t *testing.T) {
+	ctx := context.Background()
+	alert := store.AlertEvent{
+		ID:          "al-sec",
+		RuleID:      RuleEdgeDown,
+		RuleType:    RuleEdgeDown,
+		NodeID:      "ns1",
+		Severity:    SeverityCritical,
+		Status:      "firing",
+		Message:     `test_msg with \backslash *star*`,
+		TriggeredAt: 1700009000,
+	}
+
+	// 1. Secret token/query/userinfo must NEVER appear in returned error strings.
+	var callCount atomic.Int32
+	strictDisp := NewHTTPWebhookDispatcher(2*time.Second, false)
+	strictDisp.retryDelay = time.Millisecond
+	strictDisp.client.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		callCount.Add(1)
+		return nil, errors.New("dial tcp: connection refused")
+	})
+
+	secretURL := "https://user:superpass@api.telegram.org/botSECRET_TOKEN_123/sendMessage?token=abc_secret"
+	err := strictDisp.Send(ctx, WebhookTarget{
+		ID:             "wh-tg-secret",
+		Type:           WebhookTelegram,
+		URL:            secretURL,
+		TelegramChatID: "-100123",
+		Enabled:        true,
+	}, alert)
+	if err == nil {
+		t.Fatal("expected error from failing transport")
+	}
+	errStr := err.Error()
+	for _, secret := range []string{"SECRET_TOKEN_123", "token=abc_secret", "abc_secret", "superpass", "/bot"} {
+		if strings.Contains(errStr, secret) {
+			t.Fatalf("webhook error leaked secret %q in %q", secret, errStr)
+		}
+	}
+	if !strings.Contains(errStr, "https://api.telegram.org") {
+		t.Fatalf("expected sanitized host in error, got %q", errStr)
+	}
+
+	// 2. 302 redirect to 127.0.0.1 or file:// must be blocked by CheckRedirect WITHOUT retrying.
+	for _, redirLoc := range []string{"http://127.0.0.1:8080/internal", "file:///etc/passwd", "http://169.254.169.254/latest/meta-data"} {
+		callCount.Store(0)
+		redirDisp := NewHTTPWebhookDispatcher(2*time.Second, false)
+		redirDisp.retryDelay = time.Millisecond
+		redirDisp.client.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			callCount.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     http.Header{"Location": []string{redirLoc}},
+				Body:       io.NopCloser(strings.NewReader("")),
+				Request:    r,
+			}, nil
+		})
+		rErr := redirDisp.Send(ctx, WebhookTarget{
+			ID: "wh-redir", Type: WebhookGenericJSON, URL: "https://hooks.example.test/secret_path?k=v", Enabled: true,
+		}, alert)
+		if rErr == nil {
+			t.Fatalf("expected 302 redirect to %q to fail", redirLoc)
+		}
+		if callCount.Load() != 1 {
+			t.Fatalf("expected 1 attempt (no retry on blocked redirect to %q), got %d", redirLoc, callCount.Load())
+		}
+		if strings.Contains(rErr.Error(), "secret_path") || strings.Contains(rErr.Error(), "k=v") {
+			t.Fatalf("redirect error leaked path/query: %q", rErr.Error())
+		}
+	}
+
+	// 3. HTTP 429 retries and succeeds on 200; also verify Telegram backslash-first escaping.
+	var tgBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		if callCount.Add(1) == 1 {
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &tgBody)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	callCount.Store(0)
+	privDisp := NewHTTPWebhookDispatcher(2*time.Second, true)
+	privDisp.retryDelay = time.Millisecond
+	alert.Status = "pending_sync"
+	if err := privDisp.Send(ctx, WebhookTarget{
+		ID: "wh-429", Type: WebhookTelegram, URL: srv.URL + "/bot", TelegramChatID: "-100999", Enabled: true,
+	}, alert); err != nil {
+		t.Fatalf("expected 429 -> 200 retry to succeed, got %v", err)
+	}
+	if callCount.Load() != 2 {
+		t.Fatalf("expected 2 attempts on 429 -> 200, got %d", callCount.Load())
+	}
+	txt, _ := tgBody["text"].(string)
+	if !strings.Contains(txt, `\\backslash`) || !strings.Contains(txt, "`pending_sync`") {
+		t.Fatalf("unexpected telegram markdown escaping in %q", txt)
 	}
 }

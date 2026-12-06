@@ -29,6 +29,7 @@ import (
 	"github.com/deka-dns/deka-dns/internal/config"
 	"github.com/deka-dns/deka-dns/internal/edge"
 	"github.com/deka-dns/deka-dns/internal/pki"
+	"github.com/deka-dns/deka-dns/internal/provisioner"
 	"github.com/deka-dns/deka-dns/internal/rpz"
 	"github.com/deka-dns/deka-dns/internal/store"
 	"github.com/deka-dns/deka-dns/internal/syncer"
@@ -387,6 +388,7 @@ type runningNode struct {
 	listener    net.Listener
 	httpSrv     *http.Server
 	streamHub   *telemetry.StreamHub
+	provJM      *provisioner.JobManager
 	hbCancel    context.CancelFunc
 	flushCancel context.CancelFunc
 	pipelineWg  sync.WaitGroup
@@ -413,6 +415,9 @@ func (n *runningNode) Shutdown() {
 	n.stopOnce.Do(func() {
 		if n.hbCancel != nil {
 			n.hbCancel()
+		}
+		if n.provJM != nil {
+			n.provJM.Shutdown()
 		}
 		n.pipelineWg.Wait()
 		if n.streamHub != nil {
@@ -544,6 +549,15 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 		Dispatcher: dispatcher,
 	})
 
+	provJM := provisioner.NewJobManager(
+		provisioner.EngineConfig{ArtifactDir: cfg.ProvisionArtifactsDir},
+		provisioner.SSHDialer{},
+		st,
+		mgr,
+		cfg.PeerTimeout,
+	)
+	srv.SetProvisioner(provJM)
+
 	hs := &http.Server{Handler: srv.Handler()}
 	hbCtx, hbCancel := context.WithCancel(ctx)
 	flushCtx, flushCancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -557,6 +571,7 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 		listener:    ln,
 		httpSrv:     hs,
 		streamHub:   hub,
+		provJM:      provJM,
 		hbCancel:    hbCancel,
 		flushCancel: flushCancel,
 	}
@@ -777,6 +792,9 @@ func applyConfigDefaults(cfg config.Config) config.Config {
 	}
 	if cfg.AlertEvalInterval <= 0 {
 		cfg.AlertEvalInterval = def.AlertEvalInterval
+	}
+	if strings.TrimSpace(cfg.ProvisionArtifactsDir) == "" {
+		cfg.ProvisionArtifactsDir = def.ProvisionArtifactsDir
 	}
 	return cfg
 }

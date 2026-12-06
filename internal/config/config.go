@@ -46,6 +46,7 @@ type Config struct {
 	MetricsInterval         time.Duration `yaml:"metrics_interval"`
 	AlertEvalInterval       time.Duration `yaml:"alert_eval_interval"`
 	WebhookAllowPrivate     bool          `yaml:"webhook_allow_private"`
+	ProvisionArtifactsDir   string        `yaml:"provision_artifacts_dir"`
 }
 
 // Default returns a Config populated with safe default values.
@@ -71,6 +72,7 @@ func Default() Config {
 		MetricsInterval:         5 * time.Second,
 		AlertEvalInterval:       10 * time.Second,
 		WebhookAllowPrivate:     false,
+		ProvisionArtifactsDir:   "/var/lib/deka-dns/artifacts",
 	}
 }
 

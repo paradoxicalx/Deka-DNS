@@ -1053,3 +1053,70 @@ func TestLoadInitialTelemetryConfigPartialPolicyUsesDefaults(t *testing.T) {
 		t.Fatalf("expected partial applied policy overlaid onto DefaultConfig(), got %+v (want mode=full, defaults=%+v)", after, def)
 	}
 }
+
+func TestProvisionerConfigAndStartNodeWiring(t *testing.T) {
+	def := config.Default()
+	if def.ProvisionArtifactsDir != "/var/lib/deka-dns/artifacts" {
+		t.Fatalf("expected default ProvisionArtifactsDir /var/lib/deka-dns/artifacts, got %q", def.ProvisionArtifactsDir)
+	}
+
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, "prov.yaml")
+	customArtifacts := filepath.Join(dir, "custom-artifacts")
+	yamlBody := "data_dir: " + filepath.Join(dir, "node") + "\n" +
+		"listen_addr: 127.0.0.1:0\n" +
+		"provision_artifacts_dir: " + customArtifacts + "\n"
+	if err := os.WriteFile(yamlPath, []byte(yamlBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var errBuf bytes.Buffer
+	cfg, code := parseServeConfig([]string{"--config", yamlPath}, &errBuf)
+	if code != 0 {
+		t.Fatalf("parseServeConfig failed: code=%d err=%s", code, errBuf.String())
+	}
+	if cfg.ProvisionArtifactsDir != customArtifacts {
+		t.Fatalf("expected ProvisionArtifactsDir %q, got %q", customArtifacts, cfg.ProvisionArtifactsDir)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rn, err := startNode(ctx, cfg)
+	if err != nil {
+		t.Fatalf("startNode failed: %v", err)
+	}
+	defer rn.Shutdown()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{
+		Jar:       jar,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+	}
+	creds := []byte(`{"username":"admin","password":"admin-password-123"}`)
+	resp, err := client.Post("https://"+rn.Addr+"/api/v1/auth/setup", "application/json", bytes.NewReader(creds))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("setup failed: resp=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+	resp, err = client.Post("https://"+rn.Addr+"/api/v1/auth/login", "application/json", bytes.NewReader(creds))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: resp=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	jobsResp, err := client.Get("https://" + rn.Addr + "/api/v1/cluster/provision/jobs")
+	if err != nil || jobsResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected wired GET /api/v1/cluster/provision/jobs to return 200, got resp=%v err=%v", jobsResp, err)
+	}
+	var body struct {
+		Jobs []any `json:"jobs"`
+	}
+	if err := json.NewDecoder(jobsResp.Body).Decode(&body); err != nil {
+		jobsResp.Body.Close()
+		t.Fatalf("decode jobs response: %v", err)
+	}
+	jobsResp.Body.Close()
+	if body.Jobs == nil || len(body.Jobs) != 0 {
+		t.Fatalf("expected empty non-nil jobs slice, got %#v", body.Jobs)
+	}
+}

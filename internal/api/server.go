@@ -18,6 +18,7 @@ import (
 	"github.com/deka-dns/deka-dns/internal/auth"
 	"github.com/deka-dns/deka-dns/internal/cluster"
 	"github.com/deka-dns/deka-dns/internal/pki"
+	"github.com/deka-dns/deka-dns/internal/provisioner"
 	"github.com/deka-dns/deka-dns/internal/store"
 	"github.com/deka-dns/deka-dns/web"
 )
@@ -53,6 +54,7 @@ type Server struct {
 
 	dnsSvc       atomic.Pointer[DNSServices]
 	telemetrySvc atomic.Pointer[TelemetryServices]
+	provJM       atomic.Pointer[provisioner.JobManager]
 }
 
 // NewServer constructs an API Server wired with authentication, RBAC, mTLS proxy,
@@ -179,6 +181,12 @@ func (s *Server) registerRoutes() {
 	authedMux.Handle("POST /api/v1/cluster/join-tokens", requireAdmin(http.HandlerFunc(s.handleCreateJoinToken)))
 	authedMux.Handle("GET /api/v1/cluster/join-tokens", requireAdmin(http.HandlerFunc(s.handleListJoinTokens)))
 	authedMux.Handle("DELETE /api/v1/cluster/join-tokens/{id}", requireAdmin(http.HandlerFunc(s.handleRevokeJoinToken)))
+
+	authedMux.Handle("POST /api/v1/cluster/provision/preflight", requireAdmin(http.HandlerFunc(s.handleProvisionPreflight)))
+	authedMux.Handle("POST /api/v1/cluster/provision/start", requireAdmin(http.HandlerFunc(s.handleProvisionStart)))
+	authedMux.Handle("GET /api/v1/cluster/provision/jobs", requireAdmin(http.HandlerFunc(s.handleListProvisionJobs)))
+	authedMux.Handle("GET /api/v1/cluster/provision/jobs/{id}", requireAdmin(http.HandlerFunc(s.handleGetProvisionJob)))
+	authedMux.Handle("GET /api/v1/cluster/provision/jobs/{id}/ws", requireAdmin(http.HandlerFunc(s.handleProvisionJobWS)))
 
 	authedMux.Handle("GET /api/v1/cluster/users", requireAdmin(http.HandlerFunc(s.handleListUsers)))
 	authedMux.Handle("POST /api/v1/cluster/users", requireAdmin(http.HandlerFunc(s.handleCreateUser)))

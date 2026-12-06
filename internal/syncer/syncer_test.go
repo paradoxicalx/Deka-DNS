@@ -1347,5 +1347,59 @@ func TestApplyLocalNowTelemetryAndAlertsCanonicalKeys(t *testing.T) {
 	if len(mockIPC.reloads()) != reloadsBefore {
 		t.Fatal("RELOAD_SNAPSHOT must not run on corrupt webhooks")
 	}
+
+	// Out-of-range numeric bounds on telemetry_config must fail closed before touching active-edge.bin or applied_policy_version.
+	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key:            KeyWebhooks,
+		PayloadJSON:    `[]`,
+		Version:        10,
+		UpdatedLamport: 10,
+		UpdatedBy:      "ns1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coord.ApplyLocalNow(ctx, "admin"); err != nil {
+		t.Fatalf("reset baseline ApplyLocalNow failed: %v", err)
+	}
+	snapPath := filepath.Join(dataDir, "snapshots", "active-edge.bin")
+	snapBefore, err := os.ReadFile(snapPath)
+	if err != nil {
+		t.Fatalf("read active-edge.bin baseline: %v", err)
+	}
+	reloadsBefore = len(mockIPC.reloads())
+
+	invalidBounds := []string{
+		`{"mode":"adaptive","raw_retention_hours":999}`,
+		`{"mode":"adaptive","raw_max_per_sec":-5}`,
+		`{"mode":"adaptive","max_db_bytes":-1}`,
+		`{"mode":"adaptive","metrics_raw_hours":-1}`,
+		`{"mode":"adaptive","rollup_retention_days":-1}`,
+	}
+	for idx, payload := range invalidBounds {
+		ver := int64(11 + idx)
+		if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+			Key:            KeyTelemetryConfig,
+			PayloadJSON:    payload,
+			Version:        ver,
+			UpdatedLamport: ver,
+			UpdatedBy:      "ns1",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if res, err := coord.ApplyLocalNow(ctx, "admin"); err == nil || res.Status != "failed" {
+			t.Fatalf("case %d (%s): expected ApplyLocalNow failure, got res=%+v err=%v", idx, payload, res, err)
+		}
+		if len(mockIPC.reloads()) != reloadsBefore {
+			t.Fatalf("case %d (%s): RELOAD_SNAPSHOT must not run on out-of-range telemetry_config", idx, payload)
+		}
+		snapAfter, readErr := os.ReadFile(snapPath)
+		if readErr != nil || !bytes.Equal(snapBefore, snapAfter) {
+			t.Fatalf("case %d (%s): active-edge.bin modified on validation failure (err=%v)", idx, payload, readErr)
+		}
+		diff, diffErr := coord.PolicyDiff(ctx)
+		if diffErr != nil || diff.AppliedVersion != 10 {
+			t.Fatalf("case %d (%s): applied_policy_version changed from 10 to %+v (err=%v)", idx, payload, diff, diffErr)
+		}
+	}
 }
 

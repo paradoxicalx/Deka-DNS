@@ -427,3 +427,54 @@ func TestStreamHubConcurrencyAndPipelineIntegration(t *testing.T) {
 		t.Fatal("expected Subscribe on closed StreamHub to return error")
 	}
 }
+
+func TestStreamHubCrossHubUnsubscribeNoopAndDroppedReporting(t *testing.T) {
+	hub1 := NewStreamHub(2)
+	hub2 := NewStreamHub(2)
+	defer hub1.Close()
+	defer hub2.Close()
+
+	sub1, err := hub1.Subscribe(StreamFilter{MaxPerSec: 1})
+	if err != nil {
+		t.Fatalf("Subscribe hub1 failed: %v", err)
+	}
+
+	// Unsubscribing sub1 from hub2 must be a no-op (must NOT remove or close sub1).
+	hub2.Unsubscribe(sub1)
+	if hub1.SubscriberCount() != 1 {
+		t.Fatalf("expected hub1 SubscriberCount=1 after cross-hub Unsubscribe, got %d", hub1.SubscriberCount())
+	}
+
+	// Verify UTF-8 glob pattern matching also works cleanly with compiled runes.
+	fUTF8, err := CompileFilter(StreamFilter{Domain: "café?.test"})
+	if err != nil {
+		t.Fatalf("CompileFilter UTF-8 failed: %v", err)
+	}
+	if !fUTF8.Match(makeStreamEvent("café1.test", "10.0.0.1", "", "A", "NOERROR", "allow", "")) {
+		t.Fatal("expected UTF-8 glob to match café1.test")
+	}
+
+	// Publish 3 events with MaxPerSec=1: event 1 delivered (Dropped=0), events 2 & 3 dropped (Dropped=2).
+	now := time.Unix(1700000000, 0)
+	hub1.nowFn = func() time.Time { return now }
+	hub1.Publish([]edge.QueryEvent{
+		makeStreamEvent("one.test", "10.0.0.1", "", "A", "NOERROR", "allow", ""),
+		makeStreamEvent("two.test", "10.0.0.1", "", "A", "NOERROR", "allow", ""),
+		makeStreamEvent("three.test", "10.0.0.1", "", "A", "NOERROR", "allow", ""),
+	})
+
+	msg1 := <-sub1.C()
+	if msg1.Event.Domain != "one.test" || msg1.Dropped != 0 {
+		t.Fatalf("expected msg1=(one.test, dropped=0), got %+v", msg1)
+	}
+
+	// Next second window delivers event 4 carrying cumulative Dropped=2 in StreamMessage.Dropped.
+	now = now.Add(time.Second)
+	hub1.Publish([]edge.QueryEvent{
+		makeStreamEvent("four.test", "10.0.0.1", "", "A", "NOERROR", "allow", ""),
+	})
+	msg2 := <-sub1.C()
+	if msg2.Event.Domain != "four.test" || msg2.Dropped != 2 {
+		t.Fatalf("expected msg2=(four.test, dropped=2), got %+v", msg2)
+	}
+}

@@ -547,3 +547,99 @@ func TestBlockedActionSQLMatchesEdgeRuleSourcesAndCname(t *testing.T) {
 		t.Fatalf("expected drilldown blocked_count=1 for komdigi_rpz, got %+v", dd.TopClients)
 	}
 }
+
+func TestKeysetPaginationAndExactRootSearch(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "keyset-root.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	const h1 = int64(1700002800)
+	if err := st.UpsertHourlyRollups(ctx,
+		[]DomainHourlyStat{
+			{HourTS: h1, Domain: ".", TotalCount: 7},
+			{HourTS: h1, Domain: "example.com", TotalCount: 15},
+			{HourTS: h1, Domain: "sub.domain.test", TotalCount: 5},
+		},
+		nil, nil, nil,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// Exact "." search in ListDomainRollups must ONLY return ".", not multi-label domains.
+	rootRollups, err := st.ListDomainRollups(ctx, h1, h1, ".", false, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rootRollups) != 1 || rootRollups[0].Domain != "." {
+		t.Fatalf("expected only root '.' rollup for search='.', got %+v", rootRollups)
+	}
+
+	// Insert multiple rows with identical timestamps to verify (BeforeTS, BeforeID) tie-breaking.
+	batch := []QueryEventRow{
+		{TS: h1 + 10, ClientIP: "10.0.0.1", Domain: ".", QType: "NS", Rcode: "NOERROR", Action: "allow"},
+		{TS: h1 + 20, ClientIP: "10.0.0.2", Domain: "a.example.com", QType: "A", Rcode: "NOERROR", Action: "allow"},
+		{TS: h1 + 20, ClientIP: "10.0.0.3", Domain: "b.example.com", QType: "A", Rcode: "NOERROR", Action: "allow"},
+		{TS: h1 + 20, ClientIP: "10.0.0.4", Domain: "c.example.com", QType: "A", Rcode: "NOERROR", Action: "allow"},
+		{TS: h1 + 30, ClientIP: "10.0.0.5", Domain: "d.example.com", QType: "A", Rcode: "NOERROR", Action: "allow"},
+	}
+	if err := st.InsertQueryEventsBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+
+	// Exact "." search in QueryRawEvents must ONLY return ".".
+	rootEvents, rootTotal, err := st.QueryRawEvents(ctx, TelemetryQueryFilter{Domain: ".", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rootTotal != 1 || len(rootEvents) != 1 || rootEvents[0].Domain != "." {
+		t.Fatalf("expected only root '.' raw event, got total=%d rows=%+v", rootTotal, rootEvents)
+	}
+
+	// Walk all 5 rows in pages of 2 using (BeforeTS, BeforeID), inserting a newer row mid-walk.
+	page1, _, err := st.QueryRawEvents(ctx, TelemetryQueryFilter{Limit: 2})
+	if err != nil || len(page1) != 2 {
+		t.Fatalf("page1 failed: len=%d err=%v", len(page1), err)
+	}
+
+	// Concurrent insert of a newer row must NOT cause duplicates or skips in subsequent keyset pages.
+	if err := st.InsertQueryEventsBatch(ctx, []QueryEventRow{
+		{TS: h1 + 40, ClientIP: "10.0.0.9", Domain: "newest.example.com", QType: "A", Rcode: "NOERROR", Action: "allow"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	page2, _, err := st.QueryRawEvents(ctx, TelemetryQueryFilter{
+		Limit:    2,
+		BeforeTS: page1[1].TS,
+		BeforeID: page1[1].ID,
+	})
+	if err != nil || len(page2) != 2 {
+		t.Fatalf("page2 failed: len=%d err=%v", len(page2), err)
+	}
+
+	page3, _, err := st.QueryRawEvents(ctx, TelemetryQueryFilter{
+		Limit:    2,
+		BeforeTS: page2[1].TS,
+		BeforeID: page2[1].ID,
+	})
+	if err != nil || len(page3) != 1 {
+		t.Fatalf("page3 failed: len=%d err=%v", len(page3), err)
+	}
+
+	seen := make(map[int64]bool)
+	var walked []string
+	for _, row := range append(append(page1, page2...), page3...) {
+		if seen[row.ID] {
+			t.Fatalf("duplicate row ID %d in keyset walk", row.ID)
+		}
+		seen[row.ID] = true
+		walked = append(walked, row.Domain)
+	}
+	wantOrder := []string{"d.example.com", "c.example.com", "b.example.com", "a.example.com", "."}
+	if strings.Join(walked, ",") != strings.Join(wantOrder, ",") {
+		t.Fatalf("keyset walk = %v, want %v", walked, wantOrder)
+	}
+}

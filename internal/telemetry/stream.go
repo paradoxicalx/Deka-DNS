@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/deka-dns/deka-dns/internal/edge"
 )
@@ -45,10 +46,12 @@ type StreamMessage struct {
 
 // CompiledFilter is a validated, pre-normalized filter evaluated in RAM against edge.QueryEvent.
 type CompiledFilter struct {
-	hasDomain       bool
-	domainWildcard  bool
-	domainPattern   string
-	hasClientPrefix bool
+	hasDomain          bool
+	domainWildcard     bool
+	domainPattern      string
+	domainPatternRunes []rune
+	domainPatternASCII bool
+	hasClientPrefix    bool
 	clientPrefix    netip.Prefix
 	subnetGroup     string
 	qtype           string
@@ -74,6 +77,10 @@ func CompileFilter(f StreamFilter) (CompiledFilter, error) {
 		cf.hasDomain = true
 		cf.domainPattern = norm
 		cf.domainWildcard = strings.ContainsAny(norm, "*?")
+		if cf.domainWildcard {
+			cf.domainPatternASCII = isASCII(norm)
+			cf.domainPatternRunes = []rune(norm)
+		}
 	}
 
 	if rawIP := strings.TrimSpace(f.ClientIP); rawIP != "" {
@@ -127,7 +134,7 @@ func (cf CompiledFilter) Match(ev edge.QueryEvent) bool {
 	if cf.hasDomain {
 		dom := normalizeDomain(ev.Domain)
 		if cf.domainWildcard {
-			if !matchGlob(cf.domainPattern, dom) {
+			if !matchGlob(cf.domainPattern, cf.domainPatternRunes, cf.domainPatternASCII, dom) {
 				return false
 			}
 		} else if cf.domainPattern == "." {
@@ -308,7 +315,7 @@ func (h *StreamHub) Subscribe(f StreamFilter) (*Subscriber, error) {
 
 // Unsubscribe removes sub from the hub and closes its channel idempotently.
 func (h *StreamHub) Unsubscribe(sub *Subscriber) {
-	if sub == nil {
+	if sub == nil || sub.hub != h {
 		return
 	}
 	h.mu.Lock()
@@ -391,10 +398,49 @@ func parseFilterPrefix(raw string) (netip.Prefix, error) {
 	return netip.PrefixFrom(addr, addr.BitLen()), nil
 }
 
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
 // matchGlob matches pattern against s where '*' matches zero or more runes (including '.')
 // and '?' matches any single rune, using linear two-pointer backtracking without regex overhead.
-func matchGlob(pattern, s string) bool {
-	p := []rune(pattern)
+func matchGlob(pattern string, patternRunes []rune, patternASCII bool, s string) bool {
+	if patternASCII && isASCII(s) {
+		pi, ti := 0, 0
+		starIdx, matchIdx := -1, 0
+
+		for ti < len(s) {
+			if pi < len(pattern) && (pattern[pi] == '?' || pattern[pi] == s[ti]) {
+				pi++
+				ti++
+			} else if pi < len(pattern) && pattern[pi] == '*' {
+				starIdx = pi
+				matchIdx = ti
+				pi++
+			} else if starIdx != -1 {
+				pi = starIdx + 1
+				matchIdx++
+				ti = matchIdx
+			} else {
+				return false
+			}
+		}
+
+		for pi < len(pattern) && pattern[pi] == '*' {
+			pi++
+		}
+		return pi == len(pattern)
+	}
+
+	p := patternRunes
+	if len(p) == 0 && len(pattern) > 0 {
+		p = []rune(pattern)
+	}
 	t := []rune(s)
 	pi, ti := 0, 0
 	starIdx, matchIdx := -1, 0

@@ -543,7 +543,7 @@ func TestTelemetryExplorerMergeDrilldownCSVExportAndLiveWS(t *testing.T) {
 			break
 		}
 	}
-	if rootQ.Total != 3 || !foundRoot {
+	if rootQ.Total != 1 || len(rootQ.Queries) != 1 || !foundRoot {
 		t.Fatalf("unexpected root '.' query filter result: %+v", rootQ)
 	}
 
@@ -1205,6 +1205,155 @@ func TestTelemetryLocalExportMultiChunk(t *testing.T) {
 	resp.Body.Close()
 	if jsonOut.NodeID != "n1" || jsonOut.Scope != "queries" || len(jsonOut.Rows) != totalRows {
 		t.Fatalf("unexpected multi-chunk JSON export: node=%s scope=%s len=%d", jsonOut.NodeID, jsonOut.Scope, len(jsonOut.Rows))
+	}
+}
+
+func TestTelemetryExportKeysetCursorAndBudget(t *testing.T) {
+	env := setupTelemetryClusterEnv(t)
+	ctx := env.ctx
+
+	// 1. Seed > exportChunkSize rows on n1 and verify streamLocalQueriesCSV uses keyset cursor
+	// without duplicates/skips even when new rows are inserted mid-stream.
+	const totalRows = exportChunkSize + 100
+	baseTS := int64(1700001000)
+	rows := make([]store.QueryEventRow, 0, totalRows)
+	for i := 0; i < totalRows; i++ {
+		// Include identical-timestamp batches to test (ts, id) tie-breaking.
+		rows = append(rows, store.QueryEventRow{
+			TS:       baseTS + int64(i/5),
+			ClientIP: "10.0.1.2",
+			Domain:   fmt.Sprintf("item-%04d.test", i),
+			QType:    "A",
+			Rcode:    "NOERROR",
+			Action:   "allow",
+		})
+	}
+	if err := env.st1.InsertQueryEventsBatch(ctx, rows); err != nil {
+		t.Fatal(err)
+	}
+
+	firstFilter := store.TelemetryQueryFilter{Limit: exportChunkSize}
+	firstChunk, _, err := env.st1.QueryRawEvents(ctx, firstFilter)
+	if err != nil || len(firstChunk) != exportChunkSize {
+		t.Fatalf("QueryRawEvents firstChunk failed: len=%d err=%v", len(firstChunk), err)
+	}
+
+	// Insert 50 brand-new rows AFTER firstChunk was read, BEFORE streamLocalQueriesCSV pulls remaining chunks.
+	newRows := make([]store.QueryEventRow, 0, 50)
+	for i := 0; i < 50; i++ {
+		newRows = append(newRows, store.QueryEventRow{
+			TS:       baseTS + 10000 + int64(i),
+			ClientIP: "10.0.1.9",
+			Domain:   fmt.Sprintf("concurrent-%02d.test", i),
+			QType:    "A",
+			Rcode:    "NOERROR",
+			Action:   "allow",
+		})
+	}
+	if err := env.st1.InsertQueryEventsBatch(ctx, newRows); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	streamLocalQueriesCSV(ctx, rec, "n1", env.st1, store.TelemetryQueryFilter{Limit: totalRows + 50}, firstChunk)
+	recs, err := csv.NewReader(rec.Body).ReadAll()
+	if err != nil {
+		t.Fatalf("parse streamed CSV: %v", err)
+	}
+	if len(recs) != totalRows+1 { // header + exact original totalRows (zero duplicates, zero skips)
+		t.Fatalf("expected %d CSV rows, got %d", totalRows+1, len(recs))
+	}
+	seenIDs := make(map[string]bool, totalRows)
+	for _, r := range recs[1:] {
+		if seenIDs[r[1]] {
+			t.Fatalf("duplicate row id %s in keyset-paginated CSV export", r[1])
+		}
+		seenIDs[r[1]] = true
+	}
+
+	// 2. Verify cluster export succeeds when remote peer takes longer than s.peerTimeout (using exportBudget).
+	env.srv1.peerTimeout = 150 * time.Millisecond
+	env.srv1.evictPeerTransport("n2")
+	// Recreate n2 with an artificial 250ms handler delay on /api/v1/local/telemetry/queries.
+	slowSrv2Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/local/telemetry/queries" {
+			time.Sleep(250 * time.Millisecond)
+		}
+		env.srv2.Handler().ServeHTTP(w, r)
+	})
+	slowTLS, err := pki.NewSNITLSConfig(env.srv2.bundle, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slowLn, err := tls.Listen("tcp", "127.0.0.1:0", slowTLS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slowLn.Close()
+	slowHS := &http.Server{Handler: slowSrv2Handler}
+	go func() { _ = slowHS.Serve(slowLn) }()
+	defer slowHS.Close()
+
+	if err := env.st1.UpsertPeer(ctx, store.Peer{
+		NodeID:        "n2",
+		Name:          "ns2",
+		AdvertiseAddr: slowLn.Addr().String(),
+		Role:          "rpz_mirror",
+		Status:        "online",
+		LastSeenAt:    time.Now().Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st2.InsertQueryEventsBatch(ctx, []store.QueryEventRow{
+		{TS: baseTS + 20000, ClientIP: "10.2.0.9", Domain: "slow-peer.test", QType: "A", Rcode: "NOERROR", Action: "allow"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := env.viewer.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/export?scope=queries&format=json&limit=50")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /cluster/telemetry/export with slow peer failed: status=%v err=%v", resp, err)
+	}
+	var slowExport ClusterExportQueriesResponse
+	if err := json.NewDecoder(resp.Body).Decode(&slowExport); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	foundSlow := false
+	for _, r := range slowExport.Rows {
+		if r.Domain == "slow-peer.test" {
+			foundSlow = true
+			break
+		}
+	}
+	if !foundSlow || len(slowExport.Unreachable) != 1 || slowExport.Unreachable[0].NodeID != "n3" {
+		t.Fatalf("expected slow-peer.test exported cleanly within exportBudget and only n3 unreachable, got rows=%d unreachable=%+v",
+			len(slowExport.Rows), slowExport.Unreachable)
+	}
+
+	// 3. HTTP validation and keyset query params on /local/telemetry/queries.
+	badCursorResp, err := env.viewer.Get("https://" + env.addr1 + "/api/v1/local/telemetry/queries?before_id=5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	badCursorResp.Body.Close()
+	if badCursorResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when before_id is passed without before_ts, got %d", badCursorResp.StatusCode)
+	}
+
+	cursorResp, err := env.viewer.Get(fmt.Sprintf("https://%s/api/v1/local/telemetry/queries?limit=2&before_ts=%d&before_id=%d",
+		env.addr1, firstChunk[0].TS, firstChunk[0].ID))
+	if err != nil || cursorResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /local/telemetry/queries with cursor failed: status=%v err=%v", cursorResp, err)
+	}
+	var cursorOut LocalQueriesResponse
+	if err := json.NewDecoder(cursorResp.Body).Decode(&cursorOut); err != nil {
+		t.Fatal(err)
+	}
+	cursorResp.Body.Close()
+	if len(cursorOut.Queries) != 2 || cursorOut.Queries[0].ID != firstChunk[1].ID || cursorOut.Queries[1].ID != firstChunk[2].ID {
+		t.Fatalf("unexpected keyset HTTP cursor page: got %+v, want IDs %d,%d",
+			cursorOut.Queries, firstChunk[1].ID, firstChunk[2].ID)
 	}
 }
 

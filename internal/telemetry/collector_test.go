@@ -656,7 +656,7 @@ func TestDefaultHostStatsReaderAndCollectorStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DefaultHostStatsReader.Read #1 failed: %v", err)
 	}
-	if hm1.MemTotalMB <= 0 || hm1.DiskUsedPct <= 0 || hm1.DiskUsedPct > 100 {
+	if hm1.MemTotalMB <= 0 || hm1.DiskUsedPct < 0 || hm1.DiskUsedPct > 100 {
 		t.Fatalf("unexpected host metrics #1: %+v", hm1)
 	}
 
@@ -693,4 +693,133 @@ func TestDefaultHostStatsReaderAndCollectorStart(t *testing.T) {
 	if !c.EdgeUp() {
 		t.Fatal("expected Collector.Start to perform initial poll with EdgeUp=true")
 	}
+}
+
+func TestCollectorSeedsActive5mBucketOnRestart(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	const bucketTS = int64(1700002800) // exact 300s boundary
+	// Prior bucket sample (must NOT be folded into current bucketTS).
+	if err := st.InsertNodeMetricsRaw(ctx, store.NodeMetricsRaw{
+		TS: bucketTS - 5, QPS: 999, BlockedCount: 999, RRLDrops: 99, ServfailCount: 99,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Two prior raw samples inside the active 5m bucket before control-plane restart.
+	if err := st.InsertNodeMetricsRaw(ctx, store.NodeMetricsRaw{
+		TS: bucketTS, QPS: 100, L1HitRatio: 0.60, UnboundHitRatio: 0.50, AvgLatencyMs: 10,
+		BlockedCount: 10, RRLDrops: 2, ServfailCount: 1,
+		CPUPct: 20, MemUsedMB: 500, MemTotalMB: 2048, DiskUsedPct: 40,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertNodeMetricsRaw(ctx, store.NodeMetricsRaw{
+		TS: bucketTS + 5, QPS: 200, L1HitRatio: 0.80, UnboundHitRatio: 0.70, AvgLatencyMs: 20,
+		BlockedCount: 25, RRLDrops: 3, ServfailCount: 4,
+		CPUPct: 40, MemUsedMB: 700, MemTotalMB: 2048, DiskUsedPct: 42,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate restart: brand-new Collector on the same store.
+	edgeMock := &mockEdgeStatsProvider{
+		resp: edge.StatsResponse{
+			Counters: edge.EdgeCounters{
+				TotalQueries: 500,
+				CacheHits:    450,
+				CacheMisses:  50,
+			},
+		},
+	}
+	unboundMock := &mockUnboundStatsProvider{
+		resp: map[string]string{
+			"total.num.queries":        "200",
+			"total.num.cachehits":      "180",
+			"total.recursion.time.avg": "0.015000",
+		},
+	}
+	hostMock := &mockHostStatsReader{
+		metrics: HostMetrics{CPUPct: 30, MemUsedMB: 600, MemTotalMB: 2048, DiskUsedPct: 44},
+	}
+
+	c := NewCollector(t.TempDir(), st, edgeMock, unboundMock, hostMock, 5*time.Second)
+
+	// Collect at T+15s: baseline poll gives QPS=0, L1=0.90, Unbound=0.90, counts=0.
+	if _, err := c.CollectOnce(ctx, time.Unix(bucketTS+15, 0)); err != nil {
+		t.Fatalf("CollectOnce after restart failed: %v", err)
+	}
+
+	rollups, err := st.ListNodeMetrics5m(ctx, bucketTS, bucketTS, 10)
+	if err != nil {
+		t.Fatalf("ListNodeMetrics5m failed: %v", err)
+	}
+	if len(rollups) != 1 {
+		t.Fatalf("expected 1 5m rollup row, got %d", len(rollups))
+	}
+	got := rollups[0]
+	if got.BlockedCount != 35 || got.RRLDrops != 5 || got.ServfailCount != 5 {
+		t.Fatalf("expected seeded counts (35, 5, 5), got (%d, %d, %d)", got.BlockedCount, got.RRLDrops, got.ServfailCount)
+	}
+	assertApprox(t, "seeded.QPSMax", got.QPSMax, 200.0, 1e-6)
+	assertApprox(t, "seeded.QPSAvg", got.QPSAvg, (100.0+200.0+0.0)/3.0, 1e-6)
+	assertApprox(t, "seeded.L1HitRatio", got.L1HitRatio, (0.60+0.80+0.90)/3.0, 1e-6)
+	assertApprox(t, "seeded.UnboundHitRatio", got.UnboundHitRatio, (0.50+0.70+0.90)/3.0, 1e-6)
+	assertApprox(t, "seeded.CPUPct", got.CPUPct, 30.0, 1e-6)
+	assertApprox(t, "seeded.MemUsedMB", got.MemUsedMB, 600.0, 1e-6)
+	assertApprox(t, "seeded.DiskUsedPct", got.DiskUsedPct, 42.0, 1e-6)
+
+	// Cancelled context must return ctx.Err() immediately without overwriting Latest snapshot.
+	cancelledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := c.CollectOnce(cancelledCtx, time.Unix(bucketTS+20, 0)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from CollectOnce, got %v", err)
+	}
+	snap, ok := c.Latest()
+	if !ok || snap.LastCollectedAt != bucketTS+15 {
+		t.Fatalf("cancelled CollectOnce overwrote snapshot: ok=%v snap=%+v", ok, snap)
+	}
+}
+
+func TestCollectorIdleTicksDoNotDiluteHitRatios(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	edgeMock := &mockEdgeStatsProvider{}
+	unboundMock := &mockUnboundStatsProvider{}
+	hostMock := &mockHostStatsReader{
+		metrics: HostMetrics{CPUPct: 10, MemUsedMB: 256, MemTotalMB: 2048, DiskUsedPct: 20},
+	}
+	c := NewCollector(t.TempDir(), st, edgeMock, unboundMock, hostMock, 5*time.Second)
+
+	t0 := time.Unix(1700002800, 0)
+	// Tick 1: baseline with 80% L1 hit ratio and 60% Unbound hit ratio.
+	edgeMock.Set(edge.StatsResponse{Counters: edge.EdgeCounters{TotalQueries: 100, CacheHits: 80, CacheMisses: 20}}, nil)
+	unboundMock.Set(map[string]string{"total.num.queries": "100", "total.num.cachehits": "60"}, nil)
+	if _, err := c.CollectOnce(ctx, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Tick 2 (+5s): completely idle (zero query delta on both edge and unbound).
+	if _, err := c.CollectOnce(ctx, t0.Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Tick 3 (+10s): active queries with 100% L1 hit ratio and 80% Unbound hit ratio.
+	edgeMock.Set(edge.StatsResponse{Counters: edge.EdgeCounters{TotalQueries: 200, CacheHits: 180, CacheMisses: 20}}, nil)
+	unboundMock.Set(map[string]string{"total.num.queries": "200", "total.num.cachehits": "140"}, nil)
+	if _, err := c.CollectOnce(ctx, t0.Add(10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	rollups, err := st.ListNodeMetrics5m(ctx, t0.Unix(), t0.Unix(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rollups) != 1 {
+		t.Fatalf("expected 1 rollup, got %d", len(rollups))
+	}
+	// Average over the 2 active samples (0.80 and 1.00 => 0.90), NOT diluted by tick 2's 0.0!
+	assertApprox(t, "L1HitRatio", rollups[0].L1HitRatio, 0.90, 1e-6)
+	assertApprox(t, "UnboundHitRatio", rollups[0].UnboundHitRatio, 0.70, 1e-6)
 }

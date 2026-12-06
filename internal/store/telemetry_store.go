@@ -515,8 +515,13 @@ func (s *Store) ListDomainRollups(
 
 	clauses, args := buildHourRangeClauses("hour_ts", fromTS, toTS)
 	if trimmed := normalizeDomainName(search); trimmed != "" {
-		clauses = append(clauses, `domain LIKE ? ESCAPE '\'`)
-		args = append(args, domainLikePattern(trimmed))
+		if trimmed == "." {
+			clauses = append(clauses, "domain = ?")
+			args = append(args, ".")
+		} else {
+			clauses = append(clauses, `domain LIKE ? ESCAPE '\'`)
+			args = append(args, domainLikePattern(trimmed))
+		}
 	}
 
 	where := ""
@@ -663,8 +668,22 @@ func (s *Store) QueryRawEvents(ctx context.Context, filter TelemetryQueryFilter)
 
 	clauses, args := buildRangeClauses("ts", filter.FromTS, filter.ToTS)
 	if d := normalizeDomainName(filter.Domain); d != "" {
-		clauses = append(clauses, `domain LIKE ? ESCAPE '\'`)
-		args = append(args, domainLikePattern(d))
+		if d == "." {
+			clauses = append(clauses, "domain = ?")
+			args = append(args, ".")
+		} else {
+			clauses = append(clauses, `domain LIKE ? ESCAPE '\'`)
+			args = append(args, domainLikePattern(d))
+		}
+	}
+	if filter.BeforeTS > 0 {
+		if filter.BeforeID > 0 {
+			clauses = append(clauses, "(ts < ? OR (ts = ? AND id < ?))")
+			args = append(args, filter.BeforeTS, filter.BeforeTS, filter.BeforeID)
+		} else {
+			clauses = append(clauses, "ts < ?")
+			args = append(args, filter.BeforeTS)
+		}
 	}
 	if ip := strings.TrimSpace(filter.ClientIP); ip != "" {
 		if strings.Contains(ip, "*") {

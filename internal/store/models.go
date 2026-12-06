@@ -213,6 +213,8 @@ type TelemetryQueryFilter struct {
 	Action      string `json:"action"`
 	RuleSource  string `json:"rule_source"`
 	OnlyBlocked bool   `json:"only_blocked"`
+	BeforeTS    int64  `json:"before_ts,omitempty"`
+	BeforeID    int64  `json:"before_id,omitempty"`
 	Limit       int    `json:"limit"`
 	Offset      int    `json:"offset"`
 }

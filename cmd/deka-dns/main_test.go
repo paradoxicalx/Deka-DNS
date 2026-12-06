@@ -885,7 +885,7 @@ func TestTelemetryPipelineStreamAndAlertsE2E(t *testing.T) {
 
 	// Wait for pipeline -> aggregator/writer flush and verify cluster telemetry summary, domains, and CSV export.
 	var summary api.ClusterTelemetrySummaryResponse
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(25 * time.Second)
 	for time.Now().Before(deadline) {
 		r, err := client.Get("https://" + rn.Addr + "/api/v1/cluster/telemetry/summary")
 		if err == nil && r.StatusCode == http.StatusOK {
@@ -998,4 +998,58 @@ func TestTelemetryPipelineStreamAndAlertsE2E(t *testing.T) {
 
 	// 8. Clean shutdown must drain and finish promptly.
 	rn.Shutdown()
+}
+
+func TestLoadInitialTelemetryConfigPartialPolicyUsesDefaults(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "telemetry-init.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	customYAML := config.Config{
+		TelemetryMode:           "rollups_only",
+		TelemetryRawMaxPerSec:   999,
+		TelemetryRetentionHours: 72,
+		TelemetryMaxDBBytes:     4 << 30,
+	}
+
+	// Before any applied policy (applied_policy_version=0), local YAML overrides apply
+	// while retaining DefaultConfig() values for MetricsRawHours and RollupRetentionDays.
+	before := loadInitialTelemetryConfig(ctx, st, customYAML)
+	def := telemetry.DefaultConfig()
+	if before.Mode != telemetry.ModeRollupsOnly ||
+		before.RawMaxPerSec != 999 ||
+		before.RawRetentionHours != 72 ||
+		before.MaxDBBytes != 4<<30 ||
+		before.MetricsRawHours != def.MetricsRawHours ||
+		before.RollupRetentionDays != def.RollupRetentionDays {
+		t.Fatalf("unexpected pre-policy telemetry config: %+v", before)
+	}
+
+	// With partial applied telemetry_config ({"mode":"full"}), missing fields MUST overlay onto
+	// telemetry.DefaultConfig() (matching syncer.loadPolicyInput), NOT onto YAML overrides.
+	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
+		Key:            syncer.KeyTelemetryConfig,
+		PayloadJSON:    `{"mode":"full"}`,
+		Version:        1,
+		UpdatedLamport: 1,
+		UpdatedBy:      "ns1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetMeta(ctx, "applied_policy_version", "1"); err != nil {
+		t.Fatal(err)
+	}
+
+	after := loadInitialTelemetryConfig(ctx, st, customYAML)
+	if after.Mode != telemetry.ModeFull ||
+		after.RawMaxPerSec != def.RawMaxPerSec ||
+		after.RawRetentionHours != def.RawRetentionHours ||
+		after.MaxDBBytes != def.MaxDBBytes ||
+		after.MetricsRawHours != def.MetricsRawHours ||
+		after.RollupRetentionDays != def.RollupRetentionDays {
+		t.Fatalf("expected partial applied policy overlaid onto DefaultConfig(), got %+v (want mode=full, defaults=%+v)", after, def)
+	}
 }

@@ -558,6 +558,21 @@ func (c *Coordinator) loadPolicyInput(ctx context.Context) (compiledPolicyInput,
 						return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: invalid mode %q", pol.Key, tCfg.Mode)
 					}
 				}
+				if tCfg.RawMaxPerSec < 0 {
+					return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: raw_max_per_sec must be >= 0 (got %d)", pol.Key, tCfg.RawMaxPerSec)
+				}
+				if tCfg.MaxDBBytes < 0 {
+					return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: max_db_bytes must be >= 0 (got %d)", pol.Key, tCfg.MaxDBBytes)
+				}
+				if tCfg.MetricsRawHours < 0 {
+					return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: metrics_raw_hours must be >= 0 (got %d)", pol.Key, tCfg.MetricsRawHours)
+				}
+				if tCfg.RollupRetentionDays < 0 {
+					return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: rollup_retention_days must be >= 0 (got %d)", pol.Key, tCfg.RollupRetentionDays)
+				}
+				if tCfg.RawRetentionHours != 0 && (tCfg.RawRetentionHours < 1 || tCfg.RawRetentionHours > 168) {
+					return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: raw_retention_hours must be between 1 and 168 (got %d)", pol.Key, tCfg.RawRetentionHours)
+				}
 			}
 			out.telemetryCfg = tCfg
 			out.hasTelemetryCfg = true

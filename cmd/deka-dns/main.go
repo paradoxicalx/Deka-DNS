@@ -621,34 +621,41 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 }
 
 func loadInitialTelemetryConfig(ctx context.Context, st *store.Store, cfg config.Config) telemetry.Config {
-	out := telemetry.Config{
-		Mode:              telemetry.SamplingMode(cfg.TelemetryMode),
-		RawMaxPerSec:      cfg.TelemetryRawMaxPerSec,
-		RawRetentionHours: cfg.TelemetryRetentionHours,
-		MaxDBBytes:        cfg.TelemetryMaxDBBytes,
+	base := telemetry.DefaultConfig()
+	if mode := strings.TrimSpace(cfg.TelemetryMode); mode != "" {
+		base.Mode = telemetry.SamplingMode(mode)
+	}
+	if cfg.TelemetryRawMaxPerSec > 0 {
+		base.RawMaxPerSec = cfg.TelemetryRawMaxPerSec
+	}
+	if cfg.TelemetryRetentionHours > 0 {
+		base.RawRetentionHours = cfg.TelemetryRetentionHours
+	}
+	if cfg.TelemetryMaxDBBytes > 0 {
+		base.MaxDBBytes = cfg.TelemetryMaxDBBytes
 	}
 	if st == nil {
-		return out
+		return base
 	}
 	rawApplied, ok, err := st.GetMeta(ctx, "applied_policy_version")
 	if err != nil || !ok {
-		return out
+		return base
 	}
 	appliedVer, err := strconv.ParseInt(strings.TrimSpace(rawApplied), 10, 64)
 	if err != nil || appliedVer <= 0 {
-		return out
+		return base
 	}
 	pol, err := st.GetClusterPolicy(ctx, syncer.KeyTelemetryConfig)
 	if err != nil || pol.Version > appliedVer {
-		return out
+		return base
 	}
 	trimmed := strings.TrimSpace(pol.PayloadJSON)
 	if trimmed == "" || trimmed == "null" {
-		return out
+		return base
 	}
-	overlaid := out
+	overlaid := telemetry.DefaultConfig()
 	if err := json.Unmarshal([]byte(trimmed), &overlaid); err != nil {
-		return out
+		return base
 	}
 	return overlaid
 }

@@ -590,11 +590,13 @@ func (s *Server) handleClusterTelemetryExport(w http.ResponseWriter, r *http.Req
 	}
 	claims, _ := auth.ClaimsFromContext(ctx)
 
+	exportBudget := max(s.peerTimeout*10, 30*time.Second)
+
 	if scope == "domains" {
 		search := firstNonEmpty(q.Get("search"), q.Get("q"), filter.Domain)
 		fetchLimit := min(filter.Offset+filter.Limit, maxExportLimit)
 
-		perNode, unreachable := fanoutPeers(ctx, s, peers, func(peerCtx context.Context, p store.Peer) ([]store.DomainHourlyStat, error) {
+		perNode, unreachable := fanoutPeersWithTimeout(ctx, exportBudget, peers, func(peerCtx context.Context, p store.Peer) ([]store.DomainHourlyStat, error) {
 			if p.NodeID == s.mgr.SelfID() {
 				return s.fetchLocalDomainsChunked(peerCtx, filter.FromTS, filter.ToTS, search, filter.OnlyBlocked, fetchLimit)
 			}
@@ -622,7 +624,7 @@ func (s *Server) handleClusterTelemetryExport(w http.ResponseWriter, r *http.Req
 	localFilter.Limit = fetchLimit
 	localFilter.Offset = 0
 
-	perNode, unreachable := fanoutPeers(ctx, s, peers, func(peerCtx context.Context, p store.Peer) ([]NodeQueryEventRow, error) {
+	perNode, unreachable := fanoutPeersWithTimeout(ctx, exportBudget, peers, func(peerCtx context.Context, p store.Peer) ([]NodeQueryEventRow, error) {
 		if p.NodeID == s.mgr.SelfID() {
 			return s.fetchLocalQueriesChunked(peerCtx, localFilter)
 		}
@@ -1020,6 +1022,15 @@ func fanoutPeers[T any](
 	peers []store.Peer,
 	fn func(peerCtx context.Context, peer store.Peer) (T, error),
 ) ([]T, []UnreachablePeer) {
+	return fanoutPeersWithTimeout(ctx, s.peerTimeout, peers, fn)
+}
+
+func fanoutPeersWithTimeout[T any](
+	ctx context.Context,
+	timeout time.Duration,
+	peers []store.Peer,
+	fn func(peerCtx context.Context, peer store.Peer) (T, error),
+) ([]T, []UnreachablePeer) {
 	type item struct {
 		val         T
 		unreachable *UnreachablePeer
@@ -1030,7 +1041,7 @@ func fanoutPeers[T any](
 		wg.Add(1)
 		go func(idx int, p store.Peer) {
 			defer wg.Done()
-			peerCtx, cancel := context.WithTimeout(ctx, s.peerTimeout)
+			peerCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 
 			val, err := fn(peerCtx, p)
@@ -1129,11 +1140,9 @@ func (s *Server) fetchLocalQueriesChunked(ctx context.Context, filter store.Tele
 	selfID := s.mgr.SelfID()
 	out := make([]NodeQueryEventRow, 0)
 	remaining := filter.Limit
-	offset := filter.Offset
+	chunkFilter := filter
 	for remaining > 0 {
-		chunkFilter := filter
 		chunkFilter.Limit = min(exportChunkSize, remaining)
-		chunkFilter.Offset = offset
 		chunk, _, err := s.store.QueryRawEvents(ctx, chunkFilter)
 		if err != nil {
 			return nil, err
@@ -1141,10 +1150,14 @@ func (s *Server) fetchLocalQueriesChunked(ctx context.Context, filter store.Tele
 		for _, row := range chunk {
 			out = append(out, NodeQueryEventRow{NodeID: selfID, QueryEventRow: row})
 		}
-		if len(chunk) < chunkFilter.Limit {
+		if len(chunk) < chunkFilter.Limit || len(chunk) == 0 {
 			break
 		}
-		offset += len(chunk)
+		last := chunk[len(chunk)-1]
+		chunkFilter = filter
+		chunkFilter.Offset = 0
+		chunkFilter.BeforeTS = last.TS
+		chunkFilter.BeforeID = last.ID
 		remaining -= len(chunk)
 	}
 	return out, nil
@@ -1155,11 +1168,9 @@ func (s *Server) fetchRemoteQueriesChunked(ctx context.Context, peer store.Peer,
 	total := 0
 	first := true
 	remaining := filter.Limit
-	offset := filter.Offset
+	chunkFilter := filter
 	for remaining > 0 {
-		chunkFilter := filter
 		chunkFilter.Limit = min(exportChunkSize, remaining)
-		chunkFilter.Offset = offset
 		var res LocalQueriesResponse
 		if err := s.callPeerJSONWithQuery(ctx, peer, claims, http.MethodGet, "/api/v1/local/telemetry/queries", buildTelemetryFilterQuery(chunkFilter), nil, &res); err != nil {
 			return nil, 0, err
@@ -1174,10 +1185,14 @@ func (s *Server) fetchRemoteQueriesChunked(ctx context.Context, peer store.Peer,
 			}
 		}
 		out = append(out, res.Queries...)
-		if len(res.Queries) < chunkFilter.Limit {
+		if len(res.Queries) < chunkFilter.Limit || len(res.Queries) == 0 {
 			break
 		}
-		offset += len(res.Queries)
+		last := res.Queries[len(res.Queries)-1]
+		chunkFilter = filter
+		chunkFilter.Offset = 0
+		chunkFilter.BeforeTS = last.TS
+		chunkFilter.BeforeID = last.ID
 		remaining -= len(res.Queries)
 	}
 	return out, total, nil
@@ -1199,12 +1214,17 @@ func streamLocalQueriesCSV(
 	cw.Flush()
 
 	written := len(firstChunk)
-	offset := filter.Offset + written
 	chunkSize := min(exportChunkSize, filter.Limit)
-	for written < filter.Limit && len(firstChunk) >= chunkSize {
+	var lastRow store.QueryEventRow
+	if written > 0 {
+		lastRow = firstChunk[written-1]
+	}
+	for written < filter.Limit && len(firstChunk) >= chunkSize && len(firstChunk) > 0 {
 		nextFilter := filter
 		nextFilter.Limit = min(exportChunkSize, filter.Limit-written)
-		nextFilter.Offset = offset
+		nextFilter.Offset = 0
+		nextFilter.BeforeTS = lastRow.TS
+		nextFilter.BeforeID = lastRow.ID
 		chunk, _, err := st.QueryRawEvents(ctx, nextFilter)
 		if err != nil || len(chunk) == 0 {
 			break
@@ -1212,7 +1232,7 @@ func streamLocalQueriesCSV(
 		writeQueryChunkCSV(cw, selfID, chunk)
 		cw.Flush()
 		written += len(chunk)
-		offset += len(chunk)
+		lastRow = chunk[len(chunk)-1]
 		if len(chunk) < nextFilter.Limit {
 			break
 		}
@@ -1285,12 +1305,17 @@ func streamLocalQueriesJSON(
 	_ = bw.Flush()
 
 	written := len(firstChunk)
-	offset := filter.Offset + written
 	chunkSize := min(exportChunkSize, filter.Limit)
-	for written < filter.Limit && len(firstChunk) >= chunkSize {
+	var lastRow store.QueryEventRow
+	if written > 0 {
+		lastRow = firstChunk[written-1]
+	}
+	for written < filter.Limit && len(firstChunk) >= chunkSize && len(firstChunk) > 0 {
 		nextFilter := filter
 		nextFilter.Limit = min(exportChunkSize, filter.Limit-written)
-		nextFilter.Offset = offset
+		nextFilter.Offset = 0
+		nextFilter.BeforeTS = lastRow.TS
+		nextFilter.BeforeID = lastRow.ID
 		chunk, _, err := st.QueryRawEvents(ctx, nextFilter)
 		if err != nil || len(chunk) == 0 {
 			break
@@ -1298,7 +1323,7 @@ func streamLocalQueriesJSON(
 		writeChunk(chunk)
 		_ = bw.Flush()
 		written += len(chunk)
-		offset += len(chunk)
+		lastRow = chunk[len(chunk)-1]
 		if len(chunk) < nextFilter.Limit {
 			break
 		}
@@ -1788,6 +1813,17 @@ func parseTelemetryQueryFilter(q url.Values, defaultLimit, maxLimit int) (store.
 	if err != nil {
 		return store.TelemetryQueryFilter{}, err
 	}
+	beforeTS, err := parseOptionalInt64(q.Get("before_ts"), "before_ts")
+	if err != nil {
+		return store.TelemetryQueryFilter{}, err
+	}
+	beforeID, err := parseOptionalInt64(q.Get("before_id"), "before_id")
+	if err != nil {
+		return store.TelemetryQueryFilter{}, err
+	}
+	if beforeID > 0 && beforeTS == 0 {
+		return store.TelemetryQueryFilter{}, errors.New("before_id requires before_ts")
+	}
 	return store.TelemetryQueryFilter{
 		FromTS:      fromTS,
 		ToTS:        toTS,
@@ -1799,6 +1835,8 @@ func parseTelemetryQueryFilter(q url.Values, defaultLimit, maxLimit int) (store.
 		Action:      strings.TrimSpace(q.Get("action")),
 		RuleSource:  strings.TrimSpace(q.Get("rule_source")),
 		OnlyBlocked: onlyBlocked,
+		BeforeTS:    beforeTS,
+		BeforeID:    beforeID,
 		Limit:       limit,
 		Offset:      offset,
 	}, nil
@@ -1835,6 +1873,12 @@ func buildTelemetryFilterQuery(f store.TelemetryQueryFilter) url.Values {
 	}
 	if f.OnlyBlocked {
 		v.Set("only_blocked", "true")
+	}
+	if f.BeforeTS > 0 {
+		v.Set("before_ts", strconv.FormatInt(f.BeforeTS, 10))
+		if f.BeforeID > 0 {
+			v.Set("before_id", strconv.FormatInt(f.BeforeID, 10))
+		}
 	}
 	if f.Limit > 0 {
 		v.Set("limit", strconv.Itoa(f.Limit))

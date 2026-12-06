@@ -121,7 +121,12 @@ func (r *DefaultHostStatsReader) Read(ctx context.Context, dataDir string) (Host
 		if st.Blocks > st.Bfree {
 			used = st.Blocks - st.Bfree
 		}
-		out.DiskUsedPct = clampPct(float64(used) / float64(st.Blocks) * 100.0)
+		total := used + st.Bavail
+		if total == 0 {
+			out.DiskUsedPct = 0
+		} else {
+			out.DiskUsedPct = clampPct(float64(used) / float64(total) * 100.0)
+		}
 	}
 
 	return out, errors.Join(errs...)
@@ -231,19 +236,21 @@ func ParseProcMeminfo(raw string) (float64, float64, error) {
 }
 
 type bucket5mAcc struct {
-	bucketTS           int64
-	samples            int64
-	qpsSum             float64
-	qpsMax             float64
-	l1HitRatioSum      float64
-	unboundHitRatioSum float64
-	avgLatencyMsSum    float64
-	blockedSum         int64
-	rrlDropsSum        int64
-	servfailSum        int64
-	cpuPctSum          float64
-	memUsedMBSum       float64
-	diskUsedPctSum     float64
+	bucketTS             int64
+	samples              int64
+	l1ActiveSamples      int64
+	unboundActiveSamples int64
+	qpsSum               float64
+	qpsMax               float64
+	l1HitRatioSum        float64
+	unboundHitRatioSum   float64
+	avgLatencyMsSum      float64
+	blockedSum           int64
+	rrlDropsSum          int64
+	servfailSum          int64
+	cpuPctSum            float64
+	memUsedMBSum         float64
+	diskUsedPctSum       float64
 }
 
 func (b *bucket5mAcc) add(m store.NodeMetricsRaw) store.NodeMetrics5m {
@@ -252,8 +259,14 @@ func (b *bucket5mAcc) add(m store.NodeMetricsRaw) store.NodeMetrics5m {
 	if b.samples == 1 || m.QPS > b.qpsMax {
 		b.qpsMax = m.QPS
 	}
-	b.l1HitRatioSum += m.L1HitRatio
-	b.unboundHitRatioSum += m.UnboundHitRatio
+	if m.L1HitRatio > 0 || m.QPS > 0 {
+		b.l1ActiveSamples++
+		b.l1HitRatioSum += m.L1HitRatio
+	}
+	if m.UnboundHitRatio > 0 || m.QPS > 0 {
+		b.unboundActiveSamples++
+		b.unboundHitRatioSum += m.UnboundHitRatio
+	}
 	b.avgLatencyMsSum += m.AvgLatencyMs
 	b.blockedSum += m.BlockedCount
 	b.rrlDropsSum += m.RRLDrops
@@ -263,12 +276,20 @@ func (b *bucket5mAcc) add(m store.NodeMetricsRaw) store.NodeMetrics5m {
 	b.diskUsedPctSum += m.DiskUsedPct
 
 	n := float64(b.samples)
+	l1HitRatio := 0.0
+	if b.l1ActiveSamples > 0 {
+		l1HitRatio = b.l1HitRatioSum / float64(b.l1ActiveSamples)
+	}
+	unboundHitRatio := 0.0
+	if b.unboundActiveSamples > 0 {
+		unboundHitRatio = b.unboundHitRatioSum / float64(b.unboundActiveSamples)
+	}
 	return store.NodeMetrics5m{
 		BucketTS:        b.bucketTS,
 		QPSAvg:          b.qpsSum / n,
 		QPSMax:          b.qpsMax,
-		L1HitRatio:      b.l1HitRatioSum / n,
-		UnboundHitRatio: b.unboundHitRatioSum / n,
+		L1HitRatio:      l1HitRatio,
+		UnboundHitRatio: unboundHitRatio,
 		AvgLatencyMs:    b.avgLatencyMsSum / n,
 		BlockedCount:    b.blockedSum,
 		RRLDrops:        b.rrlDropsSum,
@@ -338,6 +359,9 @@ func (c *Collector) CollectOnce(ctx context.Context, now time.Time) (store.NodeM
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return store.NodeMetricsRaw{}, err
+	}
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -392,11 +416,26 @@ func (c *Collector) CollectOnce(ctx context.Context, now time.Time) (store.NodeM
 		} else {
 			bucketTS := bucket5mFloor(ts)
 			if c.bucket5m == nil || c.bucket5m.bucketTS != bucketTS {
-				c.bucket5m = &bucket5mAcc{bucketTS: bucketTS}
+				acc := &bucket5mAcc{bucketTS: bucketTS}
+				if c.bucket5m == nil && ts > bucketTS {
+					prior, listErr := c.store.ListNodeMetricsRaw(ctx, bucketTS, ts-1, 128)
+					if listErr != nil {
+						persistErr = listErr
+					} else {
+						for _, p := range prior {
+							acc.add(p)
+						}
+					}
+				}
+				if persistErr == nil {
+					c.bucket5m = acc
+				}
 			}
-			m5 := c.bucket5m.add(raw)
-			if err := c.store.UpsertNodeMetrics5m(ctx, m5); err != nil {
-				persistErr = err
+			if persistErr == nil {
+				m5 := c.bucket5m.add(raw)
+				if err := c.store.UpsertNodeMetrics5m(ctx, m5); err != nil {
+					persistErr = err
+				}
 			}
 		}
 		if persistErr != nil {

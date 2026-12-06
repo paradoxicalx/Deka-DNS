@@ -12,6 +12,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/deka-dns/deka-dns/internal/auth"
@@ -49,6 +50,8 @@ type Server struct {
 	setupMu  sync.Mutex
 	userMu   sync.Mutex
 	policyMu sync.Mutex
+
+	dnsSvc atomic.Pointer[DNSServices]
 }
 
 // NewServer constructs an API Server wired with authentication, RBAC, mTLS proxy,
@@ -107,17 +110,30 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) registerRoutes() {
+	requireViewer := auth.RequireRole(auth.RoleViewer)
+	requireOperator := auth.RequireRole(auth.RoleOperator)
+	requireAdmin := auth.RequireRole(auth.RoleAdmin)
+
 	// Node-local endpoints (reached directly or via /api/v1/nodes/{nodeId}/{rest...}).
-	s.localMux.Handle("GET /api/v1/local/info", auth.RequireRole(auth.RoleViewer)(http.HandlerFunc(s.handleLocalInfo)))
-	s.localMux.Handle("GET /api/v1/local/health", auth.RequireRole(auth.RoleViewer)(http.HandlerFunc(s.handleLocalHealth)))
-	s.localMux.Handle("GET /api/v1/local/ws/ping", auth.RequireRole(auth.RoleViewer)(http.HandlerFunc(s.handleLocalWSPing)))
+	s.localMux.Handle("GET /api/v1/local/info", requireViewer(http.HandlerFunc(s.handleLocalInfo)))
+	s.localMux.Handle("GET /api/v1/local/health", requireViewer(http.HandlerFunc(s.handleLocalHealth)))
+	s.localMux.Handle("GET /api/v1/local/ws/ping", requireViewer(http.HandlerFunc(s.handleLocalWSPing)))
+	s.localMux.Handle("GET /api/v1/local/edge/stats", requireViewer(http.HandlerFunc(s.handleLocalEdgeStats)))
+	s.localMux.Handle("GET /api/v1/local/komdigi/status", requireViewer(http.HandlerFunc(s.handleLocalKomdigiStatus)))
+	s.localMux.Handle("GET /api/v1/local/policy-diff", requireViewer(http.HandlerFunc(s.handleLocalPolicyDiff)))
+	s.localMux.Handle("GET /api/v1/local/unbound/snapshots", requireViewer(http.HandlerFunc(s.handleLocalUnboundSnapshots)))
+	s.localMux.Handle("POST /api/v1/local/dig", requireViewer(http.HandlerFunc(s.handleLocalDig)))
+
+	s.localMux.Handle("POST /api/v1/local/sync-now", requireOperator(http.HandlerFunc(s.handleLocalSyncNow)))
+	s.localMux.Handle("POST /api/v1/local/komdigi/sync", requireOperator(http.HandlerFunc(s.handleLocalKomdigiSync)))
+	s.localMux.Handle("POST /api/v1/local/edge/flush-cache", requireOperator(http.HandlerFunc(s.handleLocalEdgeFlushCache)))
+	s.localMux.Handle("POST /api/v1/local/unbound/apply", requireOperator(http.HandlerFunc(s.handleLocalUnboundApply)))
+	s.localMux.Handle("POST /api/v1/local/unbound/rollback/{id}", requireOperator(http.HandlerFunc(s.handleLocalUnboundRollback)))
+	s.localMux.Handle("POST /api/v1/local/unbound/flush", requireOperator(http.HandlerFunc(s.handleLocalUnboundFlush)))
 	s.localMux.HandleFunc("/", s.handleNotFoundJSON)
 
 	// Authenticated API router wrapped by auth.Authenticate.
 	authedMux := http.NewServeMux()
-	requireViewer := auth.RequireRole(auth.RoleViewer)
-	requireOperator := auth.RequireRole(auth.RoleOperator)
-	requireAdmin := auth.RequireRole(auth.RoleAdmin)
 
 	authedMux.Handle("POST /api/v1/auth/logout", requireViewer(http.HandlerFunc(s.handleLogout)))
 	authedMux.Handle("GET /api/v1/auth/me", requireViewer(http.HandlerFunc(s.handleMe)))
@@ -128,8 +144,13 @@ func (s *Server) registerRoutes() {
 	authedMux.Handle("GET /api/v1/cluster/peers", requireViewer(http.HandlerFunc(s.handleListPeers)))
 	authedMux.Handle("GET /api/v1/cluster/audit-logs", requireViewer(http.HandlerFunc(s.handleListAuditLogs)))
 	authedMux.Handle("GET /api/v1/cluster/policies", requireViewer(http.HandlerFunc(s.handleListPolicies)))
+	authedMux.Handle("POST /api/v1/cluster/dig", requireViewer(http.HandlerFunc(s.handleClusterDig)))
 
 	authedMux.Handle("PUT /api/v1/cluster/policies/{key}", requireOperator(http.HandlerFunc(s.handlePutPolicy)))
+	authedMux.Handle("POST /api/v1/cluster/sync-all-pending", requireOperator(http.HandlerFunc(s.handleClusterSyncAllPending)))
+	authedMux.Handle("POST /api/v1/cluster/rpz/import-preview", requireOperator(http.HandlerFunc(s.handleClusterRPZImportPreview)))
+	authedMux.Handle("POST /api/v1/cluster/reverse/import-bind", requireOperator(http.HandlerFunc(s.handleClusterReverseImportBind)))
+	authedMux.Handle("POST /api/v1/cluster/blockpage/preview", requireOperator(http.HandlerFunc(s.handleClusterBlockPagePreview)))
 
 	authedMux.Handle("POST /api/v1/cluster/join-tokens", requireAdmin(http.HandlerFunc(s.handleCreateJoinToken)))
 	authedMux.Handle("GET /api/v1/cluster/join-tokens", requireAdmin(http.HandlerFunc(s.handleListJoinTokens)))
@@ -154,6 +175,7 @@ func (s *Server) registerRoutes() {
 
 	topMux.HandleFunc("POST /api/v1/cluster/join", s.handleClusterJoin)
 	topMux.HandleFunc("POST /api/v1/internal/gossip", s.handleInternalGossip)
+	topMux.HandleFunc("GET /api/v1/internal/rpz/bundle", s.handleInternalRPZBundle)
 
 	authedHandler := auth.Authenticate(s.tm, isPeerMTLS)(authedMux)
 	topMux.Handle("/api/", authedHandler)

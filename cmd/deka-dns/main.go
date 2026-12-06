@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -22,10 +23,15 @@ import (
 
 	"github.com/deka-dns/deka-dns/internal/api"
 	"github.com/deka-dns/deka-dns/internal/auth"
+	"github.com/deka-dns/deka-dns/internal/blockpage"
 	"github.com/deka-dns/deka-dns/internal/cluster"
 	"github.com/deka-dns/deka-dns/internal/config"
+	"github.com/deka-dns/deka-dns/internal/edge"
 	"github.com/deka-dns/deka-dns/internal/pki"
+	"github.com/deka-dns/deka-dns/internal/rpz"
 	"github.com/deka-dns/deka-dns/internal/store"
+	"github.com/deka-dns/deka-dns/internal/syncer"
+	"github.com/deka-dns/deka-dns/internal/unbound"
 	"gopkg.in/yaml.v3"
 )
 
@@ -102,12 +108,20 @@ func parseServeConfig(args []string, stderr io.Writer) (config.Config, int) {
 	fs.SetOutput(stderr)
 
 	var (
-		configPath string
-		dataDir    string
-		listenAddr string
-		advAddr    string
-		nodeName   string
-		nodeRole   string
+		configPath     string
+		dataDir        string
+		listenAddr     string
+		advAddr        string
+		nodeName       string
+		nodeRole       string
+		edgeSocket     string
+		edgeDNS        string
+		unboundAddr    string
+		unboundCtrl    string
+		unboundConf    string
+		blockPage      bool
+		blockPageHTTP  string
+		blockPageHTTPS string
 	)
 	fs.StringVar(&configPath, "config", "", "path to YAML configuration file")
 	fs.StringVar(&dataDir, "data-dir", "", "data directory for SQLite DB and PKI material")
@@ -115,15 +129,27 @@ func parseServeConfig(args []string, stderr io.Writer) (config.Config, int) {
 	fs.StringVar(&advAddr, "advertise", "", "cluster-reachable host:port address for peer gossip")
 	fs.StringVar(&nodeName, "name", "", "human-readable node hostname")
 	fs.StringVar(&nodeRole, "role", "", "node replication role (rpz_puller|rpz_mirror|resolver)")
+	fs.StringVar(&edgeSocket, "edge-socket", "", "Unix IPC socket path for deka-edge")
+	fs.StringVar(&edgeDNS, "edge-dns", "", "DNS address for local dig queries (default 127.0.0.1:53)")
+	fs.StringVar(&unboundAddr, "unbound-addr", "", "loopback Unbound recursive listener address")
+	fs.StringVar(&unboundCtrl, "unbound-control", "", "loopback unbound-control address")
+	fs.StringVar(&unboundConf, "unbound-conf", "", "managed Unbound config drop-in path")
+	fs.BoolVar(&blockPage, "blockpage", false, "enable built-in walled-garden block page HTTP/HTTPS listeners")
+	fs.StringVar(&blockPageHTTP, "blockpage-http", "", "block page HTTP listen address (default :80)")
+	fs.StringVar(&blockPageHTTPS, "blockpage-https", "", "block page HTTPS listen address (default :443)")
 
 	if err := fs.Parse(args); err != nil {
 		return config.Config{}, 2
 	}
 
 	roleSet := false
+	blockPageSet := false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "role" {
+		switch f.Name {
+		case "role":
 			roleSet = true
+		case "blockpage":
+			blockPageSet = true
 		}
 	})
 
@@ -146,6 +172,30 @@ func parseServeConfig(args []string, stderr io.Writer) (config.Config, int) {
 	}
 	if nodeRole != "" {
 		cfg.NodeRole = config.NodeRole(nodeRole)
+	}
+	if edgeSocket != "" {
+		cfg.EdgeSocketPath = edgeSocket
+	}
+	if edgeDNS != "" {
+		cfg.EdgeDNSAddr = edgeDNS
+	}
+	if unboundAddr != "" {
+		cfg.UnboundAddr = unboundAddr
+	}
+	if unboundCtrl != "" {
+		cfg.UnboundControlAddr = unboundCtrl
+	}
+	if unboundConf != "" {
+		cfg.UnboundConfPath = unboundConf
+	}
+	if blockPageSet {
+		cfg.BlockPageEnabled = blockPage
+	}
+	if blockPageHTTP != "" {
+		cfg.BlockPageHTTPAddr = blockPageHTTP
+	}
+	if blockPageHTTPS != "" {
+		cfg.BlockPageHTTPSAddr = blockPageHTTPS
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -326,12 +376,29 @@ type runningNode struct {
 	NodeID    string
 	ClusterID string
 
+	BlockPage *blockpage.Server
+
+	bpMu         sync.RWMutex
+	blockPageErr error
+
 	store    *store.Store
 	listener net.Listener
 	httpSrv  *http.Server
 	hbCancel context.CancelFunc
 	wg       sync.WaitGroup
 	stopOnce sync.Once
+}
+
+func (n *runningNode) setBlockPageErr(err error) {
+	n.bpMu.Lock()
+	defer n.bpMu.Unlock()
+	n.blockPageErr = err
+}
+
+func (n *runningNode) BlockPageError() error {
+	n.bpMu.RLock()
+	defer n.bpMu.RUnlock()
+	return n.blockPageErr
 }
 
 func (n *runningNode) Shutdown() {
@@ -422,6 +489,28 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 		return nil, fmt.Errorf("init API server: %w", err)
 	}
 
+	edgeClient := edge.NewClient(cfg.EdgeSocketPath, cfg.PeerTimeout)
+	komdigiSyncer := rpz.NewKomdigiSyncer(cfg.DataDir, nodeID, st)
+	unboundMgr := unbound.NewManager(cfg.UnboundConfPath, cfg.UnboundControlAddr, cfg.UnboundAddr, st, nil, nil)
+	bpCfg := loadInitialBlockPageConfig(ctx, st)
+	bpSrv, err := blockpage.NewServer(bpCfg)
+	if err != nil {
+		bpCfg = blockpage.DefaultConfig()
+		bpSrv, err = blockpage.NewServer(bpCfg)
+		if err != nil {
+			return nil, fmt.Errorf("init block page server: %w", err)
+		}
+	}
+	coord := syncer.NewCoordinator(cfg.DataDir, st, mgr, bundle, edgeClient, komdigiSyncer, bpSrv, cfg.PeerTimeout)
+	srv.SetDNSServices(&api.DNSServices{
+		Edge:        edgeClient,
+		EdgeDNSAddr: cfg.EdgeDNSAddr,
+		Komdigi:     komdigiSyncer,
+		Unbound:     unboundMgr,
+		BlockPage:   bpSrv,
+		Syncer:      coord,
+	})
+
 	hs := &http.Server{Handler: srv.Handler()}
 	hbCtx, hbCancel := context.WithCancel(ctx)
 
@@ -429,13 +518,14 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 		Addr:      ln.Addr().String(),
 		NodeID:    nodeID,
 		ClusterID: clusterID,
+		BlockPage: bpSrv,
 		store:     st,
 		listener:  ln,
 		httpSrv:   hs,
 		hbCancel:  hbCancel,
 	}
 
-	rn.wg.Add(2)
+	rn.wg.Add(3)
 	go func() {
 		defer rn.wg.Done()
 		if serveErr := hs.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && !errors.Is(serveErr, net.ErrClosed) {
@@ -446,10 +536,95 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 		defer rn.wg.Done()
 		mgr.StartHeartbeat(hbCtx, cfg.HeartbeatInterval)
 	}()
+	go func() {
+		defer rn.wg.Done()
+		runKomdigiPollLoop(hbCtx, st, coord)
+	}()
+
+	if cfg.BlockPageEnabled {
+		if preflightErr := preflightBlockPage(cfg, bpCfg); preflightErr != nil {
+			rn.setBlockPageErr(preflightErr)
+			fmt.Fprintf(os.Stderr, "warning: blockpage listener skipped due to preflight error: %v\n", preflightErr)
+		} else {
+			rn.wg.Add(1)
+			go func() {
+				defer rn.wg.Done()
+				if startErr := bpSrv.Start(hbCtx, cfg.BlockPageHTTPAddr, cfg.BlockPageHTTPSAddr); startErr != nil && hbCtx.Err() == nil {
+					rn.setBlockPageErr(startErr)
+					fmt.Fprintf(os.Stderr, "warning: blockpage listener stopped: %v\n", startErr)
+				}
+			}()
+		}
+	}
 
 	cleanupListener = false
 	cleanupStore = false
 	return rn, nil
+}
+
+func loadInitialBlockPageConfig(ctx context.Context, st *store.Store) blockpage.Config {
+	cfg := blockpage.DefaultConfig()
+	if st == nil {
+		return cfg
+	}
+	pol, err := st.GetClusterPolicy(ctx, syncer.KeyBlockPageConfig)
+	if err != nil {
+		return cfg
+	}
+	if err := json.Unmarshal([]byte(pol.PayloadJSON), &cfg); err != nil {
+		return blockpage.DefaultConfig()
+	}
+	return cfg
+}
+
+func preflightBlockPage(cfg config.Config, bpCfg blockpage.Config) error {
+	if !bpCfg.Enabled {
+		return nil
+	}
+	if err := blockpage.CheckPortAvailable(cfg.BlockPageHTTPAddr); err != nil {
+		return fmt.Errorf("HTTP %s: %w", cfg.BlockPageHTTPAddr, err)
+	}
+	if bpCfg.HTTPSMode != blockpage.HTTPSDisabled && strings.TrimSpace(cfg.BlockPageHTTPSAddr) != "" {
+		if err := blockpage.CheckPortAvailable(cfg.BlockPageHTTPSAddr); err != nil {
+			return fmt.Errorf("HTTPS %s: %w", cfg.BlockPageHTTPSAddr, err)
+		}
+	}
+	return nil
+}
+
+func runKomdigiPollLoop(ctx context.Context, st *store.Store, coord *syncer.Coordinator) {
+	if st == nil || coord == nil {
+		return
+	}
+	const checkInterval = 1 * time.Second
+	ticker := time.NewTicker(checkInterval)
+	defer ticker.Stop()
+
+	var lastAttempt time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pol, err := st.GetClusterPolicy(ctx, syncer.KeyKomdigiConfig)
+			if err != nil {
+				continue
+			}
+			var kCfg rpz.KomdigiConfig
+			if err := json.Unmarshal([]byte(pol.PayloadJSON), &kCfg); err != nil || !kCfg.Enabled {
+				continue
+			}
+			interval := time.Duration(kCfg.PollIntervalSeconds) * time.Second
+			if interval <= 0 {
+				interval = rpz.DefaultPollInterval
+			}
+			if !lastAttempt.IsZero() && time.Since(lastAttempt) < interval {
+				continue
+			}
+			lastAttempt = time.Now()
+			_, _ = coord.PullKomdigiOrMirror(ctx, "system")
+		}
+	}
 }
 
 func applyConfigDefaults(cfg config.Config) config.Config {
@@ -465,6 +640,27 @@ func applyConfigDefaults(cfg config.Config) config.Config {
 	}
 	if cfg.PeerTimeout <= 0 {
 		cfg.PeerTimeout = def.PeerTimeout
+	}
+	if strings.TrimSpace(cfg.EdgeSocketPath) == "" {
+		cfg.EdgeSocketPath = def.EdgeSocketPath
+	}
+	if strings.TrimSpace(cfg.EdgeDNSAddr) == "" {
+		cfg.EdgeDNSAddr = def.EdgeDNSAddr
+	}
+	if strings.TrimSpace(cfg.UnboundAddr) == "" {
+		cfg.UnboundAddr = def.UnboundAddr
+	}
+	if strings.TrimSpace(cfg.UnboundControlAddr) == "" {
+		cfg.UnboundControlAddr = def.UnboundControlAddr
+	}
+	if strings.TrimSpace(cfg.UnboundConfPath) == "" {
+		cfg.UnboundConfPath = def.UnboundConfPath
+	}
+	if strings.TrimSpace(cfg.BlockPageHTTPAddr) == "" {
+		cfg.BlockPageHTTPAddr = def.BlockPageHTTPAddr
+	}
+	if strings.TrimSpace(cfg.BlockPageHTTPSAddr) == "" {
+		cfg.BlockPageHTTPSAddr = def.BlockPageHTTPSAddr
 	}
 	return cfg
 }

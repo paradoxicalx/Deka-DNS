@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"os"
@@ -17,7 +19,10 @@ import (
 	"github.com/deka-dns/deka-dns/internal/auth"
 	"github.com/deka-dns/deka-dns/internal/cluster"
 	"github.com/deka-dns/deka-dns/internal/config"
+	"github.com/deka-dns/deka-dns/internal/rpz"
 	"github.com/deka-dns/deka-dns/internal/store"
+	"github.com/deka-dns/deka-dns/internal/syncer"
+	"github.com/miekg/dns"
 )
 
 func TestCLIVersionAndResetAdmin(t *testing.T) {
@@ -432,4 +437,222 @@ func TestServeConfigWithoutNodeRolePreservesPersistedRole(t *testing.T) {
 	if err != nil || !ok || freshRole != string(config.RoleResolver) {
 		t.Fatalf("expected brand-new node fallback role %q, got %q ok=%v err=%v", config.RoleResolver, freshRole, ok, err)
 	}
+}
+
+func TestDNSServicesWiringBlockPagePreflightAndKomdigiPoll(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	baseDir := t.TempDir()
+
+	// 1. Verify parseServeConfig accepts Milestone 3 flags and YAML fields.
+	yamlPath := filepath.Join(baseDir, "m3.yaml")
+	yamlBody := "data_dir: " + filepath.Join(baseDir, "yaml-node") + "\n" +
+		"edge_socket_path: /tmp/custom-edge.sock\n" +
+		"edge_dns_addr: 127.0.0.1:5300\n" +
+		"unbound_addr: 127.0.0.1:5354\n" +
+		"unbound_control_addr: 127.0.0.1:8954\n" +
+		"unbound_conf_path: /tmp/ub.conf\n" +
+		"block_page_enabled: true\n" +
+		"block_page_http_addr: 127.0.0.1:18080\n" +
+		"block_page_https_addr: 127.0.0.1:18443\n"
+	if err := os.WriteFile(yamlPath, []byte(yamlBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var errBuf bytes.Buffer
+	parsedCfg, code := parseServeConfig([]string{"--config", yamlPath, "--edge-dns", "127.0.0.1:5355"}, &errBuf)
+	if code != 0 {
+		t.Fatalf("parseServeConfig failed: code=%d err=%s", code, errBuf.String())
+	}
+	if parsedCfg.EdgeSocketPath != "/tmp/custom-edge.sock" ||
+		parsedCfg.EdgeDNSAddr != "127.0.0.1:5355" ||
+		parsedCfg.UnboundAddr != "127.0.0.1:5354" ||
+		parsedCfg.UnboundControlAddr != "127.0.0.1:8954" ||
+		parsedCfg.UnboundConfPath != "/tmp/ub.conf" ||
+		!parsedCfg.BlockPageEnabled ||
+		parsedCfg.BlockPageHTTPAddr != "127.0.0.1:18080" ||
+		parsedCfg.BlockPageHTTPSAddr != "127.0.0.1:18443" {
+		t.Fatalf("unexpected parsed Milestone 3 config: %+v", parsedCfg)
+	}
+
+	// 2. Port conflict on BlockPageHTTPAddr logs/records error cleanly without crashing :8443.
+	conflictLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conflictLn.Close()
+
+	conflictNode, err := startNode(ctx, config.Config{
+		DataDir:            filepath.Join(baseDir, "conflict"),
+		ListenAddr:         "127.0.0.1:0",
+		NodeName:           "conflict",
+		NodeRole:           config.RoleResolver,
+		HeartbeatInterval:  200 * time.Millisecond,
+		PeerTimeout:        500 * time.Millisecond,
+		BlockPageEnabled:   true,
+		BlockPageHTTPAddr:  conflictLn.Addr().String(),
+		BlockPageHTTPSAddr: "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatalf("startNode should survive blockpage port conflict: %v", err)
+	}
+	defer conflictNode.Shutdown()
+	if conflictNode.BlockPageError() == nil {
+		t.Fatal("expected BlockPageError() to report preflight port conflict")
+	}
+
+	// 3. Healthy BlockPageEnabled on ephemeral ports + wired DNSServices + background Komdigi poll.
+	komdigiAddr := startMockKomdigiPollServer(t, rpz.DefaultKomdigiZone, 2026120609, []string{"blocked-poll.test"})
+
+	nodeDir := filepath.Join(baseDir, "healthy")
+	rn, err := startNode(ctx, config.Config{
+		DataDir:            nodeDir,
+		ListenAddr:         "127.0.0.1:0",
+		NodeName:           "ns1",
+		NodeRole:           config.RoleRPZPuller,
+		HeartbeatInterval:  200 * time.Millisecond,
+		PeerTimeout:        500 * time.Millisecond,
+		BlockPageEnabled:   true,
+		BlockPageHTTPAddr:  "127.0.0.1:0",
+		BlockPageHTTPSAddr: "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatalf("startNode healthy failed: %v", err)
+	}
+	defer rn.Shutdown()
+
+	// Wait briefly for block page HTTP listener to bind.
+	var bpHTTPAddr string
+	bpDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(bpDeadline) {
+		if a := rn.BlockPage.HTTPAddr(); a != "" {
+			bpHTTPAddr = a
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if bpHTTPAddr == "" {
+		t.Fatalf("expected block page HTTP listener to bind, err=%v", rn.BlockPageError())
+	}
+
+	bpResp, err := http.Get("http://" + bpHTTPAddr + "/")
+	if err != nil || bpResp.StatusCode != http.StatusOK {
+		t.Fatalf("blockpage HTTP GET failed: status=%v err=%v", bpResp, err)
+	}
+	bpBody, _ := io.ReadAll(bpResp.Body)
+	bpResp.Body.Close()
+	if !strings.Contains(string(bpBody), "Deka Net") {
+		t.Fatalf("unexpected block page HTML: %s", string(bpBody))
+	}
+
+	// Verify wired API route (/api/v1/local/policy-diff) works on startNode without 503.
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{
+		Jar:       jar,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+	}
+	creds := []byte(`{"username":"admin","password":"admin-password-123"}`)
+	resp, err := client.Post("https://"+rn.Addr+"/api/v1/auth/setup", "application/json", bytes.NewReader(creds))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("setup failed: %v", err)
+	}
+	resp.Body.Close()
+	resp, _ = client.Post("https://"+rn.Addr+"/api/v1/auth/login", "application/json", bytes.NewReader(creds))
+	resp.Body.Close()
+
+	resp, err = client.Get("https://" + rn.Addr + "/api/v1/local/policy-diff")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected wired policy-diff to return 200, got status=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	// Enable komdigi_config via API and verify background polling loop pulls from mock Komdigi server.
+	kPayload, _ := json.Marshal(rpz.KomdigiConfig{
+		Enabled:             true,
+		Zone:                rpz.DefaultKomdigiZone,
+		PrimaryServers:      []string{komdigiAddr},
+		PollIntervalSeconds: 60,
+		Mode:                rpz.ModeDirectPull,
+	})
+	putReq, _ := http.NewRequest(http.MethodPut, "https://"+rn.Addr+"/api/v1/cluster/policies/"+syncer.KeyKomdigiConfig, bytes.NewReader(kPayload))
+	resp, err = client.Do(putReq)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("put komdigi_config failed: status=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	pollDeadline := time.Now().Add(4 * time.Second)
+	var kStatus store.KomdigiSyncState
+	for time.Now().Before(pollDeadline) {
+		r, err := client.Get("https://" + rn.Addr + "/api/v1/local/komdigi/status")
+		if err == nil && r.StatusCode == http.StatusOK {
+			_ = json.NewDecoder(r.Body).Decode(&kStatus)
+			r.Body.Close()
+			if kStatus.SOASerial == 2026120609 && kStatus.DomainCount == 1 {
+				break
+			}
+		} else if r != nil {
+			r.Body.Close()
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if kStatus.SOASerial != 2026120609 || kStatus.DomainCount != 1 {
+		t.Fatalf("expected background komdigi poll to sync serial 2026120609, got %+v", kStatus)
+	}
+}
+
+func startMockKomdigiPollServer(t *testing.T, zone string, serial uint32, domains []string) string {
+	t.Helper()
+	zoneFQDN := dns.Fqdn(zone)
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := pc.LocalAddr().String()
+	tcpLn, err := net.Listen("tcp", addr)
+	if err != nil {
+		_ = pc.Close()
+		t.Fatal(err)
+	}
+	soa := &dns.SOA{
+		Hdr:    dns.RR_Header{Name: zoneFQDN, Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: 60},
+		Ns:     "ns1.komdigi.test.",
+		Mbox:   "hostmaster.komdigi.test.",
+		Serial: serial,
+	}
+	handler := dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		if len(r.Question) == 0 {
+			return
+		}
+		switch r.Question[0].Qtype {
+		case dns.TypeSOA:
+			m := new(dns.Msg)
+			m.SetReply(r)
+			m.Answer = []dns.RR{soa}
+			_ = w.WriteMsg(m)
+		case dns.TypeAXFR:
+			rrs := make([]dns.RR, 0, len(domains)+2)
+			rrs = append(rrs, soa)
+			for _, dom := range domains {
+				rrs = append(rrs, &dns.CNAME{
+					Hdr:    dns.RR_Header{Name: dns.Fqdn(dom + "." + zone), Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 60},
+					Target: ".",
+				})
+			}
+			rrs = append(rrs, soa)
+			ch := make(chan *dns.Envelope, 1)
+			ch <- &dns.Envelope{RR: rrs}
+			close(ch)
+			_ = (&dns.Transfer{}).Out(w, r, ch)
+		}
+	})
+	udpSrv := &dns.Server{PacketConn: pc, Handler: handler}
+	tcpSrv := &dns.Server{Listener: tcpLn, Handler: handler}
+	go func() { _ = udpSrv.ActivateAndServe() }()
+	go func() { _ = tcpSrv.ActivateAndServe() }()
+	t.Cleanup(func() {
+		_ = udpSrv.Shutdown()
+		_ = tcpSrv.Shutdown()
+	})
+	return addr
 }

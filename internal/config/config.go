@@ -21,25 +21,41 @@ const (
 
 // Config holds control-plane runtime settings loaded from YAML and defaults.
 type Config struct {
-	DataDir           string        `yaml:"data_dir"`
-	ListenAddr        string        `yaml:"listen_addr"`
-	AdvertiseAddr     string        `yaml:"advertise_addr"`
-	NodeName          string        `yaml:"node_name"`
-	NodeRole          NodeRole      `yaml:"node_role"`
-	CustomTLSCert     string        `yaml:"custom_tls_cert"`
-	CustomTLSKey      string        `yaml:"custom_tls_key"`
-	HeartbeatInterval time.Duration `yaml:"heartbeat_interval"`
-	PeerTimeout       time.Duration `yaml:"peer_timeout"`
+	DataDir            string        `yaml:"data_dir"`
+	ListenAddr         string        `yaml:"listen_addr"`
+	AdvertiseAddr      string        `yaml:"advertise_addr"`
+	NodeName           string        `yaml:"node_name"`
+	NodeRole           NodeRole      `yaml:"node_role"`
+	CustomTLSCert      string        `yaml:"custom_tls_cert"`
+	CustomTLSKey       string        `yaml:"custom_tls_key"`
+	HeartbeatInterval  time.Duration `yaml:"heartbeat_interval"`
+	PeerTimeout        time.Duration `yaml:"peer_timeout"`
+	EdgeSocketPath     string        `yaml:"edge_socket_path"`
+	EdgeDNSAddr        string        `yaml:"edge_dns_addr"`
+	UnboundAddr        string        `yaml:"unbound_addr"`
+	UnboundControlAddr string        `yaml:"unbound_control_addr"`
+	UnboundConfPath    string        `yaml:"unbound_conf_path"`
+	BlockPageEnabled   bool          `yaml:"block_page_enabled"`
+	BlockPageHTTPAddr  string        `yaml:"block_page_http_addr"`
+	BlockPageHTTPSAddr string        `yaml:"block_page_https_addr"`
 }
 
 // Default returns a Config populated with safe default values.
 func Default() Config {
 	return Config{
-		DataDir:           "/var/lib/deka-dns",
-		ListenAddr:        ":8443",
-		NodeRole:          RoleResolver,
-		HeartbeatInterval: 10 * time.Second,
-		PeerTimeout:       3 * time.Second,
+		DataDir:            "/var/lib/deka-dns",
+		ListenAddr:         ":8443",
+		NodeRole:           RoleResolver,
+		HeartbeatInterval:  10 * time.Second,
+		PeerTimeout:        3 * time.Second,
+		EdgeSocketPath:     "/run/deka-dns/edge.sock",
+		EdgeDNSAddr:        "127.0.0.1:53",
+		UnboundAddr:        "127.0.0.1:5353",
+		UnboundControlAddr: "127.0.0.1:8953",
+		UnboundConfPath:    "/etc/unbound/unbound.conf.d/deka-dns.conf",
+		BlockPageEnabled:   false,
+		BlockPageHTTPAddr:  ":80",
+		BlockPageHTTPSAddr: ":443",
 	}
 }
 

@@ -24,6 +24,16 @@ func TestDefaultConfigValues(t *testing.T) {
 	if cfg.NodeRole != RoleResolver {
 		t.Fatalf("expected default role resolver, got %q", cfg.NodeRole)
 	}
+	if cfg.EdgeSocketPath != "/run/deka-dns/edge.sock" ||
+		cfg.EdgeDNSAddr != "127.0.0.1:53" ||
+		cfg.UnboundAddr != "127.0.0.1:5353" ||
+		cfg.UnboundControlAddr != "127.0.0.1:8953" ||
+		cfg.UnboundConfPath != "/etc/unbound/unbound.conf.d/deka-dns.conf" ||
+		cfg.BlockPageEnabled ||
+		cfg.BlockPageHTTPAddr != ":80" ||
+		cfg.BlockPageHTTPSAddr != ":443" {
+		t.Fatalf("unexpected default Milestone 3 config values: %+v", cfg)
+	}
 }
 
 func TestLoadFromYAMLAndValidation(t *testing.T) {

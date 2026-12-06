@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
 use tokio::task::JoinSet;
 
 use crate::pipeline::{EdgeRuntime, FullEdgeStats};
@@ -103,6 +103,7 @@ pub struct IpcServer {
     listener: UnixListener,
     socket_path: PathBuf,
     runtime: Arc<EdgeRuntime>,
+    reload_mu: Arc<Mutex<()>>,
     version: String,
     started_at: Instant,
 }
@@ -150,6 +151,7 @@ impl IpcServer {
             listener,
             socket_path: socket_path.to_path_buf(),
             runtime,
+            reload_mu: Arc::new(Mutex::new(())),
             version,
             started_at: Instant::now(),
         })
@@ -162,6 +164,7 @@ impl IpcServer {
             listener,
             socket_path,
             runtime,
+            reload_mu,
             version,
             started_at,
         } = self;
@@ -178,10 +181,11 @@ impl IpcServer {
                     match accept_res {
                         Ok((stream, _addr)) => {
                             let rt = Arc::clone(&runtime);
+                            let mu = Arc::clone(&reload_mu);
                             let ver = version.clone();
                             let conn_shutdown = shutdown.clone();
                             tasks.spawn(async move {
-                                handle_connection(stream, rt, ver, started_at, conn_shutdown).await;
+                                handle_connection(stream, rt, mu, ver, started_at, conn_shutdown).await;
                             });
                         }
                         Err(err) => {
@@ -221,6 +225,7 @@ async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
 async fn handle_connection(
     stream: UnixStream,
     runtime: Arc<EdgeRuntime>,
+    reload_mu: Arc<Mutex<()>>,
     version: String,
     started_at: Instant,
     mut shutdown: watch::Receiver<bool>,
@@ -257,7 +262,7 @@ async fn handle_connection(
         }
 
         let response = match serde_json::from_slice::<IpcRequest>(trimmed) {
-            Ok(req) => dispatch_request(req, &runtime, &version, started_at).await,
+            Ok(req) => dispatch_request(req, &runtime, &reload_mu, &version, started_at).await,
             Err(err) => IpcResponse::error(format!("invalid IPC request: {err}")),
         };
 
@@ -271,6 +276,7 @@ async fn handle_connection(
 async fn dispatch_request(
     req: IpcRequest,
     runtime: &Arc<EdgeRuntime>,
+    reload_mu: &Arc<Mutex<()>>,
     version: &str,
     started_at: Instant,
 ) -> IpcResponse {
@@ -290,6 +296,7 @@ async fn dispatch_request(
             stats: StatsPayload::from(runtime.stats()),
         },
         IpcRequest::ReloadSnapshot { path } => {
+            let _reload_guard = reload_mu.lock().await;
             let rt = Arc::clone(runtime);
             let path_buf = PathBuf::from(path);
             match tokio::task::spawn_blocking(move || rt.reload_snapshot(&path_buf)).await {
@@ -402,6 +409,8 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use hickory_proto::op::{Message, Query, ResponseCode};
+    use hickory_proto::rr::{Name, RData, RecordType};
     use serde_json::Value;
     use tempfile::tempdir;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -410,9 +419,60 @@ mod tests {
 
     use crate::cache::L1Cache;
     use crate::pipeline::{CompiledSnapshot, EdgeRuntime};
-    use crate::snapshot::{SnapshotMeta, write_uncompressed_snapshot};
+    use crate::snapshot::{
+        BlockAction, FLAG_ZSTD, SnapshotMeta, SubnetPolicySpec, wrap_payload_bytes,
+        write_uncompressed_snapshot,
+    };
     use crate::telemetry::{QueryEvent, TelemetryRing};
     use crate::upstream::UpstreamClient;
+
+    fn make_a_query_wire(id: u16, qname: &str) -> Vec<u8> {
+        let mut msg = Message::query();
+        msg.metadata.id = id;
+        msg.metadata.recursion_desired = true;
+        msg.add_query(Query::query(
+            Name::from_ascii(qname).unwrap(),
+            RecordType::A,
+        ));
+        msg.to_vec().unwrap()
+    }
+
+    fn filtering_meta(block_ipv4: &str) -> SnapshotMeta {
+        SnapshotMeta {
+            subnet_policies: vec![SubnetPolicySpec {
+                cidr: "192.168.88.0/24".into(),
+                group_name: "pppoe".into(),
+                policy_profile: 1,
+                allow_recursion: true,
+                filtering_enabled: true,
+                block_action: BlockAction::BlockPageRedirect,
+                block_ipv4: Some(block_ipv4.into()),
+                block_ipv6: None,
+                whitelist_domains: vec![],
+            }],
+            default_block_ipv4: Some(block_ipv4.into()),
+            ..SnapshotMeta::default()
+        }
+    }
+
+    async fn assert_domain_blocked_ipv4(
+        runtime: &EdgeRuntime,
+        domain: &str,
+        expected_ip: Ipv4Addr,
+    ) {
+        let client = IpAddr::V4(Ipv4Addr::new(192, 168, 88, 10));
+        let resp_wire = runtime
+            .handle_packet(&make_a_query_wire(0x4242, domain), client, false)
+            .await
+            .expect("expected DNS response");
+        let resp = Message::from_vec(&resp_wire).unwrap();
+        assert_eq!(resp.metadata.response_code, ResponseCode::NoError);
+        assert!(
+            matches!(resp.answers.first().map(|r| &r.data), Some(RData::A(a)) if a.0 == expected_ip),
+            "expected {domain} to resolve to block IP {expected_ip}, got {:?}",
+            resp.answers
+        );
+    }
 
     fn make_runtime() -> (Arc<EdgeRuntime>, Arc<TelemetryRing>) {
         let telemetry = Arc::new(TelemetryRing::new(128));
@@ -477,9 +537,10 @@ mod tests {
 
         // 3. Write valid DEKASNAP v1 (version=5, rpz=["blocked.test"]) -> RELOAD_SNAPSHOT
         let snap_path = dir.path().join("valid.bin");
+        let block_ip = Ipv4Addr::new(103, 180, 196, 169);
         {
             let mut file = File::create(&snap_path).unwrap();
-            let meta = SnapshotMeta::default();
+            let meta = filtering_meta("103.180.196.169");
             write_uncompressed_snapshot(
                 &mut file,
                 5,
@@ -502,7 +563,10 @@ mod tests {
         assert_eq!(reload_ok["rpz_domain_count"], Value::from(1));
         assert!(reload_ok["reload_ms"].as_u64().is_some());
 
-        // 4. Write tampered DEKASNAP (flipped byte) -> RELOAD_SNAPSHOT -> ok: false; STATS -> version still 5
+        // Verify filtering rule is active via handle_packet before corrupt reload attempts
+        assert_domain_blocked_ipv4(&runtime, "blocked.test.", block_ip).await;
+
+        // 4a. Write tampered DEKASNAP (flipped byte) -> RELOAD_SNAPSHOT -> ok: false
         let corrupt_path = dir.path().join("corrupt.bin");
         let mut raw = fs::read(&snap_path).unwrap();
         let last = raw.len() - 1;
@@ -518,11 +582,40 @@ mod tests {
         assert_eq!(reload_err["ok"], Value::Bool(false));
         assert!(reload_err["error"].as_str().is_some());
 
+        // 4b. Write truncated zstd (FLAG_ZSTD with valid outer SHA-256) -> RELOAD_SNAPSHOT -> ok: false
+        let trunc_zstd_path = dir.path().join("truncated-zstd.bin");
+        let trunc_zstd_bytes = wrap_payload_bytes(
+            6,
+            2026120602,
+            1_765_000_050,
+            FLAG_ZSTD,
+            &[0x28, 0xb5, 0x2f, 0xfd, 0x00],
+        );
+        fs::write(&trunc_zstd_path, &trunc_zstd_bytes).unwrap();
+        let trunc_zstd_cmd = serde_json::json!({
+            "cmd": "RELOAD_SNAPSHOT",
+            "path": trunc_zstd_path.to_str().unwrap(),
+        })
+        .to_string();
+        let reload_zstd_err = send_cmd(&mut write_half, &mut reader, &trunc_zstd_cmd).await;
+        assert_eq!(reload_zstd_err["ok"], Value::Bool(false));
+        assert!(reload_zstd_err["error"].as_str().is_some());
+
+        // STATS metadata and live handle_packet blocking rule both remain on version 5!
         let stats = send_cmd(&mut write_half, &mut reader, r#"{"cmd":"STATS"}"#).await;
         assert_eq!(stats["ok"], Value::Bool(true));
         assert_eq!(stats["stats"]["snapshot_version"], Value::from(5));
         assert_eq!(stats["stats"]["komdigi_serial"], Value::from(2026120601u64));
         assert_eq!(stats["stats"]["rpz_domain_count"], Value::from(1));
+        assert_domain_blocked_ipv4(&runtime, "blocked.test.", block_ip).await;
+
+        // Drain telemetry generated by the handle_packet checks before step 5's exact 2-event check
+        let _ = send_cmd(
+            &mut write_half,
+            &mut reader,
+            r#"{"cmd":"DRAIN_TELEMETRY","max":100}"#,
+        )
+        .await;
 
         // 5. Push 2 telemetry events -> DRAIN_TELEMETRY max=0 then max=10 -> ok: true, events.len() == 2
         telemetry.try_push(QueryEvent {
@@ -674,5 +767,122 @@ mod tests {
         let err = IpcServer::bind(&file_path, runtime, "0.1.0".into()).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&file_path).unwrap(), b"keep me");
+    }
+
+    #[tokio::test]
+    async fn ipc_concurrent_reload_snapshot_requests_are_serialized() {
+        let dir = tempdir().unwrap();
+        let sock_path = dir.path().join("ipc").join("edge.sock");
+        let (runtime, _) = make_runtime();
+
+        let server = IpcServer::bind(&sock_path, runtime.clone(), "0.1.0".into()).unwrap();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let serve_handle = tokio::spawn(server.serve(shutdown_rx));
+
+        let snap_a = dir.path().join("snap-a.bin");
+        let snap_b = dir.path().join("snap-b.bin");
+        let domains_a_owned: Vec<String> = (0..5_000)
+            .map(|i| format!("a{i}.alpha-only.test"))
+            .collect();
+        let domains_a: Vec<&str> = domains_a_owned.iter().map(String::as_str).collect();
+        {
+            let mut f = File::create(&snap_a).unwrap();
+            write_uncompressed_snapshot(
+                &mut f,
+                10,
+                1010,
+                1_765_000_000,
+                &filtering_meta("103.180.196.10"),
+                &domains_a,
+            )
+            .unwrap();
+        }
+        {
+            let mut f = File::create(&snap_b).unwrap();
+            write_uncompressed_snapshot(
+                &mut f,
+                20,
+                2020,
+                1_765_000_100,
+                &filtering_meta("103.180.196.20"),
+                &["beta-only.test"],
+            )
+            .unwrap();
+        }
+
+        let stream_a = UnixStream::connect(&sock_path).await.unwrap();
+        let (ra, mut wa) = stream_a.into_split();
+        let mut reader_a = BufReader::new(ra);
+
+        let stream_b = UnixStream::connect(&sock_path).await.unwrap();
+        let (rb, mut wb) = stream_b.into_split();
+        let mut reader_b = BufReader::new(rb);
+
+        let stream_ping = UnixStream::connect(&sock_path).await.unwrap();
+        let (rp, mut wp) = stream_ping.into_split();
+        let mut reader_p = BufReader::new(rp);
+
+        let cmd_a = serde_json::json!({
+            "cmd": "RELOAD_SNAPSHOT",
+            "path": snap_a.to_str().unwrap(),
+        })
+        .to_string();
+        let cmd_b = serde_json::json!({
+            "cmd": "RELOAD_SNAPSHOT",
+            "path": snap_b.to_str().unwrap(),
+        })
+        .to_string();
+
+        let (resp_a, resp_b, resp_ping) = tokio::join!(
+            send_cmd(&mut wa, &mut reader_a, &cmd_a),
+            send_cmd(&mut wb, &mut reader_b, &cmd_b),
+            send_cmd(&mut wp, &mut reader_p, r#"{"cmd":"PING"}"#),
+        );
+
+        assert_eq!(resp_a["ok"], Value::Bool(true));
+        assert_eq!(resp_a["snapshot_version"], Value::from(10));
+        assert_eq!(resp_a["rpz_domain_count"], Value::from(5_000));
+        assert_eq!(resp_b["ok"], Value::Bool(true));
+        assert_eq!(resp_b["snapshot_version"], Value::from(20));
+        assert_eq!(resp_b["rpz_domain_count"], Value::from(1));
+        assert_eq!(resp_ping["ok"], Value::Bool(true));
+
+        // Final runtime state must belong wholly to one snapshot (no torn snapshot/RRL/trie pair).
+        let stats = send_cmd(&mut wp, &mut reader_p, r#"{"cmd":"STATS"}"#).await;
+        assert_eq!(stats["ok"], Value::Bool(true));
+        let final_ver = stats["stats"]["snapshot_version"].as_u64().unwrap();
+        match final_ver {
+            10 => {
+                assert_eq!(stats["stats"]["komdigi_serial"], Value::from(1010));
+                assert_eq!(stats["stats"]["rpz_domain_count"], Value::from(5_000));
+                assert_domain_blocked_ipv4(
+                    &runtime,
+                    "a0.alpha-only.test.",
+                    Ipv4Addr::new(103, 180, 196, 10),
+                )
+                .await;
+            }
+            20 => {
+                assert_eq!(stats["stats"]["komdigi_serial"], Value::from(2020));
+                assert_eq!(stats["stats"]["rpz_domain_count"], Value::from(1));
+                assert_domain_blocked_ipv4(
+                    &runtime,
+                    "beta-only.test.",
+                    Ipv4Addr::new(103, 180, 196, 20),
+                )
+                .await;
+            }
+            other => panic!("unexpected final snapshot_version: {other}"),
+        }
+
+        drop(wa);
+        drop(reader_a);
+        drop(wb);
+        drop(reader_b);
+        drop(wp);
+        drop(reader_p);
+
+        let _ = shutdown_tx.send(true);
+        serve_handle.await.unwrap();
     }
 }

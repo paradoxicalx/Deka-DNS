@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cache;
+pub mod ipc;
 pub mod pipeline;
 pub mod policy;
 pub mod reverse;

@@ -1,0 +1,1686 @@
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use ahash::AHashMap;
+use arc_swap::ArcSwap;
+use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
+use hickory_proto::rr::rdata::{A, AAAA, CNAME, TXT};
+use hickory_proto::rr::{Name, RData, Record, RecordType};
+
+use crate::cache::{CacheKey, L1Cache};
+use crate::policy::{CompiledSubnetPolicy, PolicyTable};
+use crate::reverse::ReverseEngine;
+use crate::rrl::{RrlDecision, RrlLimiter};
+use crate::snapshot::{
+    BlockAction, LocalOverrideSpec, RrlConfig, SnapshotMeta, load_snapshot_file,
+};
+use crate::telemetry::{EdgeStatsSnapshot, QueryEvent, TelemetryRing};
+use crate::trie::{NO_RULE, SuffixTrie, SuffixTrieBuilder};
+use crate::upstream::UpstreamClient;
+
+const MAX_CACHE_TTL_SECS: u32 = 86_400;
+const SERVE_STALE_TTL_SECS: u32 = 5;
+
+/// Immutable, pre-compiled snapshot of all policies, tries, reverse zones, and overrides
+/// swapped atomically via `ArcSwap` on control-plane reload.
+#[derive(Debug, Clone)]
+pub struct CompiledSnapshot {
+    pub version: u64,
+    pub komdigi_serial: u32,
+    pub rpz_domain_count: usize,
+    pub rrl: RrlConfig,
+    pub reverse: ReverseEngine,
+    pub policies: PolicyTable,
+    pub local_overrides: AHashMap<String, LocalOverrideSpec>,
+    pub global_whitelist: SuffixTrie,
+    pub custom_blocklist: SuffixTrie,
+    pub custom_block_actions: Vec<Option<BlockAction>>,
+    pub komdigi_rpz: SuffixTrie,
+    pub default_block_ipv4: Option<Ipv4Addr>,
+    pub default_block_ipv6: Option<Ipv6Addr>,
+    pub block_ttl: u32,
+}
+
+impl CompiledSnapshot {
+    /// Creates an empty snapshot with no policies, reverse zones, or blocklists.
+    pub fn empty() -> Self {
+        Self {
+            version: 0,
+            komdigi_serial: 0,
+            rpz_domain_count: 0,
+            rrl: RrlConfig::default(),
+            reverse: ReverseEngine::empty(),
+            policies: PolicyTable::empty(),
+            local_overrides: AHashMap::new(),
+            global_whitelist: SuffixTrie::empty(),
+            custom_blocklist: SuffixTrie::empty(),
+            custom_block_actions: Vec::new(),
+            komdigi_rpz: SuffixTrie::empty(),
+            default_block_ipv4: None,
+            default_block_ipv6: None,
+            block_ttl: 60,
+        }
+    }
+
+    /// Streams, verifies, and compiles a binary `.bin` snapshot file off the hot path.
+    pub fn from_snapshot_file(path: &Path) -> Result<Self, String> {
+        let mut rpz_builder = SuffixTrieBuilder::new();
+        let mut idx: u32 = 0;
+        let (header, meta, _count) = load_snapshot_file(path, |domain| {
+            if idx < NO_RULE {
+                rpz_builder.insert(domain, idx);
+                idx += 1;
+            }
+        })
+        .map_err(|e| e.to_string())?;
+
+        Self::from_parts(
+            header.snapshot_version,
+            header.komdigi_serial,
+            meta,
+            rpz_builder,
+        )
+    }
+
+    /// Compiles metadata and an already-populated Komdigi RPZ trie builder into a [`CompiledSnapshot`].
+    pub fn from_parts(
+        version: u64,
+        komdigi_serial: u32,
+        meta: SnapshotMeta,
+        rpz_builder: SuffixTrieBuilder,
+    ) -> Result<Self, String> {
+        let reverse = ReverseEngine::compile(&meta.reverse_zones)?;
+        let policies = PolicyTable::compile(&meta.subnet_policies)?;
+        for spec in &meta.subnet_policies {
+            if let BlockAction::Cname(target) = &spec.block_action {
+                parse_fqdn_name(target, "subnet policy CNAME target")?;
+            }
+        }
+
+        let default_block_ipv4 =
+            parse_opt_ipv4(meta.default_block_ipv4.as_deref(), "default_block_ipv4")?;
+        let default_block_ipv6 =
+            parse_opt_ipv6(meta.default_block_ipv6.as_deref(), "default_block_ipv6")?;
+
+        let mut local_overrides = AHashMap::with_capacity(meta.local_overrides.len());
+        for spec in meta.local_overrides {
+            let key = normalize_domain_str(&spec.name);
+            if key.is_empty() {
+                return Err("local_override has empty domain name".into());
+            }
+            for raw in &spec.a {
+                raw.trim()
+                    .parse::<Ipv4Addr>()
+                    .map_err(|e| format!("invalid local_override A {raw:?} for {key}: {e}"))?;
+            }
+            for raw in &spec.aaaa {
+                raw.trim()
+                    .parse::<Ipv6Addr>()
+                    .map_err(|e| format!("invalid local_override AAAA {raw:?} for {key}: {e}"))?;
+            }
+            if let Some(raw_cname) = &spec.cname {
+                parse_fqdn_name(raw_cname, "local_override CNAME")?;
+            }
+            for raw_txt in &spec.txt {
+                if raw_txt.len() > 255 {
+                    return Err(format!("local_override TXT exceeds 255 bytes for {key}"));
+                }
+            }
+            local_overrides.insert(key, spec);
+        }
+
+        let mut wl_builder = SuffixTrieBuilder::new();
+        for (idx, domain) in meta.whitelist_domains.iter().enumerate() {
+            let rule_id = u32::try_from(idx)
+                .ok()
+                .filter(|&id| id != NO_RULE)
+                .unwrap_or(1);
+            wl_builder.insert(domain, rule_id);
+        }
+        let global_whitelist = wl_builder.build();
+
+        let mut cb_builder = SuffixTrieBuilder::new();
+        let mut custom_block_actions = Vec::with_capacity(meta.custom_blocklist.len());
+        for rule in meta.custom_blocklist {
+            let rule_id = u32::try_from(custom_block_actions.len())
+                .map_err(|_| "custom_blocklist exceeds u32 rule limit".to_string())?;
+            if rule_id == NO_RULE {
+                return Err("custom_blocklist exceeds u32 rule limit".into());
+            }
+            if let Some(BlockAction::Cname(target)) = &rule.action {
+                parse_fqdn_name(target, "custom_blocklist CNAME target")?;
+            }
+            cb_builder.insert(&rule.domain, rule_id);
+            custom_block_actions.push(rule.action);
+        }
+        let custom_blocklist = cb_builder.build();
+
+        let komdigi_rpz = rpz_builder.build();
+        let rpz_domain_count = komdigi_rpz.len();
+
+        Ok(Self {
+            version,
+            komdigi_serial,
+            rpz_domain_count,
+            rrl: meta.rrl,
+            reverse,
+            policies,
+            local_overrides,
+            global_whitelist,
+            custom_blocklist,
+            custom_block_actions,
+            komdigi_rpz,
+            default_block_ipv4,
+            default_block_ipv6,
+            block_ttl: meta.block_ttl,
+        })
+    }
+}
+
+/// Summary returned after a successful atomic snapshot reload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReloadResult {
+    pub snapshot_version: u64,
+    pub komdigi_serial: u32,
+    pub rpz_domain_count: usize,
+    pub reload_ms: u64,
+}
+
+/// Point-in-time operational stats snapshot combining active metadata and telemetry counters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FullEdgeStats {
+    pub snapshot_version: u64,
+    pub komdigi_serial: u32,
+    pub rpz_domain_count: usize,
+    pub cache_entries: usize,
+    pub counters: EdgeStatsSnapshot,
+}
+
+/// Core 9-step deterministic DNS data-plane runtime.
+#[derive(Debug)]
+pub struct EdgeRuntime {
+    snapshot: ArcSwap<CompiledSnapshot>,
+    rrl: RrlLimiter,
+    upstream: UpstreamClient,
+    cache: L1Cache,
+    telemetry: Arc<TelemetryRing>,
+}
+
+impl EdgeRuntime {
+    /// Creates a new [`EdgeRuntime`] with an initial compiled snapshot, upstream client,
+    /// profile-partitioned L1 cache, and non-blocking telemetry ring.
+    pub fn new(
+        initial: CompiledSnapshot,
+        upstream: UpstreamClient,
+        cache: L1Cache,
+        telemetry: Arc<TelemetryRing>,
+    ) -> Self {
+        let rrl = RrlLimiter::new(initial.rrl.clone());
+        Self {
+            snapshot: ArcSwap::from_pointee(initial),
+            rrl,
+            upstream,
+            cache,
+            telemetry,
+        }
+    }
+
+    /// Compiles a new snapshot off the hot path, atomically swaps it in, updates RRL config,
+    /// and flushes the L1 cache so stale answers cannot outlive policy changes.
+    pub fn reload_snapshot(&self, path: &Path) -> Result<ReloadResult, String> {
+        let start = Instant::now();
+        let compiled = CompiledSnapshot::from_snapshot_file(path)?;
+        let result = ReloadResult {
+            snapshot_version: compiled.version,
+            komdigi_serial: compiled.komdigi_serial,
+            rpz_domain_count: compiled.rpz_domain_count,
+            reload_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        };
+        let rrl_cfg = compiled.rrl.clone();
+        self.snapshot.store(Arc::new(compiled));
+        self.rrl.update_config(rrl_cfg);
+        self.cache.flush();
+        Ok(result)
+    }
+
+    /// Executes the strict 9-step DNS packet pipeline.
+    ///
+    /// Returns `None` only when `wire` is shorter than 12 bytes, is a non-query DNS message,
+    /// or is dropped by ingress RRL.
+    pub async fn handle_packet(
+        &self,
+        wire: &[u8],
+        client_ip: IpAddr,
+        is_tcp: bool,
+    ) -> Option<Vec<u8>> {
+        if wire.len() < 12 {
+            return None;
+        }
+        let start = Instant::now();
+        self.telemetry.inc_total_queries();
+
+        let raw_id = u16::from_be_bytes([wire[0], wire[1]]);
+        let raw_rd = (wire[2] & 0x01) != 0;
+
+        // Step 1: Wire Parse
+        let msg = match Message::from_vec(wire) {
+            Ok(m) => m,
+            Err(_) => {
+                let resp = error_response(raw_id, raw_rd, None, ResponseCode::FormErr, false);
+                self.record_telemetry(
+                    client_ip,
+                    "",
+                    "",
+                    "",
+                    "FORMERR",
+                    "formerr",
+                    "wire_parse",
+                    start,
+                    false,
+                );
+                return resp.to_vec().ok();
+            }
+        };
+
+        if msg.metadata.message_type != MessageType::Query {
+            return None;
+        }
+
+        let req_id = msg.metadata.id;
+        let req_rd = msg.metadata.recursion_desired;
+        let Some(query) = msg.queries.first() else {
+            let resp = error_response(req_id, req_rd, None, ResponseCode::FormErr, false);
+            self.record_telemetry(
+                client_ip,
+                "",
+                "",
+                "",
+                "FORMERR",
+                "formerr",
+                "wire_parse",
+                start,
+                false,
+            );
+            return resp.to_vec().ok();
+        };
+
+        let norm_qname = normalize_domain_str(&query.name().to_ascii());
+        let qtype_str = query.query_type().to_string();
+
+        if msg.metadata.op_code != OpCode::Query {
+            let resp = error_response(req_id, req_rd, Some(query), ResponseCode::NotImp, false);
+            self.record_telemetry(
+                client_ip,
+                "",
+                &norm_qname,
+                &qtype_str,
+                "NOTIMP",
+                "refuse",
+                "wire_parse",
+                start,
+                false,
+            );
+            return resp.to_vec().ok();
+        }
+
+        // Step 2: Ingress RRL / Anti-DDoS
+        let now = Instant::now();
+        match self.rrl.check(client_ip, is_tcp, now) {
+            RrlDecision::Drop => {
+                self.telemetry.inc_rrl_drop();
+                return None;
+            }
+            RrlDecision::SlipTruncate => {
+                self.telemetry.inc_rrl_slip();
+                let mut resp = Message::response(req_id, OpCode::Query);
+                resp.metadata.truncation = true;
+                resp.metadata.recursion_desired = req_rd;
+                resp.metadata.recursion_available = true;
+                resp.metadata.response_code = ResponseCode::NoError;
+                resp.add_query(query.clone());
+                self.record_telemetry(
+                    client_ip,
+                    "",
+                    &norm_qname,
+                    &qtype_str,
+                    "NOERROR",
+                    "rrl_slip",
+                    "rrl",
+                    start,
+                    false,
+                );
+                return resp.to_vec().ok();
+            }
+            RrlDecision::Allow => {}
+        }
+
+        let snap = self.snapshot.load();
+
+        // Step 3: Authoritative Reverse DNS Check (answers AA=1 for ANY source IP)
+        if let Some(rev_msg) = snap.reverse.resolve(query, req_id, req_rd) {
+            self.telemetry.inc_reverse_auth_hit();
+            let rcode_str = format_rcode(rev_msg.metadata.response_code);
+            self.record_telemetry(
+                client_ip,
+                "",
+                &norm_qname,
+                &qtype_str,
+                &rcode_str,
+                "reverse_auth",
+                "reverse",
+                start,
+                false,
+            );
+            return rev_msg.to_vec().ok();
+        }
+
+        // Step 4: Client Subnet Policy Lookup (Zero Open Resolver)
+        let Some(policy) = snap.policies.lookup(client_ip) else {
+            self.telemetry.inc_refused();
+            let resp = error_response(req_id, req_rd, Some(query), ResponseCode::Refused, false);
+            self.record_telemetry(
+                client_ip,
+                "",
+                &norm_qname,
+                &qtype_str,
+                "REFUSED",
+                "refuse",
+                "policy",
+                start,
+                false,
+            );
+            return resp.to_vec().ok();
+        };
+        if !policy.allow_recursion {
+            self.telemetry.inc_refused();
+            let resp = error_response(req_id, req_rd, Some(query), ResponseCode::Refused, false);
+            self.record_telemetry(
+                client_ip,
+                &policy.group_name,
+                &norm_qname,
+                &qtype_str,
+                "REFUSED",
+                "refuse",
+                "policy",
+                start,
+                false,
+            );
+            return resp.to_vec().ok();
+        }
+
+        // Step 5: Local Overrides
+        if let Some(ovr) = snap.local_overrides.get(&norm_qname) {
+            let resp = build_override_response(query, req_id, req_rd, ovr);
+            self.record_telemetry(
+                client_ip,
+                &policy.group_name,
+                &norm_qname,
+                &qtype_str,
+                "NOERROR",
+                "override",
+                "local_override",
+                start,
+                false,
+            );
+            return resp.to_vec().ok();
+        }
+
+        // Step 6: RPZ / Filtering Engine
+        if policy.filtering_enabled
+            && snap.global_whitelist.lookup(&norm_qname).is_none()
+            && policy.whitelist.lookup(&norm_qname).is_none()
+        {
+            if let Some(rule_id) = snap.custom_blocklist.lookup(&norm_qname) {
+                let action = snap
+                    .custom_block_actions
+                    .get(rule_id as usize)
+                    .and_then(|a| a.as_ref())
+                    .unwrap_or(&policy.block_action);
+                self.telemetry.inc_blocked_custom();
+                let resp = synthesize_block_response(query, req_id, req_rd, action, policy, &snap);
+                let rcode_str = format_rcode(resp.metadata.response_code);
+                self.record_telemetry(
+                    client_ip,
+                    &policy.group_name,
+                    &norm_qname,
+                    &qtype_str,
+                    &rcode_str,
+                    "block",
+                    "custom",
+                    start,
+                    false,
+                );
+                return resp.to_vec().ok();
+            }
+
+            if snap.komdigi_rpz.lookup(&norm_qname).is_some() {
+                self.telemetry.inc_blocked_komdigi();
+                let resp = synthesize_block_response(
+                    query,
+                    req_id,
+                    req_rd,
+                    &policy.block_action,
+                    policy,
+                    &snap,
+                );
+                let rcode_str = format_rcode(resp.metadata.response_code);
+                self.record_telemetry(
+                    client_ip,
+                    &policy.group_name,
+                    &norm_qname,
+                    &qtype_str,
+                    &rcode_str,
+                    "block",
+                    "komdigi_rpz",
+                    start,
+                    false,
+                );
+                return resp.to_vec().ok();
+            }
+        }
+
+        // Step 7: L1 Hot Cache (profile-partitioned)
+        let dnssec_ok = msg.edns.as_ref().is_some_and(|e| e.flags().dnssec_ok);
+        let cache_key = CacheKey::new(
+            policy.policy_profile,
+            &norm_qname,
+            u16::from(query.query_type()),
+            dnssec_ok,
+        );
+
+        if let Some(hit) = self.cache.get(&cache_key, now) {
+            self.telemetry.inc_cache_hit();
+            let (out_wire, rcode_str) = rewrite_cached_wire(&hit.wire, req_id, hit.remaining_ttl);
+            self.record_telemetry(
+                client_ip,
+                &policy.group_name,
+                &norm_qname,
+                &qtype_str,
+                &rcode_str,
+                "allow",
+                "l1_cache",
+                start,
+                true,
+            );
+            return Some(out_wire);
+        }
+
+        // Step 8: Forward to Unbound (+ serve-stale fallback on upstream error/timeout)
+        self.telemetry.inc_cache_miss();
+        match self.upstream.forward(wire).await {
+            Ok(resp_wire) => match Message::from_vec(&resp_wire) {
+                Ok(resp_msg) => {
+                    let rcode = resp_msg.metadata.response_code;
+                    let rcode_str = format_rcode(rcode);
+                    if rcode == ResponseCode::NoError || rcode == ResponseCode::NXDomain {
+                        let min_ttl = resp_msg
+                            .answers
+                            .iter()
+                            .chain(resp_msg.authorities.iter())
+                            .map(|r| r.ttl)
+                            .min()
+                            .unwrap_or(0)
+                            .min(MAX_CACHE_TTL_SECS);
+                        if min_ttl > 0 {
+                            self.cache.insert(
+                                cache_key,
+                                resp_wire.clone(),
+                                min_ttl,
+                                Instant::now(),
+                            );
+                        }
+                    }
+                    let action = if rcode == ResponseCode::ServFail {
+                        self.telemetry.inc_servfail();
+                        "servfail"
+                    } else {
+                        "allow"
+                    };
+                    self.record_telemetry(
+                        client_ip,
+                        &policy.group_name,
+                        &norm_qname,
+                        &qtype_str,
+                        &rcode_str,
+                        action,
+                        "unbound",
+                        start,
+                        false,
+                    );
+                    Some(resp_wire)
+                }
+                Err(_) => self.handle_upstream_failure(
+                    &cache_key,
+                    query,
+                    req_id,
+                    req_rd,
+                    client_ip,
+                    &policy.group_name,
+                    &norm_qname,
+                    &qtype_str,
+                    start,
+                ),
+            },
+            Err(_) => self.handle_upstream_failure(
+                &cache_key,
+                query,
+                req_id,
+                req_rd,
+                client_ip,
+                &policy.group_name,
+                &norm_qname,
+                &qtype_str,
+                start,
+            ),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_upstream_failure(
+        &self,
+        cache_key: &CacheKey,
+        query: &Query,
+        req_id: u16,
+        req_rd: bool,
+        client_ip: IpAddr,
+        subnet_group: &str,
+        norm_qname: &str,
+        qtype_str: &str,
+        start: Instant,
+    ) -> Option<Vec<u8>> {
+        if let Some(stale) = self.cache.get_stale(cache_key, Instant::now()) {
+            let (out_wire, rcode_str) =
+                rewrite_cached_wire(&stale.wire, req_id, SERVE_STALE_TTL_SECS);
+            self.record_telemetry(
+                client_ip,
+                subnet_group,
+                norm_qname,
+                qtype_str,
+                &rcode_str,
+                "allow",
+                "serve_stale",
+                start,
+                true,
+            );
+            return Some(out_wire);
+        }
+
+        self.telemetry.inc_servfail();
+        let resp = error_response(req_id, req_rd, Some(query), ResponseCode::ServFail, true);
+        self.record_telemetry(
+            client_ip,
+            subnet_group,
+            norm_qname,
+            qtype_str,
+            "SERVFAIL",
+            "servfail",
+            "unbound",
+            start,
+            false,
+        );
+        resp.to_vec().ok()
+    }
+
+    /// Returns a point-in-time snapshot of version, cache occupancy, and packet counters.
+    pub fn stats(&self) -> FullEdgeStats {
+        let snap = self.snapshot.load();
+        FullEdgeStats {
+            snapshot_version: snap.version,
+            komdigi_serial: snap.komdigi_serial,
+            rpz_domain_count: snap.rpz_domain_count,
+            cache_entries: self.cache.len(),
+            counters: self.telemetry.stats_snapshot(),
+        }
+    }
+
+    /// Flushes all entries from the L1 cache.
+    pub fn flush_cache(&self) {
+        self.cache.flush();
+    }
+
+    /// Drains up to `max` events from the non-blocking telemetry ring buffer.
+    pub fn drain_telemetry(&self, max: usize) -> (Vec<QueryEvent>, u64) {
+        self.telemetry.drain(max)
+    }
+
+    // Step 9: Non-Blocking Telemetry Tap
+    #[allow(clippy::too_many_arguments)]
+    fn record_telemetry(
+        &self,
+        client_ip: IpAddr,
+        subnet_group: &str,
+        domain: &str,
+        qtype: &str,
+        rcode: &str,
+        action: &str,
+        rule_source: &str,
+        start: Instant,
+        cache_hit: bool,
+    ) {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+            .unwrap_or(0);
+        let latency_us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
+        self.telemetry.try_push(QueryEvent {
+            ts,
+            client_ip: client_ip.to_string(),
+            subnet_group: subnet_group.to_string(),
+            domain: domain.to_string(),
+            qtype: qtype.to_string(),
+            rcode: rcode.to_string(),
+            action: action.to_string(),
+            rule_source: rule_source.to_string(),
+            latency_us,
+            cache_hit,
+        });
+    }
+}
+
+fn normalize_domain_str(raw: &str) -> String {
+    raw.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn parse_opt_ipv4(raw: Option<&str>, field: &str) -> Result<Option<Ipv4Addr>, String> {
+    raw.map(|s| {
+        s.trim()
+            .parse::<Ipv4Addr>()
+            .map_err(|e| format!("invalid {field} {s:?}: {e}"))
+    })
+    .transpose()
+}
+
+fn parse_opt_ipv6(raw: Option<&str>, field: &str) -> Result<Option<Ipv6Addr>, String> {
+    raw.map(|s| {
+        s.trim()
+            .parse::<Ipv6Addr>()
+            .map_err(|e| format!("invalid {field} {s:?}: {e}"))
+    })
+    .transpose()
+}
+
+fn parse_fqdn_name(raw: &str, context: &str) -> Result<Name, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("empty {context}"));
+    }
+    let fqdn = if trimmed.ends_with('.') {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}.")
+    };
+    let mut name = Name::from_ascii(&fqdn)
+        .map_err(|e| format!("invalid {context} {raw:?}: {e}"))?
+        .to_lowercase();
+    name.set_fqdn(true);
+    if name.is_root() {
+        return Err(format!("{context} cannot be root '.'"));
+    }
+    Ok(name)
+}
+
+fn error_response(
+    req_id: u16,
+    req_rd: bool,
+    query: Option<&Query>,
+    rcode: ResponseCode,
+    ra: bool,
+) -> Message {
+    let mut resp = Message::response(req_id, OpCode::Query);
+    resp.metadata.recursion_desired = req_rd;
+    resp.metadata.recursion_available = ra;
+    resp.metadata.response_code = rcode;
+    if let Some(q) = query {
+        resp.add_query(q.clone());
+    }
+    resp
+}
+
+fn build_override_response(
+    query: &Query,
+    req_id: u16,
+    req_rd: bool,
+    ovr: &LocalOverrideSpec,
+) -> Message {
+    let mut resp = Message::response(req_id, OpCode::Query);
+    resp.metadata.recursion_desired = req_rd;
+    resp.metadata.recursion_available = true;
+    resp.metadata.response_code = ResponseCode::NoError;
+    resp.add_query(query.clone());
+
+    let qname = query.name().clone();
+    let mut answered = false;
+
+    match query.query_type() {
+        RecordType::A => {
+            for raw in &ovr.a {
+                if let Ok(ip) = raw.trim().parse::<Ipv4Addr>() {
+                    resp.add_answer(Record::from_rdata(qname.clone(), ovr.ttl, RData::A(A(ip))));
+                    answered = true;
+                }
+            }
+        }
+        RecordType::AAAA => {
+            for raw in &ovr.aaaa {
+                if let Ok(ip) = raw.trim().parse::<Ipv6Addr>() {
+                    resp.add_answer(Record::from_rdata(
+                        qname.clone(),
+                        ovr.ttl,
+                        RData::AAAA(AAAA(ip)),
+                    ));
+                    answered = true;
+                }
+            }
+        }
+        RecordType::TXT => {
+            for raw in &ovr.txt {
+                if let Ok(txt) = TXT::try_new([raw.as_bytes()].into_iter()) {
+                    resp.add_answer(Record::from_rdata(qname.clone(), ovr.ttl, RData::TXT(txt)));
+                    answered = true;
+                }
+            }
+        }
+        RecordType::CNAME => {}
+        _ => {}
+    }
+
+    if !answered
+        && let Some(raw_cname) = &ovr.cname
+        && let Ok(target) = parse_fqdn_name(raw_cname, "local_override CNAME")
+    {
+        resp.add_answer(Record::from_rdata(
+            qname,
+            ovr.ttl,
+            RData::CNAME(CNAME(target)),
+        ));
+    }
+
+    resp
+}
+
+fn synthesize_block_response(
+    query: &Query,
+    req_id: u16,
+    req_rd: bool,
+    action: &BlockAction,
+    policy: &CompiledSubnetPolicy,
+    snap: &CompiledSnapshot,
+) -> Message {
+    let mut resp = Message::response(req_id, OpCode::Query);
+    resp.metadata.recursion_desired = req_rd;
+    resp.metadata.recursion_available = true;
+    resp.add_query(query.clone());
+
+    match action {
+        BlockAction::BlockPageRedirect => {
+            resp.metadata.response_code = ResponseCode::NoError;
+            match query.query_type() {
+                RecordType::A => {
+                    if let Some(ip) = policy.block_ipv4.or(snap.default_block_ipv4) {
+                        resp.add_answer(Record::from_rdata(
+                            query.name().clone(),
+                            snap.block_ttl,
+                            RData::A(A(ip)),
+                        ));
+                    }
+                }
+                RecordType::AAAA => {
+                    // Anti-leak invariant: return clean NODATA when no IPv6 Block Page IP is configured.
+                    if let Some(ip) = policy.block_ipv6.or(snap.default_block_ipv6) {
+                        resp.add_answer(Record::from_rdata(
+                            query.name().clone(),
+                            snap.block_ttl,
+                            RData::AAAA(AAAA(ip)),
+                        ));
+                    }
+                }
+                // Anti-leak invariant: clean NODATA for HTTPS (65), SVCB (64), and all other QTYPEs.
+                _ => {}
+            }
+        }
+        BlockAction::NxDomain => {
+            resp.metadata.response_code = ResponseCode::NXDomain;
+        }
+        BlockAction::NoData => {
+            resp.metadata.response_code = ResponseCode::NoError;
+        }
+        BlockAction::Cname(target) => {
+            resp.metadata.response_code = ResponseCode::NoError;
+            if let Ok(cname) = parse_fqdn_name(target, "block CNAME") {
+                resp.add_answer(Record::from_rdata(
+                    query.name().clone(),
+                    snap.block_ttl,
+                    RData::CNAME(CNAME(cname)),
+                ));
+            }
+        }
+    }
+
+    resp
+}
+
+fn rewrite_cached_wire(wire: &[u8], req_id: u16, ttl: u32) -> (Vec<u8>, String) {
+    if let Ok(mut msg) = Message::from_vec(wire) {
+        msg.metadata.id = req_id;
+        for rec in msg
+            .answers
+            .iter_mut()
+            .chain(msg.authorities.iter_mut())
+            .chain(msg.additionals.iter_mut())
+        {
+            rec.ttl = ttl;
+        }
+        let rcode_str = format_rcode(msg.metadata.response_code);
+        if let Ok(encoded) = msg.to_vec() {
+            return (encoded, rcode_str);
+        }
+    }
+
+    let mut fallback = wire.to_vec();
+    if fallback.len() >= 2 {
+        fallback[0..2].copy_from_slice(&req_id.to_be_bytes());
+    }
+    (fallback, "NOERROR".to_string())
+}
+
+fn format_rcode(code: ResponseCode) -> String {
+    match code {
+        ResponseCode::NoError => "NOERROR".to_string(),
+        ResponseCode::FormErr => "FORMERR".to_string(),
+        ResponseCode::ServFail => "SERVFAIL".to_string(),
+        ResponseCode::NXDomain => "NXDOMAIN".to_string(),
+        ResponseCode::NotImp => "NOTIMP".to_string(),
+        ResponseCode::Refused => "REFUSED".to_string(),
+        other => format!("{other:?}").to_ascii_uppercase(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snapshot::{
+        CustomBlockRuleSpec, ReverseZoneSpec, SoaSpec, SubnetPolicySpec,
+        write_uncompressed_snapshot,
+    };
+    use hickory_proto::op::{Message, OpCode, Query, ResponseCode};
+    use hickory_proto::rr::rdata::{A, AAAA, CNAME, PTR, TXT};
+    use hickory_proto::rr::{Name, RData, Record, RecordType};
+    use std::collections::HashMap;
+    use std::fs::File;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tempfile::tempdir;
+    use tokio::net::UdpSocket;
+
+    fn make_query_wire(id: u16, qname: &str, qtype: RecordType) -> Vec<u8> {
+        let mut msg = Message::query();
+        msg.metadata.id = id;
+        msg.metadata.recursion_desired = true;
+        msg.add_query(Query::query(Name::from_ascii(qname).unwrap(), qtype));
+        msg.to_vec().unwrap()
+    }
+
+    async fn spawn_mock_upstream(
+        ttl: u32,
+        a_ip: Ipv4Addr,
+    ) -> (
+        std::net::SocketAddr,
+        Arc<AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let handle = tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            loop {
+                let Ok((n, peer)) = sock.recv_from(&mut buf).await else {
+                    break;
+                };
+                calls_ref.fetch_add(1, Ordering::SeqCst);
+                let req = Message::from_vec(&buf[..n]).unwrap();
+                let mut resp = Message::response(req.metadata.id, OpCode::Query);
+                resp.metadata.recursion_desired = req.metadata.recursion_desired;
+                resp.metadata.recursion_available = true;
+                resp.metadata.response_code = ResponseCode::NoError;
+                for q in &req.queries {
+                    resp.add_query(q.clone());
+                }
+                if let Some(q) = req.queries.first()
+                    && q.query_type() == RecordType::A
+                {
+                    resp.add_answer(Record::from_rdata(q.name().clone(), ttl, RData::A(A(a_ip))));
+                }
+                let _ = sock.send_to(&resp.to_vec().unwrap(), peer).await;
+            }
+        });
+        (addr, calls, handle)
+    }
+
+    fn base_reverse_zone() -> ReverseZoneSpec {
+        ReverseZoneSpec {
+            zone: "196.180.103.in-addr.arpa.".into(),
+            ttl: 3600,
+            soa: SoaSpec {
+                mname: "ns.deka.net.id.".into(),
+                rname: "root.ns.deka.net.id.".into(),
+                serial: 2026120501,
+                refresh: 3600,
+                retry: 900,
+                expire: 604800,
+                minimum: 300,
+            },
+            ns_records: vec!["ns.deka.net.id.".into()],
+            glue: vec![],
+            auto_ptr_template: Some("{a}-{b}-{c}-{d}.as149369.deka.net.id.".into()),
+            overrides: HashMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn blocked_domain_returns_ipv4_redirect_and_nodata_for_aaaa_https_svcb() {
+        let (up_addr, up_calls, up_handle) =
+            spawn_mock_upstream(300, Ipv4Addr::new(1, 2, 3, 4)).await;
+
+        let meta = SnapshotMeta {
+            rrl: RrlConfig::default(),
+            reverse_zones: vec![base_reverse_zone()],
+            subnet_policies: vec![
+                SubnetPolicySpec {
+                    cidr: "192.168.88.0/24".into(),
+                    group_name: "pppoe".into(),
+                    policy_profile: 1,
+                    allow_recursion: true,
+                    filtering_enabled: true,
+                    block_action: BlockAction::BlockPageRedirect,
+                    block_ipv4: Some("103.180.196.169".into()),
+                    block_ipv6: None,
+                    whitelist_domains: vec![],
+                },
+                SubnetPolicySpec {
+                    cidr: "10.10.0.0/24".into(),
+                    group_name: "noc-bypass".into(),
+                    policy_profile: 2,
+                    allow_recursion: true,
+                    filtering_enabled: false,
+                    block_action: BlockAction::BlockPageRedirect,
+                    block_ipv4: None,
+                    block_ipv6: None,
+                    whitelist_domains: vec![],
+                },
+            ],
+            local_overrides: vec![],
+            whitelist_domains: vec![],
+            custom_blocklist: vec![],
+            default_block_ipv4: Some("103.180.196.169".into()),
+            default_block_ipv6: None,
+            block_ttl: 60,
+        };
+        let mut rpz = SuffixTrieBuilder::new();
+        rpz.insert("judi.test", 1);
+
+        let compiled = CompiledSnapshot::from_parts(1, 100, meta, rpz).unwrap();
+        let runtime = EdgeRuntime::new(
+            compiled,
+            UpstreamClient::new(up_addr, Duration::from_secs(2)),
+            L1Cache::new(1024, 60),
+            Arc::new(TelemetryRing::new(1024)),
+        );
+
+        let pppoe_ip: IpAddr = "192.168.88.50".parse().unwrap();
+        let bypass_ip: IpAddr = "10.10.0.5".parse().unwrap();
+        let external_ip: IpAddr = "8.8.8.8".parse().unwrap();
+
+        // 1. PPPoE client querying A judi.test -> NOERROR, 1 answer = 103.180.196.169, TTL=60
+        let r1 = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(1, "judi.test.", RecordType::A),
+                    pppoe_ip,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(r1.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(r1.answers.len(), 1);
+        assert_eq!(
+            r1.answers[0].data,
+            RData::A(A(Ipv4Addr::new(103, 180, 196, 169)))
+        );
+        assert_eq!(r1.answers[0].ttl, 60);
+        assert_eq!(up_calls.load(Ordering::SeqCst), 0);
+
+        // 2. PPPoE client querying AAAA judi.test -> NOERROR, 0 answers (NODATA, never calls upstream!)
+        let r2 = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(2, "judi.test.", RecordType::AAAA),
+                    pppoe_ip,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(r2.metadata.response_code, ResponseCode::NoError);
+        assert!(r2.answers.is_empty());
+        assert_eq!(up_calls.load(Ordering::SeqCst), 0);
+
+        // 3. PPPoE client querying HTTPS (65) judi.test -> NOERROR, 0 answers (NODATA)
+        let r3 = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(3, "judi.test.", RecordType::HTTPS),
+                    pppoe_ip,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(r3.metadata.response_code, ResponseCode::NoError);
+        assert!(r3.answers.is_empty());
+
+        // 4. PPPoE client querying SVCB (64) judi.test -> NOERROR, 0 answers (NODATA)
+        let r4 = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(4, "judi.test.", RecordType::SVCB),
+                    pppoe_ip,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(r4.metadata.response_code, ResponseCode::NoError);
+        assert!(r4.answers.is_empty());
+        assert_eq!(up_calls.load(Ordering::SeqCst), 0);
+
+        // 5. NOC bypass client querying A judi.test -> NOERROR, 1 answer = 1.2.3.4 (from upstream)
+        let r5 = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(5, "judi.test.", RecordType::A),
+                    bypass_ip,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(r5.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(r5.answers.len(), 1);
+        assert_eq!(r5.answers[0].data, RData::A(A(Ipv4Addr::new(1, 2, 3, 4))));
+        assert_eq!(up_calls.load(Ordering::SeqCst), 1);
+
+        // 6. PPPoE client querying A judi.test again -> still 103.180.196.169
+        let r6 = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(6, "judi.test.", RecordType::A),
+                    pppoe_ip,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            r6.answers[0].data,
+            RData::A(A(Ipv4Addr::new(103, 180, 196, 169)))
+        );
+
+        // 7. External IP 8.8.8.8 querying A google.com -> REFUSED
+        let r7 = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(7, "google.com.", RecordType::A),
+                    external_ip,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(r7.metadata.response_code, ResponseCode::Refused);
+
+        // 8. External IP 8.8.8.8 querying PTR inside reverse zone -> AA=1 NOERROR
+        let r8 = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(8, "169.196.180.103.in-addr.arpa.", RecordType::PTR),
+                    external_ip,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(r8.metadata.authoritative);
+        assert_eq!(r8.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(
+            r8.answers[0].data,
+            RData::PTR(PTR(Name::from_ascii(
+                "103-180-196-169.as149369.deka.net.id."
+            )
+            .unwrap()))
+        );
+
+        let stats = runtime.stats();
+        assert_eq!(stats.counters.blocked_komdigi, 5);
+        assert_eq!(stats.counters.refused_count, 1);
+        assert_eq!(stats.counters.reverse_auth_hits, 1);
+        let (events, dropped) = runtime.drain_telemetry(16);
+        assert_eq!(dropped, 0);
+        assert_eq!(events.len(), 8);
+        assert_eq!(events[0].action, "block");
+        assert_eq!(events[0].rule_source, "komdigi_rpz");
+        assert_eq!(events[6].action, "refuse");
+        assert_eq!(events[7].action, "reverse_auth");
+
+        up_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn whitelist_passthru_local_overrides_and_custom_block_actions() {
+        let (up_addr, up_calls, up_handle) =
+            spawn_mock_upstream(120, Ipv4Addr::new(9, 9, 9, 9)).await;
+
+        let meta = SnapshotMeta {
+            rrl: RrlConfig::default(),
+            reverse_zones: vec![],
+            subnet_policies: vec![SubnetPolicySpec {
+                cidr: "192.168.88.0/24".into(),
+                group_name: "pppoe".into(),
+                policy_profile: 1,
+                allow_recursion: true,
+                filtering_enabled: true,
+                block_action: BlockAction::BlockPageRedirect,
+                block_ipv4: Some("103.180.196.169".into()),
+                block_ipv6: Some("2001:db8::169".into()),
+                whitelist_domains: vec!["sub.judi.test".into()],
+            }],
+            local_overrides: vec![LocalOverrideSpec {
+                name: "block.deka.net.id".into(),
+                ttl: 300,
+                a: vec!["103.180.196.169".into()],
+                aaaa: vec!["2001:db8::169".into()],
+                cname: None,
+                txt: vec!["deka-block".into()],
+            }],
+            whitelist_domains: vec!["safe.judi.test".into()],
+            custom_blocklist: vec![
+                CustomBlockRuleSpec {
+                    domain: "nx.bad.test".into(),
+                    action: Some(BlockAction::NxDomain),
+                },
+                CustomBlockRuleSpec {
+                    domain: "cname.bad.test".into(),
+                    action: Some(BlockAction::Cname("block.deka.net.id.".into())),
+                },
+                CustomBlockRuleSpec {
+                    domain: "nodata.bad.test".into(),
+                    action: Some(BlockAction::NoData),
+                },
+                CustomBlockRuleSpec {
+                    domain: "default.bad.test".into(),
+                    action: None,
+                },
+            ],
+            default_block_ipv4: None,
+            default_block_ipv6: None,
+            block_ttl: 60,
+        };
+        let mut rpz = SuffixTrieBuilder::new();
+        rpz.insert("judi.test", 1);
+
+        let compiled = CompiledSnapshot::from_parts(2, 200, meta, rpz).unwrap();
+        let runtime = EdgeRuntime::new(
+            compiled,
+            UpstreamClient::new(up_addr, Duration::from_secs(2)),
+            L1Cache::new(1024, 60),
+            Arc::new(TelemetryRing::new(1024)),
+        );
+        let client: IpAddr = "192.168.88.10".parse().unwrap();
+
+        // Global whitelist bypasses RPZ
+        let wl1 = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(10, "safe.judi.test.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(wl1.answers[0].data, RData::A(A(Ipv4Addr::new(9, 9, 9, 9))));
+
+        // Per-subnet whitelist bypasses RPZ
+        let wl2 = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(11, "sub.judi.test.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(wl2.answers[0].data, RData::A(A(Ipv4Addr::new(9, 9, 9, 9))));
+        assert_eq!(up_calls.load(Ordering::SeqCst), 2);
+
+        // Local override A, AAAA, TXT
+        let ov_a = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(12, "block.deka.net.id.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            ov_a.answers[0].data,
+            RData::A(A(Ipv4Addr::new(103, 180, 196, 169)))
+        );
+        let ov_v6 = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(13, "block.deka.net.id.", RecordType::AAAA),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            ov_v6.answers[0].data,
+            RData::AAAA(AAAA("2001:db8::169".parse::<Ipv6Addr>().unwrap()))
+        );
+        let ov_txt = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(14, "block.deka.net.id.", RecordType::TXT),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            ov_txt.answers[0].data,
+            RData::TXT(TXT::try_new(["deka-block".as_bytes()].into_iter()).unwrap())
+        );
+
+        // Custom blocklist actions
+        let nx = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(15, "nx.bad.test.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(nx.metadata.response_code, ResponseCode::NXDomain);
+
+        let cn = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(16, "cname.bad.test.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            cn.answers[0].data,
+            RData::CNAME(CNAME(Name::from_ascii("block.deka.net.id.").unwrap()))
+        );
+
+        let nd = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(17, "nodata.bad.test.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(nd.metadata.response_code, ResponseCode::NoError);
+        assert!(nd.answers.is_empty());
+
+        let def_rule = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(18, "default.bad.test.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            def_rule.answers[0].data,
+            RData::A(A(Ipv4Addr::new(103, 180, 196, 169)))
+        );
+
+        // Configured block_ipv6 answers AAAA on BlockPageRedirect
+        let rpz_v6 = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(19, "judi.test.", RecordType::AAAA),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            rpz_v6.answers[0].data,
+            RData::AAAA(AAAA("2001:db8::169".parse::<Ipv6Addr>().unwrap()))
+        );
+
+        assert_eq!(runtime.stats().counters.blocked_custom, 4);
+        up_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn l1_cache_hit_serve_stale_and_servfail_fallback() {
+        let (up_addr, up_calls, up_handle) =
+            spawn_mock_upstream(1, Ipv4Addr::new(5, 6, 7, 8)).await;
+
+        let meta = SnapshotMeta {
+            subnet_policies: vec![SubnetPolicySpec {
+                cidr: "192.168.88.0/24".into(),
+                group_name: "pppoe".into(),
+                policy_profile: 1,
+                allow_recursion: true,
+                filtering_enabled: false,
+                block_action: BlockAction::BlockPageRedirect,
+                block_ipv4: None,
+                block_ipv6: None,
+                whitelist_domains: vec![],
+            }],
+            ..SnapshotMeta::default()
+        };
+        let compiled = CompiledSnapshot::from_parts(3, 1, meta, SuffixTrieBuilder::new()).unwrap();
+        let runtime = EdgeRuntime::new(
+            compiled,
+            UpstreamClient::new(up_addr, Duration::from_millis(80)),
+            L1Cache::new(1024, 60),
+            Arc::new(TelemetryRing::new(1024)),
+        );
+        let client: IpAddr = "192.168.88.20".parse().unwrap();
+
+        // Miss populates cache (TTL=1s)
+        let first = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(100, "cached.example.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(first.metadata.id, 100);
+        assert_eq!(up_calls.load(Ordering::SeqCst), 1);
+
+        // Immediate second query hits L1 cache with rewritten ID
+        let second = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(101, "cached.example.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(second.metadata.id, 101);
+        assert_eq!(up_calls.load(Ordering::SeqCst), 1);
+
+        // Wait for 1s TTL to expire, then kill upstream so serve-stale kicks in
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        up_handle.abort();
+
+        let stale = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(102, "cached.example.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stale.metadata.id, 102);
+        assert_eq!(stale.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(stale.answers[0].ttl, 5);
+        assert_eq!(
+            stale.answers[0].data,
+            RData::A(A(Ipv4Addr::new(5, 6, 7, 8)))
+        );
+
+        // Uncached domain while upstream is down -> SERVFAIL
+        let sf = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(103, "uncached.example.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sf.metadata.id, 103);
+        assert_eq!(sf.metadata.response_code, ResponseCode::ServFail);
+        assert_eq!(runtime.stats().counters.servfail_count, 1);
+    }
+
+    #[tokio::test]
+    async fn reload_snapshot_swaps_atomically_flushes_cache_and_keeps_old_on_error() {
+        let (up_addr, _, up_handle) = spawn_mock_upstream(300, Ipv4Addr::new(8, 8, 4, 4)).await;
+
+        let meta_v1 = SnapshotMeta {
+            subnet_policies: vec![SubnetPolicySpec {
+                cidr: "192.168.88.0/24".into(),
+                group_name: "pppoe".into(),
+                policy_profile: 1,
+                allow_recursion: true,
+                filtering_enabled: true,
+                block_action: BlockAction::NxDomain,
+                block_ipv4: None,
+                block_ipv6: None,
+                whitelist_domains: vec![],
+            }],
+            ..SnapshotMeta::default()
+        };
+        let compiled_v1 =
+            CompiledSnapshot::from_parts(10, 50, meta_v1.clone(), SuffixTrieBuilder::new())
+                .unwrap();
+        let runtime = EdgeRuntime::new(
+            compiled_v1,
+            UpstreamClient::new(up_addr, Duration::from_secs(1)),
+            L1Cache::new(1024, 60),
+            Arc::new(TelemetryRing::new(1024)),
+        );
+        let client: IpAddr = "192.168.88.30".parse().unwrap();
+
+        // Populate cache
+        runtime
+            .handle_packet(
+                &make_query_wire(200, "newlyblocked.test.", RecordType::A),
+                client,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(runtime.stats().cache_entries, 1);
+
+        // Failing reload preserves existing snapshot & cache
+        let dir = tempdir().unwrap();
+        let bad_path = dir.path().join("missing.bin");
+        assert!(runtime.reload_snapshot(&bad_path).is_err());
+        assert_eq!(runtime.stats().snapshot_version, 10);
+        assert_eq!(runtime.stats().cache_entries, 1);
+
+        // Valid reload swaps snapshot, updates version, flushes cache
+        let snap_path = dir.path().join("v11.bin");
+        {
+            let f = File::create(&snap_path).unwrap();
+            write_uncompressed_snapshot(f, 11, 51, 1_700_000_000, &meta_v1, &["newlyblocked.test"])
+                .unwrap();
+        }
+        let reload = runtime.reload_snapshot(&snap_path).unwrap();
+        assert_eq!(reload.snapshot_version, 11);
+        assert_eq!(reload.komdigi_serial, 51);
+        assert_eq!(reload.rpz_domain_count, 1);
+        assert_eq!(runtime.stats().cache_entries, 0);
+
+        let blocked = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(201, "newlyblocked.test.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(blocked.metadata.response_code, ResponseCode::NXDomain);
+
+        up_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn rrl_drop_slip_truncate_and_wire_validation() {
+        let (up_addr, _, up_handle) = spawn_mock_upstream(60, Ipv4Addr::new(1, 1, 1, 1)).await;
+        let meta = SnapshotMeta {
+            rrl: RrlConfig {
+                enabled: true,
+                per_ip_qps: 1,
+                per_prefix_qps: 100,
+                burst: 1,
+                slip_ratio: 2,
+                ipv4_prefix_len: 24,
+                ipv6_prefix_len: 56,
+            },
+            subnet_policies: vec![SubnetPolicySpec {
+                cidr: "192.168.88.0/24".into(),
+                group_name: "pppoe".into(),
+                policy_profile: 1,
+                allow_recursion: true,
+                filtering_enabled: false,
+                block_action: BlockAction::BlockPageRedirect,
+                block_ipv4: None,
+                block_ipv6: None,
+                whitelist_domains: vec![],
+            }],
+            ..SnapshotMeta::default()
+        };
+        let compiled = CompiledSnapshot::from_parts(1, 1, meta, SuffixTrieBuilder::new()).unwrap();
+        let runtime = EdgeRuntime::new(
+            compiled,
+            UpstreamClient::new(up_addr, Duration::from_secs(1)),
+            L1Cache::new(1024, 60),
+            Arc::new(TelemetryRing::new(1024)),
+        );
+        let client: IpAddr = "192.168.88.40".parse().unwrap();
+
+        // < 12 bytes -> None
+        assert!(
+            runtime
+                .handle_packet(&[1, 2, 3], client, false)
+                .await
+                .is_none()
+        );
+
+        // 1st allowed (consumes burst=1)
+        let ok = runtime
+            .handle_packet(
+                &make_query_wire(300, "one.test.", RecordType::A),
+                client,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            Message::from_vec(&ok).unwrap().metadata.response_code,
+            ResponseCode::NoError
+        );
+
+        // 2nd over limit -> Drop (slip_counter=1, 1 % 2 != 0)
+        assert!(
+            runtime
+                .handle_packet(
+                    &make_query_wire(301, "two.test.", RecordType::A),
+                    client,
+                    false
+                )
+                .await
+                .is_none()
+        );
+
+        // 3rd over limit -> SlipTruncate (slip_counter=2, 2 % 2 == 0)
+        let slip = runtime
+            .handle_packet(
+                &make_query_wire(302, "three.test.", RecordType::A),
+                client,
+                false,
+            )
+            .await
+            .unwrap();
+        let slip_msg = Message::from_vec(&slip).unwrap();
+        assert!(slip_msg.metadata.truncation);
+        assert!(slip_msg.answers.is_empty());
+
+        let stats = runtime.stats();
+        assert_eq!(stats.counters.rrl_drops, 1);
+        assert_eq!(stats.counters.rrl_slips, 1);
+
+        // Malformed wire >= 12 bytes -> FORMERR
+        let fresh_client: IpAddr = "192.168.88.41".parse().unwrap();
+        let bad_wire = [
+            0xAA, 0xBB, 0x01, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let formerr = Message::from_vec(
+            &runtime
+                .handle_packet(&bad_wire, fresh_client, false)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(formerr.metadata.id, 0xAABB);
+        assert_eq!(formerr.metadata.response_code, ResponseCode::FormErr);
+
+        up_handle.abort();
+    }
+}

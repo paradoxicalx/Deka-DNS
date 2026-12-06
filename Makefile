@@ -1,6 +1,6 @@
 VERSION ?= dev
 
-.PHONY: build build-linux-arm64 test vet
+.PHONY: build build-linux-arm64 test vet build-edge test-edge lint-edge
 
 build:
 	CGO_ENABLED=0 go build -ldflags "-s -w -X main.Version=$(VERSION)" -o bin/deka-dns ./cmd/deka-dns
@@ -13,3 +13,12 @@ test:
 
 vet:
 	go vet ./...
+
+build-edge:
+	cd edge && cargo build --release
+
+test-edge:
+	cd edge && cargo test
+
+lint-edge:
+	cd edge && cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings

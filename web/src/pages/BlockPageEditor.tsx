@@ -105,7 +105,9 @@ export function BlockPageEditor({
           bpParsed.value.https_mode === 'fast_close' ||
           bpParsed.value.https_mode === 'local_tls'
             ? bpParsed.value.https_mode
-            : DEFAULT_BLOCKPAGE_CONFIG.https_mode,
+            : bpParsed.value.https_mode === ''
+              ? 'disabled'
+              : DEFAULT_BLOCKPAGE_CONFIG.https_mode,
       };
       setCfg(merged);
       setIpv4Text(merged.default_block_ipv4 ?? '');
@@ -172,8 +174,8 @@ export function BlockPageEditor({
       return;
     }
     const ttlNum = Number(blockTtlText);
-    if (!Number.isInteger(ttlNum) || ttlNum < 1) {
-      setFeedback({ kind: 'err', text: 'Block DNS Response TTL must be a positive integer.' });
+    if (!Number.isInteger(ttlNum) || ttlNum < 1 || ttlNum > 4294967295) {
+      setFeedback({ kind: 'err', text: 'Block DNS Response TTL must be an integer between 1 and 4294967295.' });
       return;
     }
 
@@ -187,6 +189,23 @@ export function BlockPageEditor({
     setSaving(true);
     setFeedback(null);
     try {
+      if (previewError || payload.custom_html.trim() !== '') {
+        try {
+          const check = await api.blockPagePreview(payload, sampleDomain, sampleClientIp);
+          setPreviewHtml(check.html);
+          setPreviewError(null);
+        } catch (previewErr) {
+          const msg = previewErr instanceof Error ? previewErr.message : 'Invalid block page template';
+          setPreviewError(msg);
+          setFeedback({
+            kind: 'err',
+            text: `Fix block page configuration/template before saving: ${msg}`,
+          });
+          setSaving(false);
+          return;
+        }
+      }
+
       const updated = await api.putPolicy('blockpage_config', payload);
       setPolicies((prev) => {
         const idx = prev.findIndex((p) => p.key === 'blockpage_config');
@@ -266,6 +285,7 @@ export function BlockPageEditor({
         overview={overview}
         peers={peers}
         justSavedKey={justSavedKey}
+        onSyncSuccess={() => setJustSavedKey(null)}
         onNavigate={onNavigate}
         onRefreshCluster={onRefreshCluster}
       />

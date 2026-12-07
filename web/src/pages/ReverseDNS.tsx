@@ -17,11 +17,14 @@ import { translate, type Lang, type RouteId } from '../lib/i18n';
 import {
   expandReverseZonesFromCidr,
   findAndParsePolicy,
-  isValidIP,
+  isIpInReverseZone,
+  isValidDomainName,
   isValidIPv4,
   isValidIPv6,
   normalizeFqdn,
   parseCsvOrLines,
+  parseReverseZonePrefix,
+  validateAutoPtrTemplate,
 } from '../lib/policyHelpers';
 import type {
   AuthMeResponse,
@@ -56,17 +59,15 @@ interface OverrideDraft {
   target: string;
 }
 
+const DEFAULT_V4_AUTO_PTR = '{a}-{b}-{c}-{d}.as149369.deka.net.id.';
+const DEFAULT_V6_AUTO_PTR = '{ip-dash}.as149369.deka.net.id.';
+
 function defaultSoaSerial(): number {
   const d = new Date();
   const y = d.getUTCFullYear();
   const m = String(d.getUTCMonth() + 1).padStart(2, '0');
   const day = String(d.getUTCDate()).padStart(2, '0');
   return Number(`${y}${m}${day}01`);
-}
-
-function isReverseZoneFqdn(zone: string): boolean {
-  const norm = normalizeFqdn(zone);
-  return norm.endsWith('.in-addr.arpa.') || norm.endsWith('.ip6.arpa.');
 }
 
 export function ReverseDNS({
@@ -103,7 +104,7 @@ export function ReverseDNS({
   const [soaMinimum, setSoaMinimum] = useState('300');
   const [nsText, setNsText] = useState('ns1.deka.net.id.\nns2.deka.net.id.');
   const [glueDrafts, setGlueDrafts] = useState<GlueDraft[]>([]);
-  const [autoPtrTemplate, setAutoPtrTemplate] = useState('{a}-{b}-{c}-{d}.as149369.deka.net.id.');
+  const [autoPtrTemplate, setAutoPtrTemplate] = useState(DEFAULT_V4_AUTO_PTR);
   const [overrideDrafts, setOverrideDrafts] = useState<OverrideDraft[]>([]);
 
   // BIND9 importer modal state
@@ -141,6 +142,27 @@ export function ReverseDNS({
     void loadPolicies();
   }, [loadPolicies]);
 
+  useEffect(() => {
+    if (!bindOpen) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setBindOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [bindOpen]);
+
+  const syncAutoPtrDefaultForTarget = (targetIsV6: boolean) => {
+    setAutoPtrTemplate((prev) => {
+      if (targetIsV6 && prev === DEFAULT_V4_AUTO_PTR) {
+        return DEFAULT_V6_AUTO_PTR;
+      }
+      if (!targetIsV6 && prev === DEFAULT_V6_AUTO_PTR) {
+        return DEFAULT_V4_AUTO_PTR;
+      }
+      return prev;
+    });
+  };
+
   const rzPolicy = policies.find((p) => p.key === 'reverse_zones');
 
   const resetForm = () => {
@@ -158,7 +180,7 @@ export function ReverseDNS({
     setSoaMinimum('300');
     setNsText('ns1.deka.net.id.\nns2.deka.net.id.');
     setGlueDrafts([]);
-    setAutoPtrTemplate('{a}-{b}-{c}-{d}.as149369.deka.net.id.');
+    setAutoPtrTemplate(DEFAULT_V4_AUTO_PTR);
     setOverrideDrafts([]);
   };
 
@@ -200,43 +222,70 @@ export function ReverseDNS({
 
   const handleApplyZoneForm = (e: FormEvent) => {
     e.preventDefault();
-    const ttlNum = Number(ttl);
-    const serialNum = Number(soaSerial);
-    const refreshNum = Number(soaRefresh);
-    const retryNum = Number(soaRetry);
-    const expireNum = Number(soaExpire);
-    const minNum = Number(soaMinimum);
+    const parseIntStr = (raw: string): number | null => {
+      const s = raw.trim();
+      if (!/^\d+$/.test(s)) return null;
+      const n = Number(s);
+      return Number.isInteger(n) ? n : null;
+    };
+    const ttlNum = parseIntStr(ttl);
+    const serialNum = parseIntStr(soaSerial);
+    const refreshNum = parseIntStr(soaRefresh);
+    const retryNum = parseIntStr(soaRetry);
+    const expireNum = parseIntStr(soaExpire);
+    const minNum = parseIntStr(soaMinimum);
 
     if (
-      !Number.isInteger(ttlNum) ||
-      ttlNum < 1 ||
-      !Number.isInteger(serialNum) ||
-      serialNum < 0 ||
-      !Number.isInteger(refreshNum) ||
-      refreshNum < 1 ||
-      !Number.isInteger(retryNum) ||
-      retryNum < 1 ||
-      !Number.isInteger(expireNum) ||
-      expireNum < 1 ||
-      !Number.isInteger(minNum) ||
-      minNum < 0
+      ttlNum === null || ttlNum < 1 || ttlNum > 4294967295 ||
+      serialNum === null || serialNum < 0 || serialNum > 4294967295 ||
+      minNum === null || minNum < 0 || minNum > 4294967295
     ) {
-      setFeedback({ kind: 'err', text: 'TTL and SOA numeric timers must be valid non-negative integers.' });
+      setFeedback({
+        kind: 'err',
+        text: 'TTL (>= 1), SOA serial (>= 0), and SOA minimum (>= 0) must be integers <= 4294967295.',
+      });
+      return;
+    }
+
+    if (
+      refreshNum === null || refreshNum < 1 || refreshNum > 2147483647 ||
+      retryNum === null || retryNum < 1 || retryNum > 2147483647 ||
+      expireNum === null || expireNum < 1 || expireNum > 2147483647
+    ) {
+      setFeedback({
+        kind: 'err',
+        text: 'SOA refresh, retry, and expire must be integers between 1 and 2147483647.',
+      });
       return;
     }
 
     const mname = normalizeFqdn(soaMname);
     const rname = normalizeFqdn(soaRname);
-    if (!mname || !rname) {
-      setFeedback({ kind: 'err', text: 'SOA MNAME and RNAME are required.' });
+    if (!mname || !isValidDomainName(mname, false)) {
+      setFeedback({ kind: 'err', text: `Invalid SOA MNAME FQDN "${soaMname}".` });
+      return;
+    }
+    if (!rname || !isValidDomainName(rname, false)) {
+      setFeedback({ kind: 'err', text: `Invalid SOA RNAME FQDN "${soaRname}".` });
       return;
     }
 
     const nsRecords = Array.from(new Set(parseCsvOrLines(nsText).map(normalizeFqdn).filter(Boolean)));
+    for (const ns of nsRecords) {
+      if (!isValidDomainName(ns, false)) {
+        setFeedback({ kind: 'err', text: `Invalid NS record FQDN "${ns}".` });
+        return;
+      }
+    }
+
     const glueList: GlueSpec[] = [];
     for (const g of glueDrafts) {
       const gName = normalizeFqdn(g.name);
       if (!gName) continue;
+      if (!isValidDomainName(gName, false)) {
+        setFeedback({ kind: 'err', text: `Invalid glue nameserver FQDN "${g.name}".` });
+        return;
+      }
       const v4 = parseCsvOrLines(g.ipv4Text);
       for (const ip of v4) {
         if (!isValidIPv4(ip)) {
@@ -254,24 +303,23 @@ export function ReverseDNS({
       glueList.push({ name: gName, ipv4: v4, ipv6: v6 });
     }
 
-    const overridesMap: Record<string, string> = {};
+    const rawOverrides: Record<string, string> = {};
     for (const ov of overrideDrafts) {
       const ip = ov.ip.trim();
       const target = normalizeFqdn(ov.target);
       if (!ip && !target) continue;
-      if (!isValidIP(ip)) {
-        setFeedback({ kind: 'err', text: `Invalid override IP "${ov.ip}".` });
+      if (!ip) {
+        setFeedback({ kind: 'err', text: 'Override IP is required.' });
         return;
       }
-      if (!target) {
-        setFeedback({ kind: 'err', text: `PTR target FQDN is required for override IP ${ip}.` });
+      if (!target || !isValidDomainName(target, false)) {
+        setFeedback({ kind: 'err', text: `Invalid PTR target FQDN "${ov.target}" for IP ${ip}.` });
         return;
       }
-      overridesMap[ip] = target;
+      rawOverrides[ip] = target;
     }
 
     const tmplTrimmed = autoPtrTemplate.trim();
-    const normalizedTmpl = tmplTrimmed ? normalizeFqdn(tmplTrimmed) : null;
 
     if (editingIndex === null && inputMode === 'cidr') {
       try {
@@ -289,8 +337,8 @@ export function ReverseDNS({
           },
           ns_records: nsRecords,
           glue: glueList,
-          auto_ptr_template: normalizedTmpl,
-          overrides: overridesMap,
+          auto_ptr_template: autoPtrTemplate === '' ? null : tmplTrimmed,
+          overrides: rawOverrides,
         });
         setZones((prev) => {
           const next = [...prev];
@@ -313,12 +361,30 @@ export function ReverseDNS({
     }
 
     const cleanZone = normalizeFqdn(zoneName);
-    if (!isReverseZoneFqdn(cleanZone)) {
+    const zoneInfo = parseReverseZonePrefix(cleanZone);
+    if (!zoneInfo.valid) {
       setFeedback({
         kind: 'err',
-        text: `Invalid reverse zone "${zoneName}". Must end with .in-addr.arpa. or .ip6.arpa.`,
+        text: `Invalid reverse zone "${zoneName}". Must be valid octets ending in .in-addr.arpa. or nibbles ending in .ip6.arpa.`,
       });
       return;
+    }
+
+    const tmplErr = validateAutoPtrTemplate(autoPtrTemplate, zoneInfo.family === 'v6');
+    if (tmplErr) {
+      setFeedback({ kind: 'err', text: tmplErr });
+      return;
+    }
+    const normalizedTmpl = tmplTrimmed ? normalizeFqdn(tmplTrimmed) : null;
+
+    const overridesMap: Record<string, string> = {};
+    for (const [ip, target] of Object.entries(rawOverrides)) {
+      const check = isIpInReverseZone(ip, cleanZone);
+      if (!check.ok) {
+        setFeedback({ kind: 'err', text: check.error || `Override IP ${ip} is outside ${cleanZone}.` });
+        return;
+      }
+      overridesMap[ip] = target;
     }
 
     const spec: ReverseZoneSpec = {
@@ -513,6 +579,7 @@ export function ReverseDNS({
         overview={overview}
         peers={peers}
         justSavedKey={justSavedKey}
+        onSyncSuccess={() => setJustSavedKey(null)}
         onNavigate={onNavigate}
         onRefreshCluster={onRefreshCluster}
       />
@@ -682,7 +749,11 @@ export function ReverseDNS({
                     <input
                       type="text"
                       value={cidrInput}
-                      onChange={(e) => setCidrInput(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCidrInput(val);
+                        syncAutoPtrDefaultForTarget(val.includes(':'));
+                      }}
                       placeholder="103.180.196.0/22 or 2001:db8:1::/48"
                       className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
                       style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
@@ -696,7 +767,15 @@ export function ReverseDNS({
                     <input
                       type="text"
                       value={zoneName}
-                      onChange={(e) => setZoneName(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setZoneName(val);
+                        if (val.trim().toLowerCase().includes('.ip6.arpa')) {
+                          syncAutoPtrDefaultForTarget(true);
+                        } else if (val.trim().toLowerCase().includes('.in-addr.arpa')) {
+                          syncAutoPtrDefaultForTarget(false);
+                        }
+                      }}
                       placeholder="196.180.103.in-addr.arpa."
                       className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
                       style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
@@ -1046,7 +1125,12 @@ export function ReverseDNS({
                           <button
                             type="button"
                             onClick={() => {
-                              if (editingIndex === idx) setFormOpen(false);
+                              if (editingIndex === idx) {
+                                setFormOpen(false);
+                                resetForm();
+                              } else if (editingIndex !== null && idx < editingIndex) {
+                                setEditingIndex(editingIndex - 1);
+                              }
                               setZones((prev) => prev.filter((_, i) => i !== idx));
                             }}
                             className="rounded border px-2 py-0.5 text-[11px] cursor-pointer"

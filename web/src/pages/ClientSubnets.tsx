@@ -61,7 +61,7 @@ function actionToKind(action: BlockAction): ActionKind {
 }
 
 function actionToCname(action: BlockAction): string {
-  if (typeof action === 'object' && 'cname' in action) return action.cname;
+  if (typeof action === 'object' && action !== null && 'cname' in action) return action.cname;
   return '';
 }
 
@@ -77,7 +77,13 @@ export function ClientSubnets({
 
   const [policies, setPolicies] = useState<ClusterPolicy[]>([]);
   const [subnets, setSubnets] = useState<SubnetPolicySpec[]>([]);
-  const [rrl, setRrl] = useState<RrlConfig>(DEFAULT_RRL);
+  const [rrlEnabled, setRrlEnabled] = useState(DEFAULT_RRL.enabled);
+  const [rrlPerIpText, setRrlPerIpText] = useState(String(DEFAULT_RRL.per_ip_qps));
+  const [rrlPerPrefixText, setRrlPerPrefixText] = useState(String(DEFAULT_RRL.per_prefix_qps));
+  const [rrlBurstText, setRrlBurstText] = useState(String(DEFAULT_RRL.burst));
+  const [rrlSlipText, setRrlSlipText] = useState(String(DEFAULT_RRL.slip_ratio));
+  const [rrlV4PrefixText, setRrlV4PrefixText] = useState(String(DEFAULT_RRL.ipv4_prefix_len));
+  const [rrlV6PrefixText, setRrlV6PrefixText] = useState(String(DEFAULT_RRL.ipv6_prefix_len));
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -113,15 +119,13 @@ export function ClientSubnets({
       setSubnets(Array.isArray(spParsed.value) ? spParsed.value : []);
 
       const rrlParsed = findAndParsePolicy<RrlConfig>(list, 'rrl', DEFAULT_RRL);
-      setRrl({
-        enabled: Boolean(rrlParsed.value.enabled),
-        per_ip_qps: Number(rrlParsed.value.per_ip_qps ?? DEFAULT_RRL.per_ip_qps),
-        per_prefix_qps: Number(rrlParsed.value.per_prefix_qps ?? DEFAULT_RRL.per_prefix_qps),
-        burst: Number(rrlParsed.value.burst ?? DEFAULT_RRL.burst),
-        slip_ratio: Number(rrlParsed.value.slip_ratio ?? DEFAULT_RRL.slip_ratio),
-        ipv4_prefix_len: Number(rrlParsed.value.ipv4_prefix_len ?? DEFAULT_RRL.ipv4_prefix_len),
-        ipv6_prefix_len: Number(rrlParsed.value.ipv6_prefix_len ?? DEFAULT_RRL.ipv6_prefix_len),
-      });
+      setRrlEnabled(Boolean(rrlParsed.value.enabled));
+      setRrlPerIpText(String(rrlParsed.value.per_ip_qps ?? DEFAULT_RRL.per_ip_qps));
+      setRrlPerPrefixText(String(rrlParsed.value.per_prefix_qps ?? DEFAULT_RRL.per_prefix_qps));
+      setRrlBurstText(String(rrlParsed.value.burst ?? DEFAULT_RRL.burst));
+      setRrlSlipText(String(rrlParsed.value.slip_ratio ?? DEFAULT_RRL.slip_ratio));
+      setRrlV4PrefixText(String(rrlParsed.value.ipv4_prefix_len ?? DEFAULT_RRL.ipv4_prefix_len));
+      setRrlV6PrefixText(String(rrlParsed.value.ipv6_prefix_len ?? DEFAULT_RRL.ipv6_prefix_len));
     } catch (err) {
       if (loadSeqRef.current !== seq) return;
       setLoadError(err instanceof Error ? err.message : 'Failed to load policies');
@@ -280,28 +284,45 @@ export function ClientSubnets({
 
   const handleSaveRrl = async (e: FormEvent) => {
     e.preventDefault();
-    if (
-      !Number.isInteger(rrl.per_ip_qps) ||
-      rrl.per_ip_qps < 0 ||
-      !Number.isInteger(rrl.per_prefix_qps) ||
-      rrl.per_prefix_qps < 0 ||
-      !Number.isInteger(rrl.burst) ||
-      rrl.burst < 0 ||
-      !Number.isInteger(rrl.slip_ratio) ||
-      rrl.slip_ratio < 0
-    ) {
-      setFeedback({ kind: 'err', text: 'RRL QPS, burst, and slip ratio must be non-negative integers.' });
+    const parseNonNegU32 = (raw: string): number | null => {
+      const s = raw.trim();
+      if (!/^\d+$/.test(s)) return null;
+      const n = Number(s);
+      return Number.isInteger(n) && n >= 0 && n <= 4294967295 ? n : null;
+    };
+    const perIp = parseNonNegU32(rrlPerIpText);
+    const perPrefix = parseNonNegU32(rrlPerPrefixText);
+    const burst = parseNonNegU32(rrlBurstText);
+    const slip = parseNonNegU32(rrlSlipText);
+    if (perIp === null || perPrefix === null || burst === null || slip === null) {
+      setFeedback({
+        kind: 'err',
+        text: 'RRL QPS, burst, and slip ratio must be integers between 0 and 4294967295.',
+      });
       return;
     }
-    if (rrl.ipv4_prefix_len < 1 || rrl.ipv4_prefix_len > 32) {
-      setFeedback({ kind: 'err', text: 'RRL IPv4 prefix length must be between 1 and 32.' });
+
+    const v4Len = /^\d+$/.test(rrlV4PrefixText.trim()) ? Number(rrlV4PrefixText.trim()) : -1;
+    if (!Number.isInteger(v4Len) || v4Len < 1 || v4Len > 32) {
+      setFeedback({ kind: 'err', text: 'RRL IPv4 prefix length must be an integer between 1 and 32.' });
       return;
     }
-    if (rrl.ipv6_prefix_len < 1 || rrl.ipv6_prefix_len > 128) {
-      setFeedback({ kind: 'err', text: 'RRL IPv6 prefix length must be between 1 and 128.' });
+    const v6Len = /^\d+$/.test(rrlV6PrefixText.trim()) ? Number(rrlV6PrefixText.trim()) : -1;
+    if (!Number.isInteger(v6Len) || v6Len < 1 || v6Len > 128) {
+      setFeedback({ kind: 'err', text: 'RRL IPv6 prefix length must be an integer between 1 and 128.' });
       return;
     }
-    await savePolicy('rrl', rrl);
+
+    const payload: RrlConfig = {
+      enabled: rrlEnabled,
+      per_ip_qps: perIp,
+      per_prefix_qps: perPrefix,
+      burst,
+      slip_ratio: slip,
+      ipv4_prefix_len: v4Len,
+      ipv6_prefix_len: v6Len,
+    };
+    await savePolicy('rrl', payload);
   };
 
   return (
@@ -376,6 +397,7 @@ export function ClientSubnets({
         overview={overview}
         peers={peers}
         justSavedKey={justSavedKey}
+        onSyncSuccess={() => setJustSavedKey(null)}
         onNavigate={onNavigate}
         onRefreshCluster={onRefreshCluster}
       />
@@ -731,7 +753,11 @@ export function ClientSubnets({
                           <button
                             type="button"
                             onClick={() => {
-                              if (editingIndex === idx) resetForm();
+                              if (editingIndex === idx) {
+                                resetForm();
+                              } else if (editingIndex !== null && idx < editingIndex) {
+                                setEditingIndex(editingIndex - 1);
+                              }
                               setSubnets((prev) => prev.filter((_, i) => i !== idx));
                             }}
                             className="rounded border px-2 py-0.5 text-[11px] cursor-pointer"
@@ -791,8 +817,8 @@ export function ClientSubnets({
             <input
               type="checkbox"
               disabled={!canMutate}
-              checked={rrl.enabled}
-              onChange={(e) => setRrl((p) => ({ ...p, enabled: e.target.checked }))}
+              checked={rrlEnabled}
+              onChange={(e) => setRrlEnabled(e.target.checked)}
             />
             <span>{translate(lang, 'subnets.rrlEnabled')}</span>
           </label>
@@ -806,8 +832,8 @@ export function ClientSubnets({
                 type="number"
                 min={0}
                 disabled={!canMutate}
-                value={rrl.per_ip_qps}
-                onChange={(e) => setRrl((p) => ({ ...p, per_ip_qps: Number(e.target.value) || 0 }))}
+                value={rrlPerIpText}
+                onChange={(e) => setRrlPerIpText(e.target.value)}
                 className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular"
                 style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
               />
@@ -820,8 +846,8 @@ export function ClientSubnets({
                 type="number"
                 min={0}
                 disabled={!canMutate}
-                value={rrl.per_prefix_qps}
-                onChange={(e) => setRrl((p) => ({ ...p, per_prefix_qps: Number(e.target.value) || 0 }))}
+                value={rrlPerPrefixText}
+                onChange={(e) => setRrlPerPrefixText(e.target.value)}
                 className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular"
                 style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
               />
@@ -834,8 +860,8 @@ export function ClientSubnets({
                 type="number"
                 min={0}
                 disabled={!canMutate}
-                value={rrl.burst}
-                onChange={(e) => setRrl((p) => ({ ...p, burst: Number(e.target.value) || 0 }))}
+                value={rrlBurstText}
+                onChange={(e) => setRrlBurstText(e.target.value)}
                 className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular"
                 style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
               />
@@ -848,8 +874,8 @@ export function ClientSubnets({
                 type="number"
                 min={0}
                 disabled={!canMutate}
-                value={rrl.slip_ratio}
-                onChange={(e) => setRrl((p) => ({ ...p, slip_ratio: Number(e.target.value) || 0 }))}
+                value={rrlSlipText}
+                onChange={(e) => setRrlSlipText(e.target.value)}
                 className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular"
                 style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
               />
@@ -863,8 +889,8 @@ export function ClientSubnets({
                 min={1}
                 max={32}
                 disabled={!canMutate}
-                value={rrl.ipv4_prefix_len}
-                onChange={(e) => setRrl((p) => ({ ...p, ipv4_prefix_len: Number(e.target.value) || 24 }))}
+                value={rrlV4PrefixText}
+                onChange={(e) => setRrlV4PrefixText(e.target.value)}
                 className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular"
                 style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
               />
@@ -878,8 +904,8 @@ export function ClientSubnets({
                 min={1}
                 max={128}
                 disabled={!canMutate}
-                value={rrl.ipv6_prefix_len}
-                onChange={(e) => setRrl((p) => ({ ...p, ipv6_prefix_len: Number(e.target.value) || 56 }))}
+                value={rrlV6PrefixText}
+                onChange={(e) => setRrlV6PrefixText(e.target.value)}
                 className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular"
                 style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
               />

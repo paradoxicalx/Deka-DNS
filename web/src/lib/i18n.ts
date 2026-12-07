@@ -417,7 +417,7 @@ const enMessages = {
   'komdigi.addWhitelist': 'Add to Whitelist',
   'komdigi.helpWhitelist':
     'Global whitelist domains bypass both Komdigi RPZ and Custom Blocklist across all subnets.',
-  'komdigi.overrideName': 'Record Name (FQDN or wildcard)',
+  'komdigi.overrideName': 'Record Name (exact FQDN)',
   'komdigi.overrideTtl': 'TTL (s)',
   'komdigi.overrideA': 'A Records (IPv4, comma/newline)',
   'komdigi.overrideAaaa': 'AAAA Records (IPv6, comma/newline)',
@@ -955,7 +955,7 @@ const idMessages = {
   'komdigi.addWhitelist': 'Tambah ke Whitelist',
   'komdigi.helpWhitelist':
     'Domain dalam Global Whitelist melewati Komdigi RPZ dan Custom Blocklist di seluruh subnet.',
-  'komdigi.overrideName': 'Nama Record (FQDN atau wildcard)',
+  'komdigi.overrideName': 'Nama Record (FQDN persis)',
   'komdigi.overrideTtl': 'TTL (d)',
   'komdigi.overrideA': 'Record A (IPv4, koma/baris baru)',
   'komdigi.overrideAaaa': 'Record AAAA (IPv6, koma/baris baru)',

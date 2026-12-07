@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Play, RefreshCw } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang, type RouteId } from '../lib/i18n';
@@ -11,6 +11,7 @@ interface PendingSyncNoticeProps {
   overview: ClusterOverview | null;
   peers: Peer[];
   justSavedKey?: string | null;
+  onSyncSuccess?: () => void;
   onNavigate: (route: RouteId) => void;
   onRefreshCluster: () => Promise<void>;
 }
@@ -21,12 +22,20 @@ export function PendingSyncNotice({
   overview,
   peers,
   justSavedKey,
+  onSyncSuccess,
   onNavigate,
   onRefreshCluster,
 }: PendingSyncNoticeProps) {
   const [syncing, setSyncing] = useState(false);
   const [syncRes, setSyncRes] = useState<ClusterSyncAllResponse | null>(null);
   const [syncErr, setSyncErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (justSavedKey) {
+      setSyncRes(null);
+      setSyncErr(null);
+    }
+  }, [justSavedKey]);
 
   const pendingCount = countPendingNodes(overview, peers);
   if (pendingCount === 0 && !justSavedKey && !syncRes && !syncErr) {
@@ -42,6 +51,7 @@ export function PendingSyncNotice({
       const res = await api.clusterSyncAllPending();
       setSyncRes(res);
       await onRefreshCluster();
+      onSyncSuccess?.();
     } catch (err) {
       setSyncErr(err instanceof Error ? err.message : 'Sync All Pending failed');
     } finally {
@@ -51,7 +61,7 @@ export function PendingSyncNotice({
 
   return (
     <div className="space-y-2">
-      {(pendingCount > 0 || justSavedKey) && (
+      {(pendingCount > 0 || Boolean(justSavedKey)) && (
         <div
           className="flex flex-wrap items-center justify-between gap-2 rounded border px-3.5 py-2.5 text-xs"
           style={{

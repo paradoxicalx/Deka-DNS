@@ -79,7 +79,7 @@ export function isValidIPv4(raw: string): boolean {
 
 function parseIPv6Hextets(raw: string): number[] | null {
   const s = raw.trim().toLowerCase();
-  if (!s || s.includes('.')) return null; // keep strict pure IPv6 validation
+  if (!s || s.includes('.')) return null;
   const dbl = s.split('::');
   if (dbl.length > 2) return null;
 
@@ -168,6 +168,14 @@ export function isValidHostPort(raw: string): boolean {
   return isValidIPv4(host) || isValidDomainName(host, false);
 }
 
+export function isValidRpzZoneName(raw: string): boolean {
+  const clean = raw.trim().toLowerCase().replace(/\.$/, '');
+  if (!clean || clean.startsWith('.') || clean.endsWith('.') || clean.includes('..')) {
+    return false;
+  }
+  return /^[a-z0-9._-]+$/.test(clean);
+}
+
 export function isValidDomainName(raw: string, allowWildcard = false): boolean {
   let clean = raw.trim().toLowerCase();
   if (clean.endsWith('.')) {
@@ -180,14 +188,20 @@ export function isValidDomainName(raw: string, allowWildcard = false): boolean {
   }
   const labels = clean.split('.');
   if (labels.length < 1) return false;
-  return labels.every(
-    (lbl) =>
-      lbl.length >= 1 &&
-      lbl.length <= 63 &&
-      !lbl.startsWith('-') &&
-      !lbl.endsWith('-') &&
-      /^[a-z0-9_-]+$/.test(lbl),
-  );
+  let wireLen = 1; // root null label
+  for (const lbl of labels) {
+    if (
+      lbl.length < 1 ||
+      lbl.length > 63 ||
+      lbl.startsWith('-') ||
+      lbl.endsWith('-') ||
+      !/^[a-z0-9_-]+$/.test(lbl)
+    ) {
+      return false;
+    }
+    wireLen += 1 + lbl.length;
+  }
+  return wireLen <= 255;
 }
 
 export function normalizeFqdn(raw: string): string {
@@ -234,6 +248,130 @@ export function countPendingNodes(overview: ClusterOverview | null, peers: Peer[
   return count;
 }
 
+export function validateAutoPtrTemplate(tmpl: string, ipv6: boolean): string | null {
+  if (tmpl === '') return null;
+  const trimmed = tmpl.trim();
+  if (!trimmed) {
+    return 'Auto-PTR template cannot be whitespace-only.';
+  }
+
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (ch === '}') {
+      return `Unmatched '}' in Auto-PTR template "${tmpl}".`;
+    }
+    if (ch === '{') {
+      const end = trimmed.indexOf('}', i + 1);
+      if (end < 0) {
+        return `Unclosed '{' in Auto-PTR template "${tmpl}".`;
+      }
+      const token = trimmed.slice(i + 1, end);
+      if (token.includes('{')) {
+        return `Nested '{' in Auto-PTR template "${tmpl}".`;
+      }
+      if (token === 'ip-dash' || token === 'nibble') {
+        // valid for both IPv4 and IPv6
+      } else if (token === 'a' || token === 'b' || token === 'c' || token === 'd') {
+        if (ipv6) {
+          return `IPv4 token {${token}} is not valid for IPv6 Auto-PTR template.`;
+        }
+      } else {
+        return `Unsupported Auto-PTR template token {${token}}.`;
+      }
+      i = end;
+    }
+  }
+
+  const expanded = ipv6
+    ? trimmed
+        .replaceAll('{nibble}', '1000000000000000000000008bd01002')
+        .replaceAll('{ip-dash}', '2001-0db8-0000-0000-0000-0000-0000-0001')
+    : trimmed
+        .replaceAll('{a}', '192')
+        .replaceAll('{b}', '0')
+        .replaceAll('{c}', '2')
+        .replaceAll('{d}', '1')
+        .replaceAll('{ip-dash}', '192-0-2-1')
+        .replaceAll('{nibble}', '1.2.0.192');
+
+  if (!isValidDomainName(expanded, false)) {
+    return `Expanded Auto-PTR template "${expanded}" is not a valid FQDN.`;
+  }
+  return null;
+}
+
+export type ParsedReverseZone =
+  | { valid: false }
+  | { valid: true; family: 'v4'; octets: number[]; prefixBits: number }
+  | { valid: true; family: 'v6'; netNibbles: string; prefixBits: number };
+
+export function parseReverseZonePrefix(rawZone: string): ParsedReverseZone {
+  const norm = normalizeFqdn(rawZone);
+  if (!norm) return { valid: false };
+
+  if (norm.endsWith('.in-addr.arpa.')) {
+    const prefixPart = norm.slice(0, -'.in-addr.arpa.'.length);
+    if (!prefixPart) return { valid: false };
+    const labels = prefixPart.split('.');
+    if (labels.length < 1 || labels.length > 4) return { valid: false };
+    const octets: number[] = [];
+    for (let idx = 0; idx < labels.length; idx += 1) {
+      const lbl = labels[labels.length - 1 - idx];
+      if (!/^\d{1,3}$/.test(lbl)) return { valid: false };
+      const val = Number(lbl);
+      if (!Number.isInteger(val) || val < 0 || val > 255) return { valid: false };
+      octets.push(val);
+    }
+    return { valid: true, family: 'v4', octets, prefixBits: labels.length * 8 };
+  }
+
+  if (norm.endsWith('.ip6.arpa.')) {
+    const prefixPart = norm.slice(0, -'.ip6.arpa.'.length);
+    if (!prefixPart) return { valid: false };
+    const labels = prefixPart.split('.');
+    if (labels.length < 1 || labels.length > 32) return { valid: false };
+    let netNibbles = '';
+    for (let idx = 0; idx < labels.length; idx += 1) {
+      const lbl = labels[labels.length - 1 - idx];
+      if (!/^[0-9a-f]$/.test(lbl)) return { valid: false };
+      netNibbles += lbl;
+    }
+    return { valid: true, family: 'v6', netNibbles, prefixBits: labels.length * 4 };
+  }
+
+  return { valid: false };
+}
+
+export function isIpInReverseZone(rawIp: string, rawZone: string): { ok: boolean; error?: string } {
+  const zoneInfo = parseReverseZonePrefix(rawZone);
+  if (!zoneInfo.valid) {
+    return { ok: false, error: `Invalid reverse zone "${rawZone}".` };
+  }
+  const ip = rawIp.trim();
+  if (zoneInfo.family === 'v4') {
+    if (!isValidIPv4(ip)) {
+      return { ok: false, error: `Override IP "${rawIp}" is not a valid IPv4 address for ${rawZone}.` };
+    }
+    const parts = ip.split('.').map(Number);
+    for (let i = 0; i < zoneInfo.octets.length; i += 1) {
+      if (parts[i] !== zoneInfo.octets[i]) {
+        return { ok: false, error: `Override IP ${ip} is outside reverse zone ${rawZone}.` };
+      }
+    }
+    return { ok: true };
+  }
+
+  const hextets = parseIPv6Hextets(ip);
+  if (!hextets) {
+    return { ok: false, error: `Override IP "${rawIp}" is not a valid IPv6 address for ${rawZone}.` };
+  }
+  const fullHex = hextets.map((h) => h.toString(16).padStart(4, '0')).join('');
+  if (!fullHex.startsWith(zoneInfo.netNibbles)) {
+    return { ok: false, error: `Override IP ${ip} is outside reverse zone ${rawZone}.` };
+  }
+  return { ok: true };
+}
+
 export interface ReverseCidrInput {
   cidr: string;
   ttl: number;
@@ -266,18 +404,38 @@ export function expandReverseZonesFromCidr(input: ReverseCidrInput): ReverseZone
     mname: normalizeFqdn(input.soa.mname),
     rname: normalizeFqdn(input.soa.rname),
   };
+  if (!isValidDomainName(normalizedSoa.mname, false)) {
+    throw new Error(`Invalid SOA MNAME FQDN: ${input.soa.mname}`);
+  }
+  if (!isValidDomainName(normalizedSoa.rname, false)) {
+    throw new Error(`Invalid SOA RNAME FQDN: ${input.soa.rname}`);
+  }
   const normalizedNs = input.ns_records.map(normalizeFqdn).filter(Boolean);
+  for (const ns of normalizedNs) {
+    if (!isValidDomainName(ns, false)) {
+      throw new Error(`Invalid NS record FQDN: ${ns}`);
+    }
+  }
   const normalizedGlue: GlueSpec[] = input.glue
     .filter((g) => g.name.trim())
-    .map((g) => ({
-      name: normalizeFqdn(g.name),
-      ipv4: g.ipv4.map((v) => v.trim()).filter(Boolean),
-      ipv6: g.ipv6.map((v) => v.trim()).filter(Boolean),
-    }));
-  const tmpl =
-    input.auto_ptr_template && input.auto_ptr_template.trim()
-      ? normalizeFqdn(input.auto_ptr_template)
-      : null;
+    .map((g) => {
+      const name = normalizeFqdn(g.name);
+      if (!isValidDomainName(name, false)) {
+        throw new Error(`Invalid glue FQDN: ${g.name}`);
+      }
+      return {
+        name,
+        ipv4: g.ipv4.map((v) => v.trim()).filter(Boolean),
+        ipv6: g.ipv6.map((v) => v.trim()).filter(Boolean),
+      };
+    });
+
+  const rawTmpl = input.auto_ptr_template ?? '';
+  const tmplErr = validateAutoPtrTemplate(rawTmpl, parsed.family === 'v6');
+  if (tmplErr) {
+    throw new Error(tmplErr);
+  }
+  const tmpl = rawTmpl.trim() ? normalizeFqdn(rawTmpl) : null;
 
   if (parsed.family === 'v4') {
     if (parsed.prefixLen < 16 || parsed.prefixLen > 24) {
@@ -318,8 +476,8 @@ export function expandReverseZonesFromCidr(input: ReverseCidrInput): ReverseZone
         throw new Error(`Override IP ${ip} is outside ${input.cidr}`);
       }
       const fqdn = normalizeFqdn(rawTarget);
-      if (!fqdn) {
-        throw new Error(`Empty PTR target for override IP ${ip}`);
+      if (!fqdn || !isValidDomainName(fqdn, false)) {
+        throw new Error(`Invalid PTR target FQDN for override IP ${ip}: ${rawTarget}`);
       }
       zones[idx].overrides[ip] = fqdn;
     }
@@ -353,8 +511,8 @@ export function expandReverseZonesFromCidr(input: ReverseCidrInput): ReverseZone
       throw new Error(`Override IP ${ip} is outside ${input.cidr}`);
     }
     const fqdn = normalizeFqdn(rawTarget);
-    if (!fqdn) {
-      throw new Error(`Empty PTR target for override IP ${ip}`);
+    if (!fqdn || !isValidDomainName(fqdn, false)) {
+      throw new Error(`Invalid PTR target FQDN for override IP ${ip}: ${rawTarget}`);
     }
     normalizedOverrides[ip] = fqdn;
   }

@@ -23,6 +23,7 @@ import {
   isValidHostPort,
   isValidIPv4,
   isValidIPv6,
+  isValidRpzZoneName,
   KOMDIGI_OFFICIAL_PRESET,
   normalizeDomain,
   parseCsvOrLines,
@@ -203,7 +204,11 @@ export function KomdigiBlocklist({
   }, []);
 
   const loadNodeKomdigiStates = useCallback(async () => {
-    if (onlineNodes.length === 0) return;
+    if (onlineNodes.length === 0) {
+      setKomdigiStates({});
+      setKomdigiStateErrors({});
+      return;
+    }
     const seq = ++statusSeqRef.current;
     const settled = await Promise.allSettled(
       onlineNodes.map(async (n) => {
@@ -233,6 +238,15 @@ export function KomdigiBlocklist({
   useEffect(() => {
     void loadNodeKomdigiStates();
   }, [loadNodeKomdigiStates]);
+
+  useEffect(() => {
+    if (!bulkOpen) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setBulkOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [bulkOpen]);
 
   const policyMeta = (key: string) => policies.find((p) => p.key === key);
 
@@ -281,11 +295,11 @@ export function KomdigiBlocklist({
 
   const handleSaveKomdigiConfig = async (e: FormEvent) => {
     e.preventDefault();
-    const zone = normalizeDomain(komdigiCfg.zone);
-    if (!zone || !/^[a-z0-9._-]+$/.test(zone)) {
-      setFeedback({ kind: 'err', text: 'Invalid RPZ zone name.' });
+    if (!isValidRpzZoneName(komdigiCfg.zone)) {
+      setFeedback({ kind: 'err', text: 'Invalid RPZ zone name (must not contain "..", empty labels, or illegal characters).' });
       return;
     }
+    const zone = normalizeDomain(komdigiCfg.zone);
     const servers = parseCsvOrLines(primariesText);
     if (servers.length === 0) {
       setFeedback({ kind: 'err', text: 'At least one primary RPZ server (IP:port) is required.' });
@@ -461,13 +475,13 @@ export function KomdigiBlocklist({
   const handleSaveOverrideItem = (e: FormEvent) => {
     e.preventDefault();
     const name = normalizeDomain(ovName);
-    if (!isValidDomainName(name, true)) {
-      setFeedback({ kind: 'err', text: `Invalid override domain name "${ovName}".` });
+    if (!isValidDomainName(name, false)) {
+      setFeedback({ kind: 'err', text: `Invalid override FQDN "${ovName}" (wildcards are not supported).` });
       return;
     }
     const ttl = Number(ovTtl);
-    if (!Number.isInteger(ttl) || ttl < 1) {
-      setFeedback({ kind: 'err', text: 'Override TTL must be a positive integer.' });
+    if (!Number.isInteger(ttl) || ttl < 1 || ttl > 4294967295) {
+      setFeedback({ kind: 'err', text: 'Override TTL must be an integer between 1 and 4294967295.' });
       return;
     }
     const aList = parseCsvOrLines(ovAText);
@@ -493,6 +507,21 @@ export function KomdigiBlocklist({
       .split('\n')
       .map((s) => s.trim())
       .filter(Boolean);
+    const encoder = new TextEncoder();
+    for (const txt of txtList) {
+      if (encoder.encode(txt).length > 255) {
+        setFeedback({ kind: 'err', text: `TXT record "${txt.slice(0, 32)}..." exceeds 255 UTF-8 bytes.` });
+        return;
+      }
+    }
+
+    if (cnameClean && (aList.length > 0 || aaaaList.length > 0 || txtList.length > 0)) {
+      setFeedback({
+        kind: 'err',
+        text: 'CNAME override cannot be combined with A, AAAA, or TXT records.',
+      });
+      return;
+    }
 
     if (aList.length === 0 && aaaaList.length === 0 && !cnameClean && txtList.length === 0) {
       setFeedback({ kind: 'err', text: 'Specify at least one A, AAAA, CNAME, or TXT record.' });
@@ -606,6 +635,7 @@ export function KomdigiBlocklist({
         overview={overview}
         peers={peers}
         justSavedKey={justSavedKey}
+        onSyncSuccess={() => setJustSavedKey(null)}
         onNavigate={onNavigate}
         onRefreshCluster={onRefreshCluster}
       />
@@ -1178,6 +1208,11 @@ export function KomdigiBlocklist({
             <div className="flex items-center gap-2 text-xs font-semibold">
               <span>whitelist ({whitelist.length})</span>
               <HelpTip lang={lang} text={translate(lang, 'komdigi.helpWhitelist')} />
+              {policyMeta('whitelist') && (
+                <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  v{policyMeta('whitelist')?.version}
+                </span>
+              )}
             </div>
             {canMutate && (
               <button
@@ -1290,6 +1325,11 @@ export function KomdigiBlocklist({
             <div className="flex items-center gap-2 text-xs font-semibold">
               <span>local_overrides ({localOverrides.length})</span>
               <HelpTip lang={lang} text={translate(lang, 'komdigi.helpOverrides')} />
+              {policyMeta('local_overrides') && (
+                <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  v{policyMeta('local_overrides')?.version}
+                </span>
+              )}
             </div>
             {canMutate && (
               <button
@@ -1357,10 +1397,11 @@ export function KomdigiBlocklist({
                     </label>
                     <input
                       type="text"
+                      disabled={Boolean(ovAText.trim() || ovAaaaText.trim() || ovTxtText.trim())}
                       value={ovCname}
                       onChange={(e) => setOvCname(e.target.value)}
                       placeholder="cdn.isp.internal"
-                      className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
+                      className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
                       style={{
                         backgroundColor: 'var(--bg-inset)',
                         borderColor: 'var(--border)',
@@ -1377,10 +1418,11 @@ export function KomdigiBlocklist({
                     </label>
                     <input
                       type="text"
+                      disabled={Boolean(ovCname.trim())}
                       value={ovAText}
                       onChange={(e) => setOvAText(e.target.value)}
                       placeholder="10.10.10.5, 10.10.10.6"
-                      className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
+                      className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
                       style={{
                         backgroundColor: 'var(--bg-inset)',
                         borderColor: 'var(--border)',
@@ -1394,10 +1436,11 @@ export function KomdigiBlocklist({
                     </label>
                     <input
                       type="text"
+                      disabled={Boolean(ovCname.trim())}
                       value={ovAaaaText}
                       onChange={(e) => setOvAaaaText(e.target.value)}
                       placeholder="2001:db8::5"
-                      className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
+                      className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
                       style={{
                         backgroundColor: 'var(--bg-inset)',
                         borderColor: 'var(--border)',
@@ -1411,10 +1454,11 @@ export function KomdigiBlocklist({
                     </label>
                     <textarea
                       rows={2}
+                      disabled={Boolean(ovCname.trim())}
                       value={ovTxtText}
                       onChange={(e) => setOvTxtText(e.target.value)}
                       placeholder="v=spf1 ~all"
-                      className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
+                      className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
                       style={{
                         backgroundColor: 'var(--bg-inset)',
                         borderColor: 'var(--border)',
@@ -1525,7 +1569,11 @@ export function KomdigiBlocklist({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  if (editingOvIndex === origIdx) resetOverrideForm();
+                                  if (editingOvIndex === origIdx) {
+                                    resetOverrideForm();
+                                  } else if (editingOvIndex !== null && origIdx < editingOvIndex) {
+                                    setEditingOvIndex(editingOvIndex - 1);
+                                  }
                                   setLocalOverrides((prev) => prev.filter((_, i) => i !== origIdx));
                                 }}
                                 className="rounded border px-2 py-0.5 text-[11px] cursor-pointer"

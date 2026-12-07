@@ -6,3 +6,4 @@ coverage.out
 .DS_Store
 .superpowers/
 edge/target/
+web/node_modules/

@@ -684,6 +684,13 @@ export interface WebhookTestResponse {
   results: WebhookTestResult[];
 }
 
+export interface WebhookTestErrorEnvelope {
+  code?: string;
+  error?: string;
+  ok?: boolean;
+  results?: WebhookTestResult[];
+}
+
 export interface ProvisionRequest {
   host: string;
   port?: number;

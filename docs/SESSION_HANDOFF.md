@@ -1,94 +1,125 @@
-# Referensi & Handoff Sesi — Proyek Deka-DNS
+# Session Handoff — Deka-DNS
 
-**Tanggal Handoff:** 2026-12-05
-**Nama Aplikasi:** Deka-DNS (Brand: `deka.net.id` / AS149369)
-**Direktori Proyek:** `/home/dhedhy/Project/Deka-DNS` *(sebelumnya `BindEr-DNS`, sudah di-rename oleh user)*
-**Aturan Proyek:** `AGENTS.md`
-**Dokumen Desain Utama:** `docs/superpowers/specs/2026-12-05-deka-dns-design.md`
-**Rencana Implementasi Milestone 1:** `docs/superpowers/plans/2026-12-05-01-core-cluster.md`
+**Last Updated:** 2026-12-07  
+**Application:** Deka-DNS (Operator Profile: `deka.net.id` / AS149369)  
+**Repository Root:** `/home/dhedhy/Project/Deka-DNS`  
+**Project Rules:** [`AGENTS.md`](../AGENTS.md)  
+**Design Specification:** [`docs/superpowers/specs/2026-12-05-deka-dns-design.md`](superpowers/specs/2026-12-05-deka-dns-design.md)
 
-Dokumen ini merangkum seluruh hasil brainstorming, keputusan arsitektur, rincian operasional ISP (termasuk panduan resmi RPZ Komdigi Ver. 260326 & Reverse DNS `in-addr.arpa`), serta status rencana implementasi agar **sesi obrolan baru di `/home/dhedhy/Project/Deka-DNS`** dapat langsung melanjutkan tanpa mengulang tanya jawab dari awal dan tanpa kehilangan satu pun konteks atau aturan.
-
----
-
-## 1. Status Proyek & Posisi Workflow Saat Ini
-
-- **Tahap Selesai:**
-  1. Brainstorming & evaluasi ulang mesin DNS selesai 100% — **BIND9 resmi diganti** oleh arsitektur **Hybrid 3-Lapis: Rust DNS Edge (`deka-edge`) + Unbound Backend + Go Control Plane (`deka-dns`)**.
-  2. Seluruh spesifikasi teknis (Komdigi RPZ AXFR/IXFR, Built-in Block Page, Kebijakan Subnet PPPoE, Public Authoritative Reverse DNS + Auto-PTR Template, Telemetri Skala ISP, Proxmox-style Peer Cluster) telah ditulis lengkap di `docs/superpowers/specs/2026-12-05-deka-dns-design.md` (termasuk *Builder Check* internal untuk IPv6/`HTTPS`/`SVCB` anti-leak, port `:80`/`:443` conflict check, dan cold-start mandiri `deka-edge`).
-  3. Desain lama berbasis BIND9 telah diarsipkan ke `docs/archive/2026-12-05-binder-design-superseded.md` agar tidak membingungkan sesi baru.
-  4. Rencana implementasi teknis **Milestone 1 (`docs/superpowers/plans/2026-12-05-01-core-cluster.md`)** sudah selesai disusun dan diselaraskan 100% ke **Deka-DNS**.
-- **Tahap Berikutnya di Sesi Baru:**
-  1. Konfirmasi singkat persetujuan user atas `docs/superpowers/specs/2026-12-05-deka-dns-design.md` dan `docs/superpowers/plans/2026-12-05-01-core-cluster.md`.
-  2. Pilih metode eksekusi (**Subagent-driven** — direkomendasikan — atau **Native**) lalu langsung mulai implementasi **Milestone 1** (atau susun Plan 2–5 terlebih dahulu bila user meminta).
-- **Status Kode:** Belum ada source code (`go.mod`, `Cargo.toml`, `package.json`) maupun inisialisasi Git.
+Milestones 1 through 5 are implemented end-to-end across the Rust DNS data plane (`deka-edge`), Unbound recursive backend management, Go control plane (`deka-dns`), zero-touch SSH/SFTP provisioner, 6-container Docker lab, and embedded React/TypeScript Web UI (`web/dist/`).
 
 ---
 
-## 2. Profil Infrastruktur & Fakta Terkunci dari User
+## 1. 3-Layer Hybrid Architecture Summary
 
-1. **Infrastruktur Nyata:**
-   - **4 server DNS skala ISP** (`deka.net.id` / AS149369) di VPS / VM Proxmox dengan akses SSH `root`, saling terhubung langsung via IP.
-   - Saat ini menjalankan BIND9 hasil tutorial standar, belum pernah dimonitor rutin.
-2. **Beban Kerja DNS Sebenarnya:**
-   - **Murni Recursive Resolver untuk pelanggan internet ISP**, resolusi **langsung ke Root Server** (bukan forwarder upstream publik).
-   - **TIDAK** digunakan untuk authoritative hosting domain forward milik klien/perusahaan.
-3. **Penapisan Komdigi (RPZ Resmi — Dokumen Ver. 260326):**
-   - Zona: `trustpositifkominfo` via **`AXFR` / `IXFR`**.
-   - Server RPZ Komdigi resmi: `139.255.196.202` (Server 1) dan `182.23.79.202` (Server 2) — catatan: `103.154.123.130` sudah tidak dipakai.
-   - Hanya IP publik yang terdaftar & *Approved* di `https://integrasipenapisan.komdigi.go.id` yang diizinkan menarik `AXFR`/`IXFR` → Deka-DNS mendukung mode **Direct Pull** maupun **Approved-Node Pull → Cluster Mirror via mTLS**.
-   - Aksi blokir: **redirect ke IP halaman blokir (*walled garden*)**, di mana **halaman blokir berjalan di dalam server DNS itu sendiri** (Built-in Block Page Server port `:80` + penanganan bersih `:443`).
-4. **Kebijakan Berbasis Subnet Asal PPPoE:**
-   - Contoh nyata: pool PPPoE `192.168.88.0/24` diizinkan rekursi + wajib kena blokir RPZ Komdigi.
-   - Subnet NOC/manajemen dapat di-*bypass*; IP luar yang tidak terdaftar wajib menerima **`REFUSED`** (anti Open Resolver).
-5. **Public Authoritative Reverse DNS (`in-addr.arpa` / `ip6.arpa`):**
-   - Contoh konfigurasi nyata milik user:
-     - Zona: `196.180.103.in-addr.arpa.` (`103.180.196.0/24`)
-     - `SOA`: `ns.deka.net.id.` / `root.ns.deka.net.id.`
-     - `NS`: `ns.deka.net.id.` (`A 103.180.196.169`)
-     - `PTR`: pola `0..255 IN PTR 103-180-196-X.as149369.deka.net.id.`
-   - Harus dijawab langsung oleh Rust Edge (`AA=1`) untuk query dari internet publik (saat `ping`/`traceroute`/mail server), didukung **Auto-PTR Template**, override per IP, dan **impor file zona BIND9 reverse lama**.
-6. **Cluster ala Proxmox VE & Kebijakan Offline Sync:**
-   - Binary identik di setiap node, mTLS + transparent reverse proxy di 1 port (`8443/tcp` dengan SNI split), tanpa SPOF & tanpa quorum lockout.
-   - Perubahan kebijakan saat ada node offline **tidak boleh** auto-apply diam-diam saat node menyala kembali: status ditandai **`Pending Sync / Out of Sync`** dan baru diterapkan saat admin klik **Sync Now**.
-7. **Grafik & Daftar Domain yang Diakses (Skala ISP):**
-   - Realtime (server-side filtered WebSocket stream) + historis SQLite (`WAL`): Top-K 50.000 domain & 50.000 client IP/jam (`__other__` bucket) disimpan 90 hari + Adaptive Sampling raw `query_events` (default maks 250 rows/s, prioritas 100% blokir RPZ & `SERVFAIL`/`REFUSED`, retensi 24 jam) + Max DB Size Guard 2 GB.
-
----
-
-## 3. Ringkasan Arsitektur Terpilih (Rust + Unbound + Go)
-
-| Lapisan | Bahasa / Engine | Binary & Service | Port / IPC | Tanggung Jawab Utama |
+| Layer | Technology | Binary / Service | Ports / IPC | Primary Responsibilities |
 | --- | --- | --- | --- | --- |
-| **Data Plane (Hot Path)** | **Rust (`1.99+`)** | `deka-edge` (`deka-edge.service`) | `:53` UDP/TCP (opsional `:853` DoT), bind `/run/deka-dns/edge.sock` | Ingress RRL/Anti-DDoS, Public Authoritative Reverse DNS (`AA=1`), CIDR PPPoE Policy Tree, Suffix-Trie RPZ 3M+ domain + `arc-swap` hot-reload, L1 Hot Cache + `AAAA`/`HTTPS`/`SVCB` anti-leak, Non-blocking Telemetry Ring |
-| **Recursive Backend** | **Unbound** | `unbound` (`unbound.service`) | `127.0.0.1:5353`, control `127.0.0.1:8953` | Iterative Root resolution murni, DNSSEC validation, prefetch, `serve-expired` (~35 baris config kelolaan Go) |
-| **Control Plane & UI** | **Go (`1.26+`) + React/TS** | `deka-dns` (`deka-dns.service`, `CGO_ENABLED=0`) | `:8443` HTTPS (SNI split), opsional `:80`/`:443` Block Page | Proxmox mTLS cluster, SNI split (`.deka.internal` / `bootstrap.deka.internal` / Browser UI), RBAC Argon2id+HS256, Lamport/LWW gossip, Komdigi `AXFR`/`IXFR` poller + snapshot compiler, Built-in Block Page, Unbound manager, SQLite `WAL` rollups & Accessed Domains API, SSH/SFTP Provisioner, Embedded React UI |
+| **Data Plane (Hot Path)** | **Rust (`edge/`)** | `deka-edge` (`deka-edge.service`) | `:53` UDP/TCP, optional `:853` DoT, binds `/run/deka-dns/edge.sock` | Ingress RRL/Anti-DDoS, Public Authoritative Reverse DNS (`in-addr.arpa` / `ip6.arpa`, `AA=1`), CIDR PPPoE subnet policy tree, suffix-trie Komdigi RPZ & custom blocklist with `arc-swap` hot-reload, L1 hot cache + `AAAA`/`HTTPS`/`SVCB` anti-leak, non-blocking telemetry ring buffer |
+| **Recursive Backend** | **Unbound** | `unbound` (`unbound.service`) | `127.0.0.1:5353`, control `127.0.0.1:8953` | Iterative root resolution (no public forwarders), DNSSEC validation, prefetch, `serve-expired` via Go-managed thin configuration |
+| **Control Plane & UI** | **Go (`CGO_ENABLED=0`) + React/TS** | `deka-dns` (`deka-dns.service`) | `:8443` HTTPS (SNI split), optional `:80`/`:443` Block Page | Proxmox-style mTLS cluster & transparent HTTP/WS proxy, SNI-isolated bootstrap/mTLS/browser UI, Argon2id + HS256 RBAC, Lamport/LWW gossip, Komdigi `AXFR`/`IXFR` sync + snapshot compiler, Built-in Block Page, Unbound lifecycle, SQLite `WAL` rollups & Accessed Domains Explorer, SSH/SFTP Provisioner, embedded Web UI (`web/embed.go`) |
 
 ---
 
-## 4. Lingkungan Dev Lokal Terverifikasi
+## 2. Completed Milestones Inventory (Milestones 1–5)
 
-- **Rust:** `rustc 1.99.1` / `cargo 1.99.1` (`RUSTUP_HOME=/home/dhedhy/.rustup`, `CARGO_HOME=/home/dhedhy/.cargo`)
-- **Go:** `go1.26.5 linux/amd64` (`/home/dhedhy/Apps/go-sdk/go/bin/go`)
+### Milestone 1 — Core Cluster, PKI/mTLS, Storage & Auth/RBAC
+Plan: [`docs/superpowers/plans/2026-12-05-01-core-cluster.md`](superpowers/plans/2026-12-05-01-core-cluster.md)
+- `cmd/deka-dns/` (`main.go`, `main_test.go`): CLI entrypoints `serve`, `join`, `reset-admin`, and `version`.
+- `internal/config/`: Configuration schema, node roles (`rpz_puller`, `rpz_mirror`, `resolver`), and defaults.
+- `internal/pki/`: Cluster Root CA, node mTLS certificates, single-port `:8443` SNI TLS separation (`bootstrap.deka.internal`, `<nodeId>.deka.internal`, browser UI), and bootstrap transport.
+- `internal/store/`: Pure-Go SQLite (`modernc.org/sqlite`) in `WAL` mode storing peers, policies, users, audit logs, telemetry rollups/raw events, and alerts, with serialized `ApplyPolicyTransform`.
+- `internal/auth/`: Argon2id password hashing, HS256 session cookies (`HttpOnly`, `Secure`, `SameSite=Lax`), and RBAC (`admin`, `operator`, `viewer`).
+- `internal/cluster/`: Lamport/LWW gossip, bootstrap join tokens, transparent HTTP/WebSocket peer proxy, and cluster fan-out.
+- `internal/api/`: REST API, WebSocket handlers, policy endpoints, and SPA fallback serving `web.DistFS()`.
+
+### Milestone 2 — Rust DNS Data Plane (`deka-edge`)
+Plan: [`docs/superpowers/plans/2026-12-05-02-rust-dns-edge.md`](superpowers/plans/2026-12-05-02-rust-dns-edge.md)
+- `edge/Cargo.toml` & `edge/src/`:
+  - `server.rs`, `main.rs`, `lib.rs`: Async `tokio` + `hickory-proto` UDP/TCP/DoT listener and cold-start snapshot loading from `/var/lib/deka-dns/snapshots/active-edge.bin`.
+  - `pipeline.rs`: Packet processing pipeline enforcing zero-open-resolver `REFUSED`, policy evaluation, RPZ filtering, L1 cache, and Unbound forwarding.
+  - `rrl.rs`, `policy.rs`, `reverse.rs`, `trie.rs`, `cache.rs`: Response Rate Limiting, CIDR PPPoE subnet policy tree, Public Authoritative Reverse DNS (`AA=1`), suffix-trie domain matcher, and `AAAA`/`HTTPS`/`SVCB` anti-leak `NODATA` responses.
+  - `snapshot.rs`, `ipc.rs`, `upstream.rs`, `telemetry.rs`: Zstd binary snapshot parser + `arc-swap` atomic swap, Unix socket `/run/deka-dns/edge.sock` IPC, Unbound upstream client, and non-blocking telemetry ring buffer.
+
+### Milestone 3 — Komdigi RPZ Sync, Snapshot Compiler, Unbound Manager, Block Page & Imperative Sync
+Plan: [`docs/superpowers/plans/2026-12-05-03-komdigi-unbound-blockpage.md`](superpowers/plans/2026-12-05-03-komdigi-unbound-blockpage.md)
+- `internal/rpz/`: Komdigi `trustpositifkominfo` `AXFR`/`IXFR` puller and mTLS cluster mirror distribution.
+- `internal/reverse/`: Reverse DNS (`in-addr.arpa` / `ip6.arpa`) management, Auto-PTR template expansion, per-IP overrides, and legacy BIND9 reverse zone importer.
+- `internal/edge/`: Deterministic binary snapshot compiler and `/run/deka-dns/edge.sock` IPC client.
+- `internal/syncer/`: Imperative policy sync tracking `target_policy_version` vs `applied_policy_version` (`Pending Sync` until **Sync Now**).
+- `internal/unbound/`: Go-managed thin `unbound.conf` generation and service lifecycle control.
+- `internal/blockpage/`: Built-in `:80`/`:443` walled-garden block page server.
+- `internal/diag/`: Built-in `dig` / DNS diagnostic endpoint backing the Web UI diagnostic drawer.
+
+### Milestone 4 — ISP Telemetry Engine, Accessed Domains Explorer & Alerting
+Plan: [`docs/superpowers/plans/2026-12-05-04-telemetry-domains-alerts.md`](superpowers/plans/2026-12-05-04-telemetry-domains-alerts.md)
+- `internal/telemetry/`: Non-blocking ingestion from `deka-edge`, Unbound/`/proc` stats collector, hourly Top-K 50,000 domains & 50,000 client IPs (`__other__` overflow bucket), adaptive raw sampling (default 250 rows/s with 100% priority for blocked & `SERVFAIL`/`REFUSED`), Max DB Size Guard (`2 GB` default), live WebSocket query stream, and keyset-paginated CSV export.
+- `internal/alerts/`: Threshold/health alert evaluator, cluster-aware acknowledgement state, and SSRF-guarded webhook dispatch with secret redaction.
+
+### Milestone 5 — Zero-Touch SSH Provisioner, Docker Lab & Embedded Web UI
+Plan: [`docs/superpowers/plans/2026-12-05-05-provisioner-lab-webui.md`](superpowers/plans/2026-12-05-05-provisioner-lab-webui.md)
+- `internal/provisioner/` & `deploy/systemd/`: Zero-touch SSH/SFTP provisioner (`deka-dns.service`, `deka-edge.service`), legacy BIND9 preflight (`named.conf` + reverse zone discovery), `/etc/bind` backup & PTR import, RAM-only credential handling, async job manager, and live WebSocket provisioning log stream.
+- `deploy/docker-lab/`: Self-contained 6-container lab (`docker-compose.yml`, `Dockerfile.node`, `Dockerfile.blank`, `Dockerfile.komdigi`, `entrypoint-node.sh`, `mock-komdigi/`, `traffic-gen.sh`, `README.md`) simulating `ns1`–`ns4`, `ns5-blank` (legacy BIND9 + SSH), and `mock-komdigi` (`AXFR`/`IXFR` + `/bump`).
+- `web/` (`web/src/`, `web/dist/`, `web/embed.go`): Proxmox-style React 19 + TypeScript + Tailwind + ECharts UI embedded into the Go binary via `//go:embed all:dist`, featuring ID/EN i18n (`web/src/lib/i18n.ts`), typed API client (`web/src/lib/api.ts`, `web/src/lib/types.ts`), shared components (`web/src/components/`), and 11 pages (`web/src/pages/AuthPage.tsx`, `ClusterOverview.tsx`, `NodeDetail.tsx`, `AccessedDomains.tsx`, `KomdigiBlocklist.tsx`, `ClientSubnets.tsx`, `ReverseDNS.tsx`, `BlockPageEditor.tsx`, `ProvisionNode.tsx`, `AlertsWebhooks.tsx`, `UsersAudit.tsx`).
+
+---
+
+## 3. Quick-Start & Quality Gates
+
+### Verified Local Toolchains
+- **Go:** `/home/dhedhy/Apps/go-sdk/go/bin/go` (`1.26.x`)
+- **Rust:** `RUSTUP_HOME=/home/dhedhy/.rustup`, `CARGO_HOME=/home/dhedhy/.cargo`, `/home/dhedhy/.cargo/bin` (`1.99.x`)
 - **Node.js:** `v22.23.1`
 - **Docker:** `29.8.0`
 
+### Cross-Stack Build & Verification Gates
+```bash
+cd /home/dhedhy/Project/Deka-DNS
+
+# 1. Frontend typecheck & production bundle (embedded into Go via web/embed.go)
+(cd web && npm run typecheck && npm run build)
+
+# 2. Go tests, vet, and static builds (amd64 + arm64)
+export PATH="/home/dhedhy/Apps/go-sdk/go/bin:$PATH"
+go test -count=1 -race -v ./...
+go vet ./...
+CGO_ENABLED=0 go build -o bin/deka-dns ./cmd/deka-dns
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o bin/deka-dns-linux-arm64 ./cmd/deka-dns
+./bin/deka-dns version
+
+# 3. Rust format, clippy, and unit/integration tests
+export RUSTUP_HOME=/home/dhedhy/.rustup CARGO_HOME=/home/dhedhy/.cargo PATH="/home/dhedhy/.cargo/bin:$PATH"
+(cd edge && cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test)
+
+# 4. Docker Lab Compose validation
+docker compose -f deploy/docker-lab/docker-compose.yml config -q
+```
+
+### Running `deka-dns` Locally
+```bash
+./bin/deka-dns serve --config /etc/deka-dns/config.yaml
+# Other CLI subcommands: join, reset-admin, version
+```
+
+### Running the 6-Container Docker Lab
+See [`deploy/docker-lab/README.md`](../deploy/docker-lab/README.md) for full details and dev-only credentials.
+```bash
+docker compose -f deploy/docker-lab/docker-compose.yml up -d --build
+docker compose -f deploy/docker-lab/docker-compose.yml ps
+./deploy/docker-lab/traffic-gen.sh
+# Web UI: https://localhost:18441
+# Tear down:
+docker compose -f deploy/docker-lab/docker-compose.yml down -v
+```
+
 ---
 
-## 5. Peta 5 Milestone Plan
+## 4. Non-Negotiable Architecture & Security Invariants
 
-1. **`docs/superpowers/plans/2026-12-05-01-core-cluster.md`** *(Sudah siap)* — Go Core Cluster (`deka-dns`), PKI/mTLS (`:8443` SNI split), SQLite `WAL`, Auth/RBAC, Join Token, Lamport/LWW Gossip, Transparent HTTP+WS Proxy, Cluster Fan-out & 4-Node E2E.
-2. **`2026-12-05-02-rust-dns-edge.md`** *(Akan disusun setelah Milestone 1 / bila diminta)* — Rust Data Plane (`deka-edge`).
-3. **`2026-12-05-03-komdigi-unbound-blockpage.md`** — Komdigi RPZ `AXFR`/`IXFR` Sync, Snapshot Compiler → Rust Edge hot-swap, Unbound Manager, Built-in Block Page, Reverse DNS + BIND9 importer, `Pending Sync` / Sync Now.
-4. **`2026-12-05-04-telemetry-domains-alerts.md`** — Telemetry Ingestion (Rust → Go), Unbound/`/proc` collector, Top-K Rollups, Adaptive Sampling + DB Guard 2 GB, Accessed Domains Explorer API + Live WS, Alert Center & Webhooks.
-5. **`2026-12-05-05-provisioner-lab-webui.md`** — Zero-Touch SSH Provisioner (Blank VPS + migrasi aman BIND9), Docker Lab (`ns1`–`ns4` + `ns5-blank` + `mock-komdigi` + traffic gen), dan Embedded Proxmox-Style React Web UI.
-
----
-
-## 6. Panduan untuk Agent di Sesi Baru
-
-Saat user membuka percakapan baru di `/home/dhedhy/Project/Deka-DNS`:
-1. **Jangan ulangi brainstorming** dan **jangan kembalikan BIND9** sebagai engine utama — seluruh keputusan sudah final.
-2. Baca `AGENTS.md`, `docs/SESSION_HANDOFF.md`, `docs/superpowers/specs/2026-12-05-deka-dns-design.md`, dan `docs/superpowers/plans/2026-12-05-01-core-cluster.md`.
-3. Minta konfirmasi singkat user atas dokumen desain Deka-DNS dan pilihan metode eksekusi (**Subagent-driven** vs **Native**), lalu langsung eksekusi **Plan 1** menggunakan `superpowers:subagent-driven-development` atau `superpowers:executing-plans` (atau susun Plan 2–5 terlebih dahulu bila user meminta).
-4. Selalu berkomunikasi dengan user dalam **Bahasa Indonesia**, dan patuhi semua quality gates & security invariants di `AGENTS.md`.
+1. **Zero Open Resolver:** External/unlisted source IPs always receive `REFUSED` for recursive queries; only explicitly configured Public Authoritative Reverse DNS zones (`*.in-addr.arpa` / `*.ip6.arpa`) answer `any` source IP (`AA=1`).
+2. **Zero Downtime on Control-Plane Restart:** `deka-edge` (`:53`) and `unbound` (`127.0.0.1:5353`) run in separate `systemd` units from `deka-dns` (`:8443`) and cold-start from `/var/lib/deka-dns/snapshots/active-edge.bin`.
+3. **No Quorum Lockout / No SPOF:** Every node runs identical software and keeps 100% local DNS and local Web UI autonomy even when peers are offline.
+4. **Strictly Imperative Policy Sync (`Pending Sync`):** Offline nodes returning online never silently apply policies or reload services; operators explicitly trigger **Sync Now**.
+5. **Single-Port `:8443` SNI TLS Separation:** `bootstrap.deka.internal` allows only `POST /api/v1/cluster/join` (`NoClientCert`), `<nodeId>.deka.internal` enforces cluster Root CA mTLS (`RequireAndVerifyClientCert`), and browser/public hosts use `NoClientCert`.
+6. **IPv6 & `HTTPS`/`SVCB` Anti-Leak on Blocked Domains:** When a domain is redirected to an IPv4 Block Page without an IPv6 Block Page IP, `deka-edge` returns clean `NODATA` for `AAAA`, `HTTPS` (65), and `SVCB` (64).
+7. **Non-Blocking ISP Telemetry & Disk Cap:** DNS packet handling never blocks on telemetry or SQLite; SQLite enforces Top-K 50,000 domains & 50,000 client IPs/hour (`__other__`), adaptive sampling, and Max DB Size Guard (`2 GB` default).
+8. **Secrets & File Permissions:** PKI private keys (`0600`), `/run/deka-dns/edge.sock` (`0600` in `0700` dir), Argon2id password hashes, `HttpOnly`/`Secure`/`SameSite=Lax` cookies, and RAM-only SSH provisioning credentials.

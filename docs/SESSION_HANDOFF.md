@@ -14,7 +14,7 @@ Milestones 1 through 5 are implemented end-to-end across the Rust DNS data plane
 
 | Layer | Technology | Binary / Service | Ports / IPC | Primary Responsibilities |
 | --- | --- | --- | --- | --- |
-| **Data Plane (Hot Path)** | **Rust (`edge/`)** | `deka-edge` (`deka-edge.service`) | `:53` UDP/TCP, optional `:853` DoT, binds `/run/deka-dns/edge.sock` | Ingress RRL/Anti-DDoS, Public Authoritative Reverse DNS (`in-addr.arpa` / `ip6.arpa`, `AA=1`), CIDR PPPoE subnet policy tree, suffix-trie Komdigi RPZ & custom blocklist with `arc-swap` hot-reload, L1 hot cache + `AAAA`/`HTTPS`/`SVCB` anti-leak, non-blocking telemetry ring buffer |
+| **Data Plane (Hot Path)** | **Rust (`edge/`)** | `deka-edge` (`deka-edge.service`) | `:53` UDP/TCP, `/run/deka-dns/edge.sock` | Ingress RRL/Anti-DDoS, Public Authoritative Reverse DNS (`in-addr.arpa` / `ip6.arpa`, `AA=1`), CIDR PPPoE subnet policy tree, suffix-trie Komdigi RPZ & custom blocklist with `arc-swap` hot-reload, L1 hot cache + `AAAA`/`HTTPS`/`SVCB` anti-leak, non-blocking telemetry ring buffer |
 | **Recursive Backend** | **Unbound** | `unbound` (`unbound.service`) | `127.0.0.1:5353`, control `127.0.0.1:8953` | Iterative root resolution (no public forwarders), DNSSEC validation, prefetch, `serve-expired` via Go-managed thin configuration |
 | **Control Plane & UI** | **Go (`CGO_ENABLED=0`) + React/TS** | `deka-dns` (`deka-dns.service`) | `:8443` HTTPS (SNI split), optional `:80`/`:443` Block Page | Proxmox-style mTLS cluster & transparent HTTP/WS proxy, SNI-isolated bootstrap/mTLS/browser UI, Argon2id + HS256 RBAC, Lamport/LWW gossip, Komdigi `AXFR`/`IXFR` sync + snapshot compiler, Built-in Block Page, Unbound lifecycle, SQLite `WAL` rollups & Accessed Domains Explorer, SSH/SFTP Provisioner, embedded Web UI (`web/embed.go`) |
 
@@ -29,30 +29,30 @@ Plan: [`docs/superpowers/plans/2026-12-05-01-core-cluster.md`](superpowers/plans
 - `internal/pki/`: Cluster Root CA, node mTLS certificates, single-port `:8443` SNI TLS separation (`bootstrap.deka.internal`, `<nodeId>.deka.internal`, browser UI), and bootstrap transport.
 - `internal/store/`: Pure-Go SQLite (`modernc.org/sqlite`) in `WAL` mode storing peers, policies, users, audit logs, telemetry rollups/raw events, and alerts, with serialized `ApplyPolicyTransform`.
 - `internal/auth/`: Argon2id password hashing, HS256 session cookies (`HttpOnly`, `Secure`, `SameSite=Lax`), and RBAC (`admin`, `operator`, `viewer`).
-- `internal/cluster/`: Lamport/LWW gossip, bootstrap join tokens, transparent HTTP/WebSocket peer proxy, and cluster fan-out.
-- `internal/api/`: REST API, WebSocket handlers, policy endpoints, and SPA fallback serving `web.DistFS()`.
+- `internal/cluster/`: Lamport/LWW gossip (`gossip.go`), join workflow (`join.go`), and bootstrap join tokens (`token.go`).
+- `internal/api/`: REST API, WebSocket handlers, policy endpoints, transparent HTTP/WebSocket peer proxy (`proxy.go`), cluster fan-out (`fanout.go`), and SPA fallback serving `web.DistFS()`.
 
 ### Milestone 2 — Rust DNS Data Plane (`deka-edge`)
 Plan: [`docs/superpowers/plans/2026-12-05-02-rust-dns-edge.md`](superpowers/plans/2026-12-05-02-rust-dns-edge.md)
 - `edge/Cargo.toml` & `edge/src/`:
-  - `server.rs`, `main.rs`, `lib.rs`: Async `tokio` + `hickory-proto` UDP/TCP/DoT listener and cold-start snapshot loading from `/var/lib/deka-dns/snapshots/active-edge.bin`.
+  - `server.rs`, `main.rs`, `lib.rs`: Async `tokio` + `hickory-proto` UDP/TCP listener and cold-start snapshot loading from `/var/lib/deka-dns/snapshots/active-edge.bin`.
   - `pipeline.rs`: Packet processing pipeline enforcing zero-open-resolver `REFUSED`, policy evaluation, RPZ filtering, L1 cache, and Unbound forwarding.
   - `rrl.rs`, `policy.rs`, `reverse.rs`, `trie.rs`, `cache.rs`: Response Rate Limiting, CIDR PPPoE subnet policy tree, Public Authoritative Reverse DNS (`AA=1`), suffix-trie domain matcher, and `AAAA`/`HTTPS`/`SVCB` anti-leak `NODATA` responses.
   - `snapshot.rs`, `ipc.rs`, `upstream.rs`, `telemetry.rs`: Zstd binary snapshot parser + `arc-swap` atomic swap, Unix socket `/run/deka-dns/edge.sock` IPC, Unbound upstream client, and non-blocking telemetry ring buffer.
 
 ### Milestone 3 — Komdigi RPZ Sync, Snapshot Compiler, Unbound Manager, Block Page & Imperative Sync
 Plan: [`docs/superpowers/plans/2026-12-05-03-komdigi-unbound-blockpage.md`](superpowers/plans/2026-12-05-03-komdigi-unbound-blockpage.md)
-- `internal/rpz/`: Komdigi `trustpositifkominfo` `AXFR`/`IXFR` puller and mTLS cluster mirror distribution.
+- `internal/rpz/`: Komdigi `trustpositifkominfo` `AXFR`/`IXFR` sync and RPZ bundle building (`internal/api/` `handleInternalRPZBundle` + `internal/syncer/` handle mTLS cluster mirror distribution).
 - `internal/reverse/`: Reverse DNS (`in-addr.arpa` / `ip6.arpa`) management, Auto-PTR template expansion, per-IP overrides, and legacy BIND9 reverse zone importer.
 - `internal/edge/`: Deterministic binary snapshot compiler and `/run/deka-dns/edge.sock` IPC client.
 - `internal/syncer/`: Imperative policy sync tracking `target_policy_version` vs `applied_policy_version` (`Pending Sync` until **Sync Now**).
 - `internal/unbound/`: Go-managed thin `unbound.conf` generation and service lifecycle control.
 - `internal/blockpage/`: Built-in `:80`/`:443` walled-garden block page server.
-- `internal/diag/`: Built-in `dig` / DNS diagnostic endpoint backing the Web UI diagnostic drawer.
+- `internal/diag/`: Implements `RunDig` DNS diagnostics, exposed via HTTP handlers in `internal/api/dns_handlers.go` backing the Web UI diagnostic drawer.
 
 ### Milestone 4 — ISP Telemetry Engine, Accessed Domains Explorer & Alerting
 Plan: [`docs/superpowers/plans/2026-12-05-04-telemetry-domains-alerts.md`](superpowers/plans/2026-12-05-04-telemetry-domains-alerts.md)
-- `internal/telemetry/`: Non-blocking ingestion from `deka-edge`, Unbound/`/proc` stats collector, hourly Top-K 50,000 domains & 50,000 client IPs (`__other__` overflow bucket), adaptive raw sampling (default 250 rows/s with 100% priority for blocked & `SERVFAIL`/`REFUSED`), Max DB Size Guard (`2 GB` default), live WebSocket query stream, and keyset-paginated CSV export.
+- `internal/telemetry/` & `internal/store/telemetry_store.go`: Non-blocking ingestion from `deka-edge`, Unbound/`/proc` stats collector, hourly Top-K 50,000 domains & 50,000 client IPs (`__other__` overflow bucket), adaptive raw sampling (default 250 rows/s with 100% priority for blocked & `SERVFAIL`/`REFUSED`), Max DB Size Guard (`2 GB` default), and live query stream (`stream.go`); `internal/api/telemetry_handlers.go` exposes keyset-paginated CSV export and `/api/v1/local/ws/queries` (plus `/api/v1/nodes/{nodeID}/ws/queries`).
 - `internal/alerts/`: Threshold/health alert evaluator, cluster-aware acknowledgement state, and SSRF-guarded webhook dispatch with secret redaction.
 
 ### Milestone 5 — Zero-Touch SSH Provisioner, Docker Lab & Embedded Web UI

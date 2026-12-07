@@ -468,6 +468,9 @@ export const api = {
       { method: 'POST' },
     ),
 
+  localWsQueriesUrl: (filter?: StreamFilter) =>
+    wsUrl('/api/v1/local/ws/queries', filter ? { ...filter } : undefined),
+
   nodeWsQueriesUrl: (nodeId: string, filter?: StreamFilter) =>
     wsUrl(`${nodeBase(nodeId)}/ws/queries`, filter ? { ...filter } : undefined),
 };

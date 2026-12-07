@@ -18,6 +18,9 @@ import { Shell, type Theme } from './components/Shell';
 import { StatusBadge, variantForStatus } from './components/StatusBadge';
 import { HelpTip } from './components/HelpTip';
 import { AuthPage } from './pages/AuthPage';
+import { ClusterOverview as ClusterOverviewPage } from './pages/ClusterOverview';
+import { NodeDetail } from './pages/NodeDetail';
+import { AccessedDomains } from './pages/AccessedDomains';
 
 function getInitialTheme(): Theme {
   try {
@@ -267,29 +270,60 @@ export function App() {
     );
   }
 
+  const activeNodeId =
+    selectedNodeId ?? overview?.nodes[0]?.node_id ?? peers[0]?.node_id ?? null;
+
   const activeTitle =
     route === 'node-detail'
-      ? `${translate(lang, 'common.node')}: ${selectedNodeId ?? '-'}`
+      ? `${translate(lang, 'common.node')}: ${activeNodeId ?? '-'}`
       : translate(lang, ROUTE_LABEL_MAP[route]);
 
-  return (
-    <Shell
-      user={user}
-      lang={lang}
-      theme={theme}
-      route={route}
-      selectedNodeId={selectedNodeId}
-      overview={overview}
-      peers={peers}
-      nodeQpsMap={nodeQpsMap}
-      firingAlertsCount={firingAlertsCount}
-      refreshing={refreshing}
-      onNavigate={handleNavigate}
-      onLangChange={handleLangChange}
-      onThemeToggle={handleThemeToggle}
-      onRefresh={() => void refreshClusterState()}
-      onLogout={() => void handleLogout()}
-    >
+  const renderMainContent = () => {
+    if (route === 'cluster-overview') {
+      return (
+        <ClusterOverviewPage
+          lang={lang}
+          theme={theme}
+          user={user}
+          overview={overview}
+          peers={peers}
+          firingAlertsCount={firingAlertsCount}
+          onNavigate={handleNavigate}
+          onRefreshCluster={refreshClusterState}
+        />
+      );
+    }
+
+    if (route === 'node-detail' && activeNodeId) {
+      return (
+        <NodeDetail
+          lang={lang}
+          theme={theme}
+          user={user}
+          nodeId={activeNodeId}
+          overview={overview}
+          peers={peers}
+          onBackToCluster={() => handleNavigate('cluster-overview')}
+          onRefreshCluster={refreshClusterState}
+        />
+      );
+    }
+
+    if (route === 'accessed-domains') {
+      return (
+        <AccessedDomains
+          lang={lang}
+          theme={theme}
+          user={user}
+          overview={overview}
+          peers={peers}
+          onNavigate={handleNavigate}
+          onRefreshCluster={refreshClusterState}
+        />
+      );
+    }
+
+    return (
       <div className="space-y-3">
         {/* Route Header */}
         <div
@@ -415,6 +449,28 @@ export function App() {
           </div>
         </div>
       </div>
+    );
+  };
+
+  return (
+    <Shell
+      user={user}
+      lang={lang}
+      theme={theme}
+      route={route}
+      selectedNodeId={selectedNodeId}
+      overview={overview}
+      peers={peers}
+      nodeQpsMap={nodeQpsMap}
+      firingAlertsCount={firingAlertsCount}
+      refreshing={refreshing}
+      onNavigate={handleNavigate}
+      onLangChange={handleLangChange}
+      onThemeToggle={handleThemeToggle}
+      onRefresh={() => void refreshClusterState()}
+      onLogout={() => void handleLogout()}
+    >
+      {renderMainContent()}
     </Shell>
   );
 }

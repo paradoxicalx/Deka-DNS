@@ -1,0 +1,217 @@
+# syntax=docker/dockerfile:1
+#
+# Simulated legacy VPS (ns5-blank) for Deka-DNS Zero-Touch Provisioner testing.
+# WARNING: Uses hardcoded dev-only SSH credentials (root / deka-lab-ssh-only)
+# strictly for the isolated local Docker Lab. NEVER use in production.
+
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    openssh-server \
+    bind9 \
+    dnsutils \
+    tar \
+    iproute2 \
+    ca-certificates \
+    curl \
+    bash \
+    python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Configure OpenSSH for local Docker Lab root password login (DEV-ONLY).
+RUN mkdir -p /run/sshd /etc/ssh/sshd_config.d \
+    && printf '%s\n' \
+        'PermitRootLogin yes' \
+        'PasswordAuthentication yes' \
+        'PubkeyAuthentication yes' \
+        > /etc/ssh/sshd_config.d/99-deka-lab.conf \
+    && echo 'root:deka-lab-ssh-only' | chpasswd
+
+# Seed legacy BIND9 reverse-DNS zone fixture matching internal/reverse/bind_import.go.
+RUN printf '%s\n' \
+    'zone "196.180.103.in-addr.arpa" {' \
+    '    type master;' \
+    '    file "/etc/bind/db.103.180.196";' \
+    '};' \
+    > /etc/bind/named.conf.local \
+    && printf '%s\n' \
+    '$TTL 3600' \
+    '$ORIGIN 196.180.103.in-addr.arpa.' \
+    '@   IN SOA ns1.deka-lab.internal. hostmaster.deka-lab.internal. (' \
+    '        2026120501 ; serial' \
+    '        3600       ; refresh' \
+    '        900        ; retry' \
+    '        604800     ; expire' \
+    '        300        ; minimum' \
+    '    )' \
+    '@   IN NS  ns1.deka-lab.internal.' \
+    'ns1.deka-lab.internal. IN A 103.180.196.169' \
+    '' \
+    '1   IN PTR 103-180-196-1.as149369.deka.net.id.' \
+    '2   IN PTR 103-180-196-2.as149369.deka.net.id.' \
+    '3   IN PTR 103-180-196-3.as149369.deka.net.id.' \
+    '4   IN PTR 103-180-196-4.as149369.deka.net.id.' \
+    '5   IN PTR 103-180-196-5.as149369.deka.net.id.' \
+    '10  IN PTR mail.klien.co.id.' \
+    > /etc/bind/db.103.180.196 \
+    && named-checkconf \
+    && named-checkzone 196.180.103.in-addr.arpa /etc/bind/db.103.180.196
+
+# Lightweight container systemctl shim so provisioner.go service lifecycle commands
+# (bind9 stop, unbound start, deka-edge/deka-dns start/is-active) work inside Docker.
+RUN cat <<'EOF' > /usr/local/bin/systemctl
+#!/usr/bin/env bash
+set -euo pipefail
+
+quiet=0
+args=()
+for a in "$@"; do
+  case "$a" in
+    --quiet|-q) quiet=1 ;;
+    *) args+=("$a") ;;
+  esac
+done
+
+cmd="${args[0]:-}"
+svc="${args[1]:-}"
+svc="${svc%.service}"
+
+pidfile_for() {
+  case "$1" in
+    bind9|named) echo "/run/named/named.pid" ;;
+    unbound)     echo "/run/unbound.pid" ;;
+    deka-edge)   echo "/run/deka-dns/deka-edge.pid" ;;
+    deka-dns)    echo "/run/deka-dns/deka-dns.pid" ;;
+    *)           echo "/run/${1}.pid" ;;
+  esac
+}
+
+is_running() {
+  local s="$1"
+  local pf
+  pf="$(pidfile_for "$s")"
+  if [[ -f "$pf" ]]; then
+    local pid
+    pid="$(cat "$pf" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  case "$s" in
+    bind9|named) pgrep -x named >/dev/null 2>&1 ;;
+    unbound)     pgrep -x unbound >/dev/null 2>&1 ;;
+    deka-edge)   pgrep -x deka-edge >/dev/null 2>&1 ;;
+    deka-dns)    pgrep -x deka-dns >/dev/null 2>&1 ;;
+    *)           return 1 ;;
+  esac
+}
+
+start_svc() {
+  local s="$1"
+  case "$s" in
+    bind9|named)
+      mkdir -p /run/named /var/cache/bind
+      chown bind:bind /run/named /var/cache/bind
+      /usr/sbin/named -u bind
+      ;;
+    unbound)
+      if [[ -x /usr/sbin/unbound-control-setup && ! -f /etc/unbound/unbound_control.pem ]]; then
+        /usr/sbin/unbound-control-setup >/dev/null 2>&1 || true
+      fi
+      if [[ ! -f /var/lib/unbound/root.key && -f /usr/share/dns/root.key ]]; then
+        mkdir -p /var/lib/unbound
+        cp /usr/share/dns/root.key /var/lib/unbound/root.key
+        chown -R unbound:unbound /var/lib/unbound || true
+      fi
+      /usr/sbin/unbound -d -c /etc/unbound/unbound.conf >/var/log/unbound.log 2>&1 &
+      echo $! > /run/unbound.pid
+      ;;
+    deka-edge)
+      mkdir -p /run/deka-dns /var/lib/deka-dns/snapshots
+      chmod 0700 /run/deka-dns
+      /usr/local/bin/deka-edge \
+        --listen-udp 0.0.0.0:53 \
+        --listen-tcp 0.0.0.0:53 \
+        --upstream 127.0.0.1:5353 \
+        --snapshot /var/lib/deka-dns/snapshots/active-edge.bin \
+        --ipc-socket /run/deka-dns/edge.sock \
+        >/var/log/deka-edge.log 2>&1 &
+      echo $! > /run/deka-dns/deka-edge.pid
+      ;;
+    deka-dns)
+      mkdir -p /var/lib/deka-dns /etc/deka-dns
+      /usr/local/bin/deka-dns serve --config /etc/deka-dns/config.yaml \
+        >/var/log/deka-dns.log 2>&1 &
+      echo $! > /run/deka-dns/deka-dns.pid
+      ;;
+    *)
+      exit 0
+      ;;
+  esac
+}
+
+stop_svc() {
+  local s="$1"
+  local pf
+  pf="$(pidfile_for "$s")"
+  if [[ -f "$pf" ]]; then
+    local pid
+    pid="$(cat "$pf" 2>/dev/null || true)"
+    if [[ -n "$pid" ]]; then
+      kill "$pid" 2>/dev/null || true
+    fi
+    rm -f "$pf"
+  fi
+  case "$s" in
+    bind9|named) pkill -x named 2>/dev/null || true ;;
+    unbound)     pkill -x unbound 2>/dev/null || true ;;
+    deka-edge)   pkill -x deka-edge 2>/dev/null || true ;;
+    deka-dns)    pkill -x deka-dns 2>/dev/null || true ;;
+  esac
+}
+
+case "$cmd" in
+  daemon-reload|enable|disable)
+    exit 0
+    ;;
+  is-active)
+    if is_running "$svc"; then
+      [[ "$quiet" -eq 0 ]] && echo "active"
+      exit 0
+    fi
+    [[ "$quiet" -eq 0 ]] && echo "inactive"
+    exit 3
+    ;;
+  is-enabled)
+    if [[ "$svc" == "bind9" || "$svc" == "named" ]] && [[ -f /etc/bind/named.conf ]]; then
+      [[ "$quiet" -eq 0 ]] && echo "enabled"
+      exit 0
+    fi
+    [[ "$quiet" -eq 0 ]] && echo "disabled"
+    exit 1
+    ;;
+  start)
+    is_running "$svc" || start_svc "$svc"
+    ;;
+  restart)
+    stop_svc "$svc"
+    sleep 0.2
+    start_svc "$svc"
+    ;;
+  stop)
+    for target in "${args[@]:1}"; do
+      stop_svc "${target%.service}"
+    done
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+EOF
+RUN chmod 0755 /usr/local/bin/systemctl \
+    && ln -sf /usr/local/bin/systemctl /usr/bin/systemctl \
+    && mkdir -p /run/named /var/cache/bind \
+    && chown bind:bind /run/named /var/cache/bind
+
+EXPOSE 22/tcp 53/udp 53/tcp 80/tcp 443/tcp 8443/tcp
+CMD ["/bin/bash", "-c", "mkdir -p /run/sshd && /usr/sbin/named -u bind && exec /usr/sbin/sshd -D -e"]

@@ -1,0 +1,49 @@
+# syntax=docker/dockerfile:1
+
+# Stage 1: Build Go control-plane binary (deka-dns)
+FROM golang:1.26-bookworm AS go-builder
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+COPY web/ ./web/
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/deka-dns ./cmd/deka-dns
+
+# Stage 2: Build Rust data-plane binary (deka-edge)
+FROM rust:1-bookworm AS rust-builder
+WORKDIR /src/edge
+
+COPY edge/Cargo.toml edge/Cargo.lock ./
+COPY edge/src ./src
+COPY edge/tests ./tests
+RUN cargo build --release --locked
+
+# Stage 3: Runtime image with separated Unbound, deka-edge, and deka-dns
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    unbound \
+    dns-root-data \
+    dnsutils \
+    curl \
+    bash \
+    ca-certificates \
+    iproute2 \
+    jq \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=go-builder /out/deka-dns /usr/local/bin/deka-dns
+COPY --from=rust-builder /src/edge/target/release/deka-edge /usr/local/bin/deka-edge
+COPY deploy/docker-lab/entrypoint-node.sh /usr/local/bin/entrypoint-node.sh
+
+RUN chmod 0755 /usr/local/bin/deka-dns /usr/local/bin/deka-edge /usr/local/bin/entrypoint-node.sh \
+    && mkdir -p /var/lib/deka-dns/artifacts /var/lib/deka-dns/snapshots /var/lib/deka-dns/rpz /etc/deka-dns /run/deka-dns \
+    && chmod 0750 /var/lib/deka-dns \
+    && chmod 0700 /run/deka-dns \
+    && ln -sf /usr/local/bin/deka-dns /var/lib/deka-dns/artifacts/deka-dns \
+    && ln -sf /usr/local/bin/deka-edge /var/lib/deka-dns/artifacts/deka-edge
+
+EXPOSE 53/udp 53/tcp 80/tcp 443/tcp 8443/tcp
+ENTRYPOINT ["/usr/local/bin/entrypoint-node.sh"]

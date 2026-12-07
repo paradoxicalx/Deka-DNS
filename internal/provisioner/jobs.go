@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +27,8 @@ const (
 	defaultProvisionTimeout  = 15 * time.Minute
 	defaultProvisionTokenTTL = 15 * time.Minute
 	defaultPeerVerifyTimeout = 3 * time.Second
+	maxPeerStatusWait        = 2 * time.Second
+	peerStatusPollInterval   = 50 * time.Millisecond
 	auditPersistTimeout      = 2 * time.Second
 	reverseZonesPolicyKey    = "reverse_zones"
 	jobKindPreflight         = "preflight"
@@ -77,11 +81,10 @@ type JobManager struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	policyMu sync.Mutex
-	mu       sync.RWMutex
-	closed   bool
-	jobs     map[string]*jobEntry
-	order    []string
+	mu     sync.RWMutex
+	closed bool
+	jobs   map[string]*jobEntry
+	order  []string
 }
 
 // NewJobManager constructs a JobManager for asynchronous SSH preflight and node provisioning.
@@ -125,6 +128,12 @@ func (m *JobManager) Shutdown() {
 	m.wg.Wait()
 }
 
+func (m *JobManager) isClosed() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.closed
+}
+
 // StartPreflight validates target connectivity parameters and launches an async read-only preflight job.
 func (m *JobManager) StartPreflight(ctx context.Context, spec TargetSpec, actor auth.Claims) (ProvisionJob, error) {
 	defer spec.ClearSecrets()
@@ -135,12 +144,11 @@ func (m *JobManager) StartPreflight(ctx context.Context, spec TargetSpec, actor 
 	if m == nil || m.dialer == nil {
 		return ProvisionJob{}, errors.New("provisioner: job manager is not configured")
 	}
-
-	normalizeTargetConn(&spec)
-	if spec.Host == "" {
-		return ProvisionJob{}, errors.New("provisioner: host is required")
+	if m.isClosed() {
+		return ProvisionJob{}, ErrJobManagerClosed
 	}
-	if err := validateNoNul(spec.Host, "host"); err != nil {
+
+	if err := validateTargetConnFields(&spec); err != nil {
 		return ProvisionJob{}, err
 	}
 
@@ -188,13 +196,12 @@ func (m *JobManager) StartProvision(ctx context.Context, spec TargetSpec, actor 
 	if m == nil || m.dialer == nil {
 		return ProvisionJob{}, errors.New("provisioner: job manager is not configured")
 	}
+	if m.isClosed() {
+		return ProvisionJob{}, ErrJobManagerClosed
+	}
 
-	normalizeTargetConn(&spec)
-	spec.NodeName = strings.TrimSpace(spec.NodeName)
-	spec.AdvertiseAddr = strings.TrimSpace(spec.AdvertiseAddr)
-	spec.JoinToken = strings.TrimSpace(spec.JoinToken)
-	if spec.NodeRole == "" {
-		spec.NodeRole = config.RoleResolver
+	if err := validateProvisionPreToken(&spec); err != nil {
+		return ProvisionJob{}, err
 	}
 
 	var mintedTokenID string
@@ -211,11 +218,13 @@ func (m *JobManager) StartProvision(ctx context.Context, spec TargetSpec, actor 
 	}
 
 	if err := validateTargetSpec(&spec); err != nil {
+		m.revokeMintedToken(mintedTokenID)
 		return ProvisionJob{}, err
 	}
 
 	jobID, err := newJobUUIDv4()
 	if err != nil {
+		m.revokeMintedToken(mintedTokenID)
 		return ProvisionJob{}, err
 	}
 	now := m.now().UTC().Unix()
@@ -242,6 +251,7 @@ func (m *JobManager) StartProvision(ctx context.Context, spec TargetSpec, actor 
 		m.runProvisionJob(jobID, jobSpec, actor, mintedTokenID)
 	}); err != nil {
 		jobSpec.ClearSecrets()
+		m.revokeMintedToken(mintedTokenID)
 		return ProvisionJob{}, err
 	}
 	return cloneProvisionJob(job), nil
@@ -443,6 +453,7 @@ func (m *JobManager) runProvisionJob(jobID string, spec TargetSpec, actor auth.C
 	logLine(fmt.Sprintf("Connecting via SSH to %s:%d as %s", spec.Host, spec.Port, spec.Username))
 	sess, err := m.dialer.Dial(jobCtx, spec)
 	if err != nil {
+		m.revokeMintedToken(mintedTokenID)
 		cleanErr := sanitizeError(err, spec)
 		logLine("Provisioning failed: " + cleanErr.Error())
 		m.finishProvision(jobID, nil, cleanErr)
@@ -463,6 +474,7 @@ func (m *JobManager) runProvisionJob(jobID string, spec TargetSpec, actor auth.C
 
 	res, err := ProvisionNode(jobCtx, m.cfg, sess, spec, nil, m.verifyFn, logLine)
 	if err != nil {
+		m.revokeMintedToken(mintedTokenID)
 		cleanErr := sanitizeError(err, spec)
 		logLine("Provisioning failed: " + cleanErr.Error())
 		var resPtr *ProvisionResult
@@ -519,93 +531,127 @@ func (m *JobManager) runProvisionJob(jobID string, spec TargetSpec, actor auth.C
 	})
 }
 
+func (m *JobManager) revokeMintedToken(tokenID string) {
+	if m == nil || m.st == nil || strings.TrimSpace(tokenID) == "" {
+		return
+	}
+	revCtx, cancel := context.WithTimeout(context.WithoutCancel(m.ctx), auditPersistTimeout)
+	defer cancel()
+	_ = m.st.RevokeJoinToken(revCtx, tokenID)
+}
+
 func (m *JobManager) mergeImportedReverseZones(ctx context.Context, imported []reverse.BindImportResult) (int, int64, error) {
 	if m.st == nil || m.mgr == nil || len(imported) == 0 {
 		return 0, 0, nil
 	}
 
-	m.policyMu.Lock()
-	defer m.policyMu.Unlock()
-
-	var existing []edge.ReverseZoneSpec
-	pol, err := m.st.GetClusterPolicy(ctx, reverseZonesPolicyKey)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return 0, 0, err
-	}
-	if err == nil && strings.TrimSpace(pol.PayloadJSON) != "" && strings.TrimSpace(pol.PayloadJSON) != "null" {
-		if unmarshalErr := json.Unmarshal([]byte(pol.PayloadJSON), &existing); unmarshalErr != nil {
-			return 0, 0, fmt.Errorf("parse existing %s policy: %w", reverseZonesPolicyKey, unmarshalErr)
+	var added int
+	pol, err := m.st.ApplyPolicyTransform(ctx, reverseZonesPolicyKey, m.mgr.SelfID(), func(existingPol *store.ClusterPolicy) (string, error) {
+		var existing []edge.ReverseZoneSpec
+		if existingPol != nil && strings.TrimSpace(existingPol.PayloadJSON) != "" && strings.TrimSpace(existingPol.PayloadJSON) != "null" {
+			if unmarshalErr := json.Unmarshal([]byte(existingPol.PayloadJSON), &existing); unmarshalErr != nil {
+				return "", fmt.Errorf("parse existing %s policy: %w", reverseZonesPolicyKey, unmarshalErr)
+			}
 		}
-	}
 
-	seen := make(map[string]struct{}, len(existing))
-	for _, z := range existing {
-		seen[strings.ToLower(strings.TrimSpace(z.Zone))] = struct{}{}
-	}
-
-	added := 0
-	for _, imp := range imported {
-		key := strings.ToLower(strings.TrimSpace(imp.Zone.Zone))
-		if key == "" {
-			continue
+		seen := make(map[string]struct{}, len(existing))
+		for _, z := range existing {
+			seen[strings.ToLower(strings.TrimSpace(z.Zone))] = struct{}{}
 		}
-		if _, exists := seen[key]; exists {
-			continue
-		}
-		seen[key] = struct{}{}
-		existing = append(existing, imp.Zone)
-		added++
-	}
-	if added == 0 {
-		return 0, pol.Version, nil
-	}
 
-	payloadBytes, err := json.Marshal(existing)
-	if err != nil {
-		return 0, 0, fmt.Errorf("marshal merged %s policy: %w", reverseZonesPolicyKey, err)
-	}
-	maxVer, err := m.st.MaxTargetPolicyVersion(ctx)
+		added = 0
+		for _, imp := range imported {
+			key := strings.ToLower(strings.TrimSpace(imp.Zone.Zone))
+			if key == "" {
+				continue
+			}
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			existing = append(existing, cloneReverseZoneSpec(imp.Zone))
+			added++
+		}
+		if added == 0 {
+			return "", store.ErrPolicyUnchanged
+		}
+
+		payloadBytes, marshalErr := json.Marshal(existing)
+		if marshalErr != nil {
+			return "", fmt.Errorf("marshal merged %s policy: %w", reverseZonesPolicyKey, marshalErr)
+		}
+		return string(payloadBytes), nil
+	})
 	if err != nil {
 		return 0, 0, err
 	}
-	lamport, err := m.st.NextLamport(ctx)
-	if err != nil {
-		return 0, 0, err
-	}
-
-	nextPol := store.ClusterPolicy{
-		Key:            reverseZonesPolicyKey,
-		PayloadJSON:    string(payloadBytes),
-		Version:        maxVer + 1,
-		UpdatedLamport: lamport,
-		UpdatedBy:      m.mgr.SelfID(),
-	}
-	if err := m.st.UpsertClusterPolicy(ctx, nextPol); err != nil {
-		return 0, 0, err
-	}
-	return added, nextPol.Version, nil
+	return added, pol.Version, nil
 }
 
 func (m *JobManager) logOptionalPeerStatus(ctx context.Context, spec TargetSpec, logLine func(string)) {
 	if m.st == nil {
 		return
 	}
-	peers, err := m.st.ListPeers(ctx, false)
-	if err != nil {
+
+	waitBudget := m.peerTimeout
+	if waitBudget <= 0 {
+		waitBudget = defaultPeerVerifyTimeout
+	}
+	if waitBudget > maxPeerStatusWait {
+		waitBudget = maxPeerStatusWait
+	}
+
+	pollCtx, cancel := context.WithTimeout(ctx, waitBudget)
+	defer cancel()
+
+	var lastFound *store.Peer
+	var lastStatus string
+	checkOnce := func() bool {
+		peers, err := m.st.ListPeers(pollCtx, false)
+		if err != nil {
+			return false
+		}
+		now := m.now().UTC()
+		for i := range peers {
+			p := peers[i]
+			if strings.EqualFold(p.Name, spec.NodeName) || strings.EqualFold(p.AdvertiseAddr, spec.AdvertiseAddr) {
+				status := p.Status
+				if m.mgr != nil {
+					status = m.mgr.ComputePeerStatus(p, now)
+				}
+				pCopy := p
+				lastFound = &pCopy
+				lastStatus = status
+				return strings.EqualFold(status, "online")
+			}
+		}
+		return false
+	}
+
+	if checkOnce() && lastFound != nil {
+		logLine(fmt.Sprintf("Cluster peer %s (%s) status: %s", lastFound.Name, lastFound.NodeID, lastStatus))
 		return
 	}
-	now := m.now().UTC()
-	for _, p := range peers {
-		if strings.EqualFold(p.Name, spec.NodeName) || strings.EqualFold(p.AdvertiseAddr, spec.AdvertiseAddr) {
-			status := p.Status
-			if m.mgr != nil {
-				status = m.mgr.ComputePeerStatus(p, now)
+
+	ticker := time.NewTicker(peerStatusPollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-pollCtx.Done():
+			if lastFound != nil {
+				logLine(fmt.Sprintf("Cluster peer %s (%s) status: %s", lastFound.Name, lastFound.NodeID, lastStatus))
+				return
 			}
-			logLine(fmt.Sprintf("Cluster peer %s (%s) status: %s", p.Name, p.NodeID, status))
+			logLine(fmt.Sprintf("Node %s provisioned; awaiting first mTLS gossip heartbeat", spec.NodeName))
 			return
+		case <-ticker.C:
+			if checkOnce() && lastFound != nil {
+				logLine(fmt.Sprintf("Cluster peer %s (%s) status: %s", lastFound.Name, lastFound.NodeID, lastStatus))
+				return
+			}
 		}
 	}
-	logLine(fmt.Sprintf("Node %s provisioned; awaiting first mTLS gossip heartbeat", spec.NodeName))
 }
 
 func (m *JobManager) appendLog(jobID, line string, spec TargetSpec) {
@@ -670,8 +716,7 @@ func (m *JobManager) finishProvision(jobID string, res *ProvisionResult, runErr 
 		return
 	}
 	if res != nil {
-		resCopy := *res
-		resCopy.ImportedReverseZones = append([]reverse.BindImportResult(nil), res.ImportedReverseZones...)
+		resCopy := cloneProvisionResult(*res)
 		entry.job.Result = &resCopy
 		if resCopy.Arch != "" {
 			entry.job.Arch = resCopy.Arch
@@ -703,11 +748,11 @@ func (m *JobManager) recordAudit(actor auth.Claims, spec TargetSpec, action, tar
 	if err != nil {
 		return
 	}
-	detailBytes, err := json.Marshal(detail)
+	sanitized := sanitizeAuditDetail(detail, spec)
+	detailBytes, err := json.Marshal(sanitized)
 	if err != nil {
 		detailBytes = []byte("{}")
 	}
-	cleanDetail := redactSecrets(string(detailBytes), spec)
 
 	selfID := ""
 	if m.mgr != nil {
@@ -729,9 +774,45 @@ func (m *JobManager) recordAudit(actor auth.Claims, spec TargetSpec, action, tar
 		NodeID:       selfID,
 		Action:       action,
 		Target:       redactSecrets(target, spec),
-		DetailJSON:   cleanDetail,
+		DetailJSON:   string(detailBytes),
 		OriginNodeID: selfID,
 	})
+}
+
+func sanitizeAuditDetail(detail map[string]any, spec TargetSpec) map[string]any {
+	if detail == nil {
+		return map[string]any{}
+	}
+	out := make(map[string]any, len(detail))
+	for k, v := range detail {
+		out[k] = sanitizeAuditValue(v, spec)
+	}
+	return out
+}
+
+func sanitizeAuditValue(v any, spec TargetSpec) any {
+	switch val := v.(type) {
+	case string:
+		return redactSecrets(val, spec)
+	case config.NodeRole:
+		return config.NodeRole(redactSecrets(string(val), spec))
+	case []string:
+		cp := make([]string, len(val))
+		for i, s := range val {
+			cp[i] = redactSecrets(s, spec)
+		}
+		return cp
+	case map[string]any:
+		return sanitizeAuditDetail(val, spec)
+	case []any:
+		cp := make([]any, len(val))
+		for i, item := range val {
+			cp[i] = sanitizeAuditValue(item, spec)
+		}
+		return cp
+	default:
+		return v
+	}
 }
 
 func (m *JobManager) now() time.Time {
@@ -755,22 +836,116 @@ func cloneProvisionJob(j ProvisionJob) ProvisionJob {
 		cp.Preflight = &p
 	}
 	if j.Result != nil {
-		r := *j.Result
-		r.ImportedReverseZones = append([]reverse.BindImportResult(nil), j.Result.ImportedReverseZones...)
+		r := cloneProvisionResult(*j.Result)
 		cp.Result = &r
 	}
 	return cp
 }
 
-func normalizeTargetConn(spec *TargetSpec) {
+func cloneProvisionResult(r ProvisionResult) ProvisionResult {
+	cp := r
+	if r.ImportedReverseZones != nil {
+		cp.ImportedReverseZones = make([]reverse.BindImportResult, len(r.ImportedReverseZones))
+		for i, imp := range r.ImportedReverseZones {
+			cp.ImportedReverseZones[i] = cloneBindImportResult(imp)
+		}
+	}
+	return cp
+}
+
+func cloneBindImportResult(imp reverse.BindImportResult) reverse.BindImportResult {
+	cp := imp
+	cp.Zone = cloneReverseZoneSpec(imp.Zone)
+	return cp
+}
+
+func cloneReverseZoneSpec(z edge.ReverseZoneSpec) edge.ReverseZoneSpec {
+	cp := z
+	cp.NSRecords = slices.Clone(z.NSRecords)
+	if z.Glue != nil {
+		cp.Glue = make([]edge.GlueSpec, len(z.Glue))
+		for i, g := range z.Glue {
+			cp.Glue[i] = edge.GlueSpec{
+				Name: g.Name,
+				IPv4: slices.Clone(g.IPv4),
+				IPv6: slices.Clone(g.IPv6),
+			}
+		}
+	}
+	if z.AutoPTRTemplate != nil {
+		tpl := *z.AutoPTRTemplate
+		cp.AutoPTRTemplate = &tpl
+	}
+	cp.Overrides = maps.Clone(z.Overrides)
+	return cp
+}
+
+func validateTargetConnFields(spec *TargetSpec) error {
+	if spec.Port < 0 || spec.Port > 65535 {
+		return errors.New("provisioner: port must be between 1 and 65535")
+	}
 	spec.Host = strings.TrimSpace(spec.Host)
-	if spec.Port <= 0 {
+	if spec.Host == "" {
+		return errors.New("provisioner: host is required")
+	}
+	if spec.Port == 0 {
 		spec.Port = 22
 	}
 	spec.Username = strings.TrimSpace(spec.Username)
 	if spec.Username == "" {
 		spec.Username = "root"
 	}
+	spec.HostKeyFingerprint = strings.TrimSpace(spec.HostKeyFingerprint)
+
+	for _, field := range []struct {
+		name string
+		val  string
+	}{
+		{"host", spec.Host},
+		{"username", spec.Username},
+		{"host_key_fingerprint", spec.HostKeyFingerprint},
+	} {
+		if err := validateNoNul(field.val, field.name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateProvisionPreToken(spec *TargetSpec) error {
+	if err := validateTargetConnFields(spec); err != nil {
+		return err
+	}
+	spec.NodeName = strings.TrimSpace(spec.NodeName)
+	spec.AdvertiseAddr = strings.TrimSpace(spec.AdvertiseAddr)
+	spec.JoinToken = strings.TrimSpace(spec.JoinToken)
+	if spec.NodeName == "" {
+		return errors.New("provisioner: node_name is required")
+	}
+	if spec.AdvertiseAddr == "" {
+		return errors.New("provisioner: advertise_addr is required")
+	}
+	if spec.NodeRole == "" {
+		spec.NodeRole = config.RoleResolver
+	}
+	switch spec.NodeRole {
+	case config.RoleRPZPuller, config.RoleRPZMirror, config.RoleResolver:
+	default:
+		return fmt.Errorf("provisioner: invalid node_role %q", spec.NodeRole)
+	}
+	for _, field := range []struct {
+		name string
+		val  string
+	}{
+		{"node_name", spec.NodeName},
+		{"advertise_addr", spec.AdvertiseAddr},
+		{"join_token", spec.JoinToken},
+	} {
+		if err := validateNoNul(field.val, field.name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func normalizeActor(actor auth.Claims) string {

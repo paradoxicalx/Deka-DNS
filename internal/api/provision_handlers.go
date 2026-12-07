@@ -49,9 +49,16 @@ func clearProvisionRequestSecrets(req *provisionRequest) {
 	req.JoinToken = ""
 }
 
+func validateProvisionRequestPort(port int) error {
+	if port < 0 || port > 65535 {
+		return errors.New("port must be between 1 and 65535")
+	}
+	return nil
+}
+
 func mapProvisionRequestToSpec(req provisionRequest) provisioner.TargetSpec {
 	port := req.Port
-	if port <= 0 {
+	if port == 0 {
 		port = 22
 	}
 	username := strings.TrimSpace(req.Username)
@@ -94,6 +101,10 @@ func (s *Server) handleProvisionPreflight(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
+	if err := validateProvisionRequestPort(req.Port); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		return
+	}
 
 	spec := mapProvisionRequestToSpec(req)
 	defer spec.ClearSecrets()
@@ -127,6 +138,10 @@ func (s *Server) handleProvisionStart(w http.ResponseWriter, r *http.Request) {
 	defer clearProvisionRequestSecrets(&req)
 	if err := decodeJSONBody(w, r, maxJSONBodyBytes, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	if err := validateProvisionRequestPort(req.Port); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
 		return
 	}
 

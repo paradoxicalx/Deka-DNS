@@ -318,29 +318,9 @@ func (s *Server) handlePutPolicy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) commitPolicyUpdate(ctx context.Context, key, payloadJSON string) (store.ClusterPolicy, error) {
-	s.policyMu.Lock()
-	defer s.policyMu.Unlock()
-
-	maxVer, err := s.store.MaxTargetPolicyVersion(ctx)
-	if err != nil {
-		return store.ClusterPolicy{}, err
-	}
-	lamport, err := s.store.NextLamport(ctx)
-	if err != nil {
-		return store.ClusterPolicy{}, err
-	}
-
-	pol := store.ClusterPolicy{
-		Key:            key,
-		PayloadJSON:    payloadJSON,
-		Version:        maxVer + 1,
-		UpdatedLamport: lamport,
-		UpdatedBy:      s.mgr.SelfID(),
-	}
-	if err := s.store.UpsertClusterPolicy(ctx, pol); err != nil {
-		return store.ClusterPolicy{}, err
-	}
-	return pol, nil
+	return s.store.ApplyPolicyTransform(ctx, key, s.mgr.SelfID(), func(_ *store.ClusterPolicy) (string, error) {
+		return payloadJSON, nil
+	})
 }
 
 type createJoinTokenRequest struct {

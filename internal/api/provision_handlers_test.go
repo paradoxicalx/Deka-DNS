@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/cookiejar"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/deka-dns/deka-dns/internal/edge"
 	"github.com/deka-dns/deka-dns/internal/provisioner"
 	"github.com/gorilla/websocket"
 )
@@ -142,6 +142,19 @@ func TestProvisionAPI_NilManager503AndBadOriginWS403(t *testing.T) {
 		t.Fatalf("expected 403 for cross-origin provision WS, got resp=%v err=%v", wsResp, err)
 	}
 	wsResp.Body.Close()
+
+	// Same-origin WebSocket dial with nil provisioner must return 503 Service Unavailable.
+	sameOriginHdr := http.Header{"Origin": []string{"https://" + env.addr1}}
+	_, ws503Resp, err := wsDialer.Dial("wss://"+env.addr1+"/api/v1/cluster/provision/jobs/job-1/ws", sameOriginHdr)
+	if err == nil || ws503Resp == nil || ws503Resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for same-origin provision WS when provisioner is nil, got resp=%v err=%v", ws503Resp, err)
+	}
+	var ws503Err apiError
+	_ = json.NewDecoder(ws503Resp.Body).Decode(&ws503Err)
+	ws503Resp.Body.Close()
+	if ws503Err.Code != "SERVICE_UNAVAILABLE" {
+		t.Fatalf("expected SERVICE_UNAVAILABLE error code on nil provisioner WS, got %+v", ws503Err)
+	}
 }
 
 func TestProvisionAPI_RBACEnforcesAdminOnly(t *testing.T) {
@@ -208,13 +221,11 @@ func TestProvisionAPI_PreflightStartWSLiveLogsAndZeroSecrets(t *testing.T) {
 	artDir := t.TempDir()
 	createFakeProvisionArtifacts(t, artDir, "amd64")
 
-	mgr1, err := env.srv1.mgr, error(nil)
-	_ = err
 	jm := provisioner.NewJobManager(
 		provisioner.EngineConfig{ArtifactDir: artDir, VerifyTimeout: time.Second},
 		apiMockDialer{sess: newAPIMockRemoteSession()},
 		env.st1,
-		mgr1,
+		env.srv1.mgr,
 		time.Second,
 	)
 	defer jm.Shutdown()
@@ -227,8 +238,16 @@ func TestProvisionAPI_PreflightStartWSLiveLogsAndZeroSecrets(t *testing.T) {
 	}{
 		{"/api/v1/cluster/provision/preflight", `{invalid`},
 		{"/api/v1/cluster/provision/preflight", `{"host":"  "}`},
+		{"/api/v1/cluster/provision/preflight", `{"host":"10.0.0.5","port":-1}`},
+		{"/api/v1/cluster/provision/preflight", `{"host":"10.0.0.5","port":70000}`},
+		{"/api/v1/cluster/provision/preflight", `{"host":"10.0.0.5","username":"root\u0000evil"}`},
+		{"/api/v1/cluster/provision/preflight", `{"host":"10.0.0.5","host_key_fingerprint":"SHA256:abc\u0000def"}`},
 		{"/api/v1/cluster/provision/start", `{"host":"10.0.0.5","node_name":"","advertise_addr":"10.0.0.5:8443"}`},
 		{"/api/v1/cluster/provision/start", `{"host":"10.0.0.5","node_name":"ns5","advertise_addr":"10.0.0.5:8443","node_role":"master"}`},
+		{"/api/v1/cluster/provision/start", `{"host":"10.0.0.5","port":-1,"node_name":"ns5","advertise_addr":"10.0.0.5:8443"}`},
+		{"/api/v1/cluster/provision/start", `{"host":"10.0.0.5","port":70000,"node_name":"ns5","advertise_addr":"10.0.0.5:8443"}`},
+		{"/api/v1/cluster/provision/start", `{"host":"10.0.0.5","username":"root\u0000evil","node_name":"ns5","advertise_addr":"10.0.0.5:8443"}`},
+		{"/api/v1/cluster/provision/start", `{"host":"10.0.0.5","host_key_fingerprint":"SHA256:abc\u0000","node_name":"ns5","advertise_addr":"10.0.0.5:8443"}`},
 	}
 	for _, bc := range badCases {
 		resp, err := env.admin.Post("https://"+env.addr1+bc.path, "application/json", strings.NewReader(bc.body))
@@ -411,7 +430,170 @@ func TestProvisionAPI_PreflightStartWSLiveLogsAndZeroSecrets(t *testing.T) {
 			t.Fatalf("secret %q leaked in HTTP/WS/audit outputs:\n%s", secret, allOutputs)
 		}
 	}
+}
 
-	// Ensure unused cookiejar import is avoided or used cleanly.
-	_ = cookiejar.New
+func TestProvisionAPI_ConcurrentPolicyPutAndBind9ReverseZoneMerge(t *testing.T) {
+	env := setupTelemetryClusterEnv(t)
+	artDir := t.TempDir()
+	createFakeProvisionArtifacts(t, artDir, "amd64")
+
+	// Seed an initial reverse_zones policy via HTTP PUT /api/v1/cluster/policies/reverse_zones.
+	seedZones, err := json.Marshal([]edge.ReverseZoneSpec{
+		{Zone: "100.180.103.in-addr.arpa.", TTL: 3600},
+	})
+	if err != nil {
+		t.Fatalf("marshal seed zones: %v", err)
+	}
+	putReq, _ := http.NewRequest(http.MethodPut, "https://"+env.addr1+"/api/v1/cluster/policies/reverse_zones", bytes.NewReader(seedZones))
+	putResp, err := env.admin.Do(putReq)
+	if err != nil || putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT reverse_zones seed failed: resp=%v err=%v", putResp, err)
+	}
+	var seedPol struct {
+		Version int64 `json:"version"`
+	}
+	_ = json.NewDecoder(putResp.Body).Decode(&seedPol)
+	putResp.Body.Close()
+
+	// Prepare a BIND9 mock session importing a second reverse zone.
+	sess := newAPIMockRemoteSession()
+	sess.files["/etc/bind/db.200.180.103.in-addr.arpa"] = []byte(`$TTL 3600
+$ORIGIN 200.180.103.in-addr.arpa.
+@ IN SOA ns1.deka.net.id. noc.deka.net.id. 2026120501 3600 600 604800 300
+@ IN NS ns1.deka.net.id.
+1 IN PTR gw200.deka.net.id.
+`)
+	bindSess := &apiBindMockSession{
+		apiMockRemoteSession: sess,
+		namedConf:            `zone "200.180.103.in-addr.arpa" { type master; file "/etc/bind/db.200.180.103.in-addr.arpa"; };`,
+	}
+
+	jm := provisioner.NewJobManager(
+		provisioner.EngineConfig{ArtifactDir: artDir, VerifyTimeout: time.Second},
+		apiMockDialer{sess: bindSess},
+		env.st1,
+		env.srv1.mgr,
+		100*time.Millisecond,
+	)
+	defer jm.Shutdown()
+	env.srv1.SetProvisioner(jm)
+
+	startPayload, _ := json.Marshal(map[string]any{
+		"host":           "10.50.0.20",
+		"port":           22,
+		"username":       "root",
+		"password":       "p",
+		"trust_host_key": true,
+		"node_name":      "ns-bind-concurrent",
+		"advertise_addr": "10.50.0.20:8443",
+		"node_role":      "resolver",
+	})
+	startResp, err := env.admin.Post("https://"+env.addr1+"/api/v1/cluster/provision/start", "application/json", bytes.NewReader(startPayload))
+	if err != nil || startResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST start failed: resp=%v err=%v", startResp, err)
+	}
+	var provJob provisioner.ProvisionJob
+	_ = json.NewDecoder(startResp.Body).Decode(&provJob)
+	startResp.Body.Close()
+
+	// Concurrently fire PUT /api/v1/cluster/policies/subnet_policies updates while provisioning merges reverse_zones.
+	const putCount = 6
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		versions = map[int64]bool{seedPol.Version: true}
+		putErrs  []error
+	)
+	for i := range putCount {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			body := bytes.NewBufferString(`[{"cidr":"10.88.0.0/24"}]`)
+			req, _ := http.NewRequest(http.MethodPut, "https://"+env.addr1+"/api/v1/cluster/policies/subnet_policies", body)
+			resp, err := env.admin.Do(req)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				putErrs = append(putErrs, err)
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				putErrs = append(putErrs, errors.New("unexpected status "+resp.Status))
+				return
+			}
+			var p struct {
+				Version int64 `json:"version"`
+			}
+			if decErr := json.NewDecoder(resp.Body).Decode(&p); decErr != nil {
+				putErrs = append(putErrs, decErr)
+				return
+			}
+			if versions[p.Version] {
+				putErrs = append(putErrs, errors.New("duplicate policy version observed"))
+				return
+			}
+			versions[p.Version] = true
+		}(i)
+	}
+
+	// Wait for both PUTs and the provisioning job to finish.
+	wg.Wait()
+	if len(putErrs) > 0 {
+		t.Fatalf("concurrent PUT policy errors: %v", putErrs)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		j, ok := jm.GetJob(provJob.ID)
+		if ok && (j.Status == "succeeded" || j.Status == "failed") {
+			if j.Status != "succeeded" {
+				t.Fatalf("expected succeeded BIND9 provision job, got %+v", j)
+			}
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	pol, err := env.st1.GetClusterPolicy(context.Background(), "reverse_zones")
+	if err != nil {
+		t.Fatalf("GetClusterPolicy(reverse_zones): %v", err)
+	}
+	var merged []edge.ReverseZoneSpec
+	if err := json.Unmarshal([]byte(pol.PayloadJSON), &merged); err != nil {
+		t.Fatalf("unmarshal reverse_zones: %v", err)
+	}
+	seen := make(map[string]bool, len(merged))
+	for _, z := range merged {
+		seen[z.Zone] = true
+	}
+	if len(merged) != 2 || !seen["100.180.103.in-addr.arpa."] || !seen["200.180.103.in-addr.arpa."] {
+		t.Fatalf("expected both seeded and imported reverse zones preserved, got %+v", merged)
+	}
+
+	versions[pol.Version] = true
+	expectedTotal := 1 + putCount + 1 // seed + PUTs + BIND9 merge
+	if len(versions) != expectedTotal {
+		t.Fatalf("expected %d distinct monotonic versions, got %d (%v)", expectedTotal, len(versions), versions)
+	}
+	maxVer, err := env.st1.MaxTargetPolicyVersion(context.Background())
+	if err != nil || maxVer != int64(expectedTotal) {
+		t.Fatalf("expected max policy version %d, got %d err=%v", expectedTotal, maxVer, err)
+	}
+}
+
+type apiBindMockSession struct {
+	*apiMockRemoteSession
+	namedConf string
+}
+
+func (m *apiBindMockSession) Run(ctx context.Context, cmd string) (string, string, error) {
+	switch {
+	case strings.Contains(cmd, "for s in bind9 named"):
+		return "SVC:bind9\nCONF:/etc/bind/named.conf\n", "", nil
+	case strings.Contains(cmd, "named-checkconf -p"):
+		return m.namedConf, "", nil
+	default:
+		return m.apiMockRemoteSession.Run(ctx, cmd)
+	}
 }

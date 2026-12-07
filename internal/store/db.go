@@ -23,6 +23,8 @@ var (
 	ErrNotFound = sql.ErrNoRows
 	// ErrInvalidJoinToken indicates a token is missing, revoked, expired, exhausted, or mismatched.
 	ErrInvalidJoinToken = errors.New("store: invalid, expired, revoked, or exhausted join token")
+	// ErrPolicyUnchanged signals ApplyPolicyTransform to exit cleanly without writing or bumping versions.
+	ErrPolicyUnchanged = errors.New("store: policy unchanged")
 )
 
 //go:embed migrations/*.sql
@@ -180,9 +182,20 @@ func (s *Store) bumpLamport(ctx context.Context, minRemote int64) (int64, error)
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	next, err := bumpLamportTx(ctx, tx, minRemote)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit lamport clock: %w", err)
+	}
+	return next, nil
+}
+
+func bumpLamportTx(ctx context.Context, tx *sql.Tx, minRemote int64) (int64, error) {
 	var cur int64
 	var raw string
-	err = tx.QueryRowContext(ctx, "SELECT value FROM node_meta WHERE key = ?", lamportMetaKey).Scan(&raw)
+	err := tx.QueryRowContext(ctx, "SELECT value FROM node_meta WHERE key = ?", lamportMetaKey).Scan(&raw)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("read lamport clock: %w", err)
 	}
@@ -205,10 +218,6 @@ func (s *Store) bumpLamport(ctx context.Context, minRemote int64) (int64, error)
 		lamportMetaKey, strconv.FormatInt(next, 10),
 	); err != nil {
 		return 0, fmt.Errorf("write lamport clock: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit lamport clock: %w", err)
 	}
 	return next, nil
 }
@@ -523,6 +532,88 @@ func (s *Store) UpsertClusterPolicy(ctx context.Context, p ClusterPolicy) error 
 		return fmt.Errorf("upsert cluster policy %q: %w", p.Key, err)
 	}
 	return nil
+}
+
+// ApplyPolicyTransform atomically reads an existing cluster policy row, invokes transform
+// to produce the next payload_json, bumps version to max(version)+1 and the Lamport clock
+// within the same SQLite transaction, and persists the updated policy.
+// If transform returns ErrPolicyUnchanged, the existing policy (or zero value with Key set)
+// is returned without writing or bumping versions.
+func (s *Store) ApplyPolicyTransform(
+	ctx context.Context,
+	key, actorNodeID string,
+	transform func(existing *ClusterPolicy) (string, error),
+) (ClusterPolicy, error) {
+	if transform == nil {
+		return ClusterPolicy{}, errors.New("store: policy transform function must not be nil")
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ClusterPolicy{}, fmt.Errorf("begin policy tx %q: %w", key, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existing ClusterPolicy
+	var existingPtr *ClusterPolicy
+	err = tx.QueryRowContext(ctx,
+		`SELECT key, payload_json, version, updated_lamport, updated_by
+		 FROM cluster_policies WHERE key = ?`,
+		key,
+	).Scan(&existing.Key, &existing.PayloadJSON, &existing.Version, &existing.UpdatedLamport, &existing.UpdatedBy)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return ClusterPolicy{}, fmt.Errorf("read cluster policy %q: %w", key, err)
+		}
+	} else {
+		existingPtr = &existing
+	}
+
+	nextPayload, err := transform(existingPtr)
+	if err != nil {
+		if errors.Is(err, ErrPolicyUnchanged) {
+			if existingPtr != nil {
+				return existing, nil
+			}
+			return ClusterPolicy{Key: key}, nil
+		}
+		return ClusterPolicy{}, err
+	}
+
+	var maxVer int64
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(version), 0) FROM cluster_policies").Scan(&maxVer); err != nil {
+		return ClusterPolicy{}, fmt.Errorf("max target policy version: %w", err)
+	}
+
+	lamport, err := bumpLamportTx(ctx, tx, 0)
+	if err != nil {
+		return ClusterPolicy{}, err
+	}
+
+	pol := ClusterPolicy{
+		Key:            key,
+		PayloadJSON:    nextPayload,
+		Version:        maxVer + 1,
+		UpdatedLamport: lamport,
+		UpdatedBy:      actorNodeID,
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO cluster_policies (key, payload_json, version, updated_lamport, updated_by)
+		 VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET
+			payload_json = excluded.payload_json,
+			version = excluded.version,
+			updated_lamport = excluded.updated_lamport,
+			updated_by = excluded.updated_by`,
+		pol.Key, pol.PayloadJSON, pol.Version, pol.UpdatedLamport, pol.UpdatedBy,
+	); err != nil {
+		return ClusterPolicy{}, fmt.Errorf("upsert cluster policy %q: %w", key, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return ClusterPolicy{}, fmt.Errorf("commit cluster policy %q: %w", key, err)
+	}
+	return pol, nil
 }
 
 // GetClusterPolicy retrieves a cluster policy by key.

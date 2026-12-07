@@ -445,3 +445,126 @@ func TestKomdigiSyncStateAndUnboundSnapshotsRetention(t *testing.T) {
 		t.Fatalf("expected 3 snapshots ending with snap-54, got %+v", retained3)
 	}
 }
+
+func TestApplyPolicyTransform_ConcurrentAtomicRMWAndUnchanged(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "deka-dns.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// ErrPolicyUnchanged on missing row must not insert or bump version/lamport.
+	unchanged, err := st.ApplyPolicyTransform(ctx, "reverse_zones", "n1", func(existing *ClusterPolicy) (string, error) {
+		if existing != nil {
+			t.Fatalf("expected nil existing policy, got %+v", existing)
+		}
+		return "", ErrPolicyUnchanged
+	})
+	if err != nil || unchanged.Key != "reverse_zones" || unchanged.Version != 0 {
+		t.Fatalf("unexpected unchanged missing policy result: %+v err=%v", unchanged, err)
+	}
+	if maxVer, err := st.MaxTargetPolicyVersion(ctx); err != nil || maxVer != 0 {
+		t.Fatalf("expected max version 0 after ErrPolicyUnchanged, got %d err=%v", maxVer, err)
+	}
+
+	const reverseWorkers = 12
+	const otherWorkers = 8
+
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		versions = make(map[int64]bool, reverseWorkers+otherWorkers)
+		lamports = make(map[int64]bool, reverseWorkers+otherWorkers)
+		errs     []error
+	)
+
+	for i := range reverseWorkers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			zoneName := fmt.Sprintf("%d.180.103.in-addr.arpa.", idx+1)
+			pol, err := st.ApplyPolicyTransform(ctx, "reverse_zones", "n1", func(existing *ClusterPolicy) (string, error) {
+				var zones []string
+				if existing != nil && existing.PayloadJSON != "" {
+					if err := json.Unmarshal([]byte(existing.PayloadJSON), &zones); err != nil {
+						return "", err
+					}
+				}
+				zones = append(zones, zoneName)
+				raw, err := json.Marshal(zones)
+				return string(raw), err
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs = append(errs, err)
+				return
+			}
+			versions[pol.Version] = true
+			lamports[pol.UpdatedLamport] = true
+		}(i)
+	}
+
+	for i := range otherWorkers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			pol, err := st.ApplyPolicyTransform(ctx, "subnet_policies", "n1", func(_ *ClusterPolicy) (string, error) {
+				return fmt.Sprintf(`[{"cidr":"10.0.%d.0/24"}]`, idx), nil
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs = append(errs, err)
+				return
+			}
+			versions[pol.Version] = true
+			lamports[pol.UpdatedLamport] = true
+		}(i)
+	}
+
+	wg.Wait()
+	if len(errs) > 0 {
+		t.Fatalf("concurrent ApplyPolicyTransform errors: %v", errs)
+	}
+
+	total := reverseWorkers + otherWorkers
+	if len(versions) != total {
+		t.Fatalf("expected %d distinct monotonic versions, got %d (%v)", total, len(versions), versions)
+	}
+	for v := int64(1); v <= int64(total); v++ {
+		if !versions[v] {
+			t.Fatalf("missing version %d in %v", v, versions)
+		}
+	}
+	if len(lamports) != total {
+		t.Fatalf("expected %d distinct lamport values, got %d", total, len(lamports))
+	}
+
+	pol, err := st.GetClusterPolicy(ctx, "reverse_zones")
+	if err != nil {
+		t.Fatalf("GetClusterPolicy(reverse_zones): %v", err)
+	}
+	var finalZones []string
+	if err := json.Unmarshal([]byte(pol.PayloadJSON), &finalZones); err != nil {
+		t.Fatalf("unmarshal final reverse_zones: %v", err)
+	}
+	if len(finalZones) != reverseWorkers {
+		t.Fatalf("expected all %d concurrent reverse zones preserved, got %d (%v)", reverseWorkers, len(finalZones), finalZones)
+	}
+
+	// ErrPolicyUnchanged on existing row must return existing policy without bumping version.
+	unchangedExisting, err := st.ApplyPolicyTransform(ctx, "reverse_zones", "n1", func(existing *ClusterPolicy) (string, error) {
+		if existing == nil || existing.Version != pol.Version {
+			t.Fatalf("expected existing policy version %d, got %+v", pol.Version, existing)
+		}
+		return "", ErrPolicyUnchanged
+	})
+	if err != nil || unchangedExisting.Version != pol.Version {
+		t.Fatalf("expected unchanged version %d, got %+v err=%v", pol.Version, unchangedExisting, err)
+	}
+	if maxVer, err := st.MaxTargetPolicyVersion(ctx); err != nil || maxVer != int64(total) {
+		t.Fatalf("expected max version to remain %d, got %d err=%v", total, maxVer, err)
+	}
+}

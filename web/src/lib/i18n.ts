@@ -170,6 +170,7 @@ const enMessages = {
   'overview.unreachableTitle': 'Unreachable Peers',
   'overview.syncedLabel': 'Synced',
   'overview.skippedLabel': 'Skipped',
+  'overview.failedLabel': 'Failed',
   'overview.unreachableLabel': 'Unreachable',
 
   // Dig Panel
@@ -252,6 +253,9 @@ const enMessages = {
   'node.komdigiSyncedMsg': 'Komdigi RPZ sync completed',
   'node.auditNodeOnly': 'This Node Only',
   'node.auditAllCluster': 'All Cluster',
+  'node.enabled': 'Enabled',
+  'node.disabled': 'Disabled',
+  'node.latestBadge': 'latest',
 
   // Accessed Domains Explorer
   'explorer.title': 'Accessed Domains Explorer',
@@ -272,6 +276,7 @@ const enMessages = {
   'explorer.tabRaw': 'Raw Query Log',
   'explorer.filterDomain': 'Domain / Wildcard (*.evil.test)',
   'explorer.filterClient': 'Client IP / CIDR (10.10.0.0/24)',
+  'explorer.filterClientHist': 'Client IP / Wildcard (10.10.*)',
   'explorer.filterSubnet': 'PPPoE / Subnet Group',
   'explorer.filterQtype': 'QType (All)',
   'explorer.filterRcode': 'RCODE (All)',
@@ -291,6 +296,11 @@ const enMessages = {
   'explorer.wsDropped': 'Dropped',
   'explorer.wsNodeNotice': 'Live WebSocket streams from node:',
   'explorer.wsInvalidCidr': 'Invalid Client IP / CIDR filter format.',
+  'explorer.wsWaiting': 'Waiting for matching DNS queries...',
+  'explorer.wsConnError': 'WebSocket connection error (check node liveness or filter syntax).',
+  'explorer.wsClosedPrefix': 'WebSocket closed',
+  'explorer.topAll': 'All',
+  'explorer.topBlockedTab': 'Blocked',
   'explorer.kpiTotal': 'Total Queries',
   'explorer.kpiBlocked': 'Blocked',
   'explorer.kpiCacheHit': 'Cache Hits',
@@ -495,6 +505,7 @@ const idMessages = {
   'overview.unreachableTitle': 'Peer Tidak Terjangkau',
   'overview.syncedLabel': 'Tersinkron',
   'overview.skippedLabel': 'Dilewati',
+  'overview.failedLabel': 'Gagal',
   'overview.unreachableLabel': 'Tidak Terjangkau',
 
   // Dig Panel
@@ -577,6 +588,9 @@ const idMessages = {
   'node.komdigiSyncedMsg': 'Sinkronisasi Komdigi RPZ selesai',
   'node.auditNodeOnly': 'Khusus Node Ini',
   'node.auditAllCluster': 'Seluruh Cluster',
+  'node.enabled': 'Aktif',
+  'node.disabled': 'Nonaktif',
+  'node.latestBadge': 'terbaru',
 
   // Accessed Domains Explorer
   'explorer.title': 'Accessed Domains Explorer',
@@ -597,6 +611,7 @@ const idMessages = {
   'explorer.tabRaw': 'Log Query Mentah',
   'explorer.filterDomain': 'Domain / Wildcard (*.evil.test)',
   'explorer.filterClient': 'Client IP / CIDR (10.10.0.0/24)',
+  'explorer.filterClientHist': 'Client IP / Wildcard (10.10.*)',
   'explorer.filterSubnet': 'PPPoE / Subnet Group',
   'explorer.filterQtype': 'QType (Semua)',
   'explorer.filterRcode': 'RCODE (Semua)',
@@ -616,6 +631,11 @@ const idMessages = {
   'explorer.wsDropped': 'Terbuang',
   'explorer.wsNodeNotice': 'WebSocket langsung terhubung ke node:',
   'explorer.wsInvalidCidr': 'Format filter Client IP / CIDR tidak valid.',
+  'explorer.wsWaiting': 'Menunggu query DNS yang cocok...',
+  'explorer.wsConnError': 'Koneksi WebSocket gagal (periksa status node atau sintaks filter).',
+  'explorer.wsClosedPrefix': 'WebSocket terputus',
+  'explorer.topAll': 'Semua',
+  'explorer.topBlockedTab': 'Diblokir',
   'explorer.kpiTotal': 'Total Query',
   'explorer.kpiBlocked': 'Diblokir',
   'explorer.kpiCacheHit': 'Cache Hits',

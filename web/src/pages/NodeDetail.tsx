@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -125,6 +125,9 @@ export function NodeDetail({
   const [expandedPolicyKey, setExpandedPolicyKey] = useState<string | null>(null);
   const [auditNodeOnly, setAuditNodeOnly] = useState(true);
 
+  const coreSeqRef = useRef(0);
+  const tabSeqRef = useRef(0);
+
   const peerMeta = useMemo(() => {
     const ovNode = overview?.nodes.find((n) => n.node_id === nodeId);
     const p = peers.find((x) => x.node_id === nodeId);
@@ -133,17 +136,21 @@ export function NodeDetail({
   }, [nodeId, overview, peers]);
 
   const loadCore = useCallback(async () => {
+    const reqSeq = ++coreSeqRef.current;
     setInfoError(null);
     try {
       const nInfo = await api.nodeInfo(nodeId);
+      if (coreSeqRef.current !== reqSeq) return;
       setInfo(nInfo);
     } catch (err) {
+      if (coreSeqRef.current !== reqSeq) return;
       setInfo(null);
       setInfoError(err instanceof Error ? err.message : 'Node unreachable');
     }
   }, [nodeId]);
 
   const loadTabData = useCallback(async () => {
+    const reqSeq = ++tabSeqRef.current;
     setLoadingTab(true);
     setTabError(null);
     try {
@@ -152,6 +159,7 @@ export function NodeDetail({
           api.nodeMetrics(nodeId, { resolution, limit: 120 }),
           api.nodeAlerts(nodeId, { status: 'firing', limit: 50 }),
         ]);
+        if (tabSeqRef.current !== reqSeq) return;
         if (mRes.status === 'fulfilled') setMetrics(mRes.value);
         else setTabError(mRes.reason instanceof Error ? mRes.reason.message : 'Failed to load metrics');
         if (aRes.status === 'fulfilled') setNodeAlerts(aRes.value.alerts);
@@ -160,6 +168,7 @@ export function NodeDetail({
           api.nodeEdgeStats(nodeId),
           api.listPolicies(),
         ]);
+        if (tabSeqRef.current !== reqSeq) return;
         if (sRes.status === 'fulfilled') setEdgeStats(sRes.value);
         else setTabError(sRes.reason instanceof Error ? sRes.reason.message : 'Failed to load edge stats');
         if (pRes.status === 'fulfilled') setClusterPolicies(pRes.value);
@@ -168,6 +177,7 @@ export function NodeDetail({
           api.nodeUnboundSnapshots(nodeId, 50),
           api.listPolicies(),
         ]);
+        if (tabSeqRef.current !== reqSeq) return;
         if (snapsRes.status === 'fulfilled') setSnapshots(snapsRes.value);
         else setTabError(snapsRes.reason instanceof Error ? snapsRes.reason.message : 'Failed to load Unbound snapshots');
         if (pRes.status === 'fulfilled') {
@@ -184,27 +194,47 @@ export function NodeDetail({
         }
       } else if (tab === 'komdigi') {
         const kRes = await api.nodeKomdigiStatus(nodeId);
+        if (tabSeqRef.current !== reqSeq) return;
         setKomdigiState(kRes);
       } else if (tab === 'logs') {
         const [diffRes, logsRes] = await Promise.allSettled([
           api.nodePolicyDiff(nodeId),
           api.listAuditLogs(100),
         ]);
+        if (tabSeqRef.current !== reqSeq) return;
         if (diffRes.status === 'fulfilled') setPolicyDiff(diffRes.value);
         else setTabError(diffRes.reason instanceof Error ? diffRes.reason.message : 'Failed to load policy diff');
         if (logsRes.status === 'fulfilled') setAuditLogs(logsRes.value);
       }
     } catch (err) {
+      if (tabSeqRef.current !== reqSeq) return;
       setTabError(err instanceof Error ? err.message : 'Request failed');
     } finally {
-      setLoadingTab(false);
+      if (tabSeqRef.current === reqSeq) {
+        setLoadingTab(false);
+      }
     }
   }, [nodeId, resolution, tab]);
 
   useEffect(() => {
+    coreSeqRef.current += 1;
+    tabSeqRef.current += 1;
+    setInfo(null);
+    setInfoError(null);
+    setMetrics(null);
+    setNodeAlerts([]);
+    setEdgeStats(null);
+    setKomdigiState(null);
+    setSnapshots([]);
+    setPolicyDiff(null);
+    setClusterPolicies([]);
+    setTabError(null);
     setFeedback(null);
+    setExpandedSnapId(null);
+    setExpandedPolicyKey(null);
+    setUbConfig(DEFAULT_UNBOUND_CONFIG);
     void loadCore();
-  }, [loadCore]);
+  }, [loadCore, nodeId]);
 
   useEffect(() => {
     void loadTabData();
@@ -374,7 +404,7 @@ export function NodeDetail({
   }, [metrics]);
 
   const rrlPolicy = useMemo<RrlConfig | null>(() => {
-    const pol = clusterPolicies.find((p) => p.key === 'rrl_config');
+    const pol = clusterPolicies.find((p) => p.key === 'rrl');
     if (!pol) return null;
     try {
       return JSON.parse(pol.payload_json) as RrlConfig;
@@ -829,7 +859,7 @@ export function NodeDetail({
               <div className="mb-2 flex items-center justify-between">
                 <span className="text-xs font-semibold">{translate(lang, 'node.rrlPolicyTitle')}</span>
                 <StatusBadge variant={rrlPolicy.enabled ? 'ok' : 'neutral'}>
-                  {rrlPolicy.enabled ? 'Enabled' : 'Disabled'}
+                  {translate(lang, rrlPolicy.enabled ? 'node.enabled' : 'node.disabled')}
                 </StatusBadge>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs font-mono-tabular">
@@ -1054,7 +1084,7 @@ export function NodeDetail({
                             <span>{snap.id}</span>
                             {idx === 0 && (
                               <StatusBadge variant="ok" className="ml-1.5">
-                                latest
+                                {translate(lang, 'node.latestBadge')}
                               </StatusBadge>
                             )}
                             {isExpanded && (

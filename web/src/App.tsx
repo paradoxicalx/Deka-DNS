@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, RefreshCw, Server } from 'lucide-react';
 import { api, ApiError, setUnauthorizedHandler } from './lib/api';
 import {
@@ -78,7 +78,7 @@ export function App() {
     persistLang(lang);
   }, [lang]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     persistTheme(theme);
   }, [theme]);
 
@@ -87,7 +87,11 @@ export function App() {
   };
 
   const handleThemeToggle = () => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+    setTheme((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      persistTheme(next);
+      return next;
+    });
   };
 
   const checkSession = useCallback(async () => {

@@ -173,18 +173,32 @@ export function ClusterOverview({
   const { qpsLatencySeries, cacheHitSeries } = useMemo(() => {
     const bucketMap = new Map<
       number,
-      { qps: number; latSum: number; l1Sum: number; ubSum: number; count: number }
+      { qps: number; latSum: number; l1Sum: number; ubSum: number; nodeCount: number }
     >();
 
     for (const m of Object.values(metricsByNode)) {
+      const nodeBuckets = new Map<
+        number,
+        { qpsSum: number; latSum: number; l1Sum: number; ubSum: number; count: number }
+      >();
       for (const pt of m.raw) {
-        const bucket = Math.floor(pt.ts / 10) * 10;
-        const cur = bucketMap.get(bucket) ?? { qps: 0, latSum: 0, l1Sum: 0, ubSum: 0, count: 0 };
-        cur.qps += pt.qps;
+        const bucket = Math.floor(pt.ts / 5) * 5;
+        const cur = nodeBuckets.get(bucket) ?? { qpsSum: 0, latSum: 0, l1Sum: 0, ubSum: 0, count: 0 };
+        cur.qpsSum += pt.qps;
         cur.latSum += pt.avg_latency_ms;
         cur.l1Sum += pt.l1_hit_ratio * 100;
         cur.ubSum += pt.unbound_hit_ratio * 100;
         cur.count += 1;
+        nodeBuckets.set(bucket, cur);
+      }
+
+      for (const [bucket, nb] of nodeBuckets.entries()) {
+        const cur = bucketMap.get(bucket) ?? { qps: 0, latSum: 0, l1Sum: 0, ubSum: 0, nodeCount: 0 };
+        cur.qps += nb.qpsSum / nb.count;
+        cur.latSum += nb.latSum / nb.count;
+        cur.l1Sum += nb.l1Sum / nb.count;
+        cur.ubSum += nb.ubSum / nb.count;
+        cur.nodeCount += 1;
         bucketMap.set(bucket, cur);
       }
     }
@@ -206,7 +220,7 @@ export function ClusterOverview({
                 name: 'Avg Latency (ms)',
                 color: '#f59e0b',
                 yAxisIndex: 1,
-                data: sorted.map(([ts, v]) => [ts, v.count > 0 ? v.latSum / v.count : 0] as [number, number]),
+                data: sorted.map(([ts, v]) => [ts, v.nodeCount > 0 ? v.latSum / v.nodeCount : 0] as [number, number]),
               },
             ],
       cacheHitSeries:
@@ -217,28 +231,30 @@ export function ClusterOverview({
                 name: 'L1 Edge Hit %',
                 color: '#10b981',
                 area: true,
-                data: sorted.map(([ts, v]) => [ts, v.count > 0 ? v.l1Sum / v.count : 0] as [number, number]),
+                data: sorted.map(([ts, v]) => [ts, v.nodeCount > 0 ? v.l1Sum / v.nodeCount : 0] as [number, number]),
               },
               {
                 name: 'Unbound Hit %',
                 color: '#38bdf8',
                 dashed: true,
-                data: sorted.map(([ts, v]) => [ts, v.count > 0 ? v.ubSum / v.count : 0] as [number, number]),
+                data: sorted.map(([ts, v]) => [ts, v.nodeCount > 0 ? v.ubSum / v.nodeCount : 0] as [number, number]),
               },
             ],
     };
   }, [metricsByNode]);
 
   const offlineNodes = useMemo(() => {
+    const peerById = new Map(peers.map((p) => [p.node_id, p]));
     const byId = new Map<string, { node_id: string; name: string; role: string; advertise_addr: string; error: string }>();
     const onlineSet = new Set((overview?.nodes ?? []).map((n) => n.node_id));
 
     for (const u of overview?.unreachable ?? []) {
+      const peer = peerById.get(u.node_id);
       byId.set(u.node_id, {
         node_id: u.node_id,
-        name: u.name || u.node_id,
-        role: '-',
-        advertise_addr: u.advertise_addr,
+        name: u.name || peer?.name || u.node_id,
+        role: peer?.role || '-',
+        advertise_addr: u.advertise_addr || peer?.advertise_addr || '-',
         error: u.error,
       });
     }
@@ -255,6 +271,17 @@ export function ClusterOverview({
     }
     return Array.from(byId.values());
   }, [lang, overview, peers]);
+
+  useEffect(() => {
+    if (!diffModalNodeId) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setDiffModalNodeId(null);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [diffModalNodeId]);
 
   const handleSyncAllPending = async () => {
     if (!canMutate || syncAllBusy) return;
@@ -372,26 +399,41 @@ export function ClusterOverview({
       )}
 
       {/* Feedback Banners */}
-      {syncAllRes && (
-        <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs font-mono-tabular"
-          style={{
-            backgroundColor: 'var(--ok-soft)',
-            borderColor: 'color-mix(in srgb, var(--ok) 35%, transparent)',
-            color: 'var(--ok)',
-          }}
-        >
-          <span>
-            {translate(lang, 'overview.syncAllSuccess')} (v{syncAllRes.target_version}):{' '}
-            {translate(lang, 'overview.syncedLabel')}={syncAllRes.synced.length},{' '}
-            {translate(lang, 'overview.skippedLabel')}={syncAllRes.skipped.length},{' '}
-            {translate(lang, 'overview.unreachableLabel')}={syncAllRes.unreachable.length}
-          </span>
-          <button type="button" onClick={() => setSyncAllRes(null)} className="cursor-pointer">
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
+      {syncAllRes && (() => {
+        const failedSynced = syncAllRes.synced.filter((s) => s.status === 'failed');
+        const okSyncedCount = syncAllRes.synced.length - failedSynced.length;
+        const hasFailures = failedSynced.length > 0;
+        return (
+          <div
+            className="flex flex-wrap items-start justify-between gap-2 rounded border px-3 py-2 text-xs font-mono-tabular"
+            style={{
+              backgroundColor: hasFailures ? 'var(--warn-soft)' : 'var(--ok-soft)',
+              borderColor: hasFailures
+                ? 'color-mix(in srgb, var(--warn) 35%, transparent)'
+                : 'color-mix(in srgb, var(--ok) 35%, transparent)',
+              color: hasFailures ? 'var(--warn)' : 'var(--ok)',
+            }}
+          >
+            <div className="space-y-1">
+              <div>
+                {translate(lang, 'overview.syncAllSuccess')} (v{syncAllRes.target_version}):{' '}
+                {translate(lang, 'overview.syncedLabel')}={okSyncedCount},{' '}
+                {translate(lang, 'overview.failedLabel')}={failedSynced.length},{' '}
+                {translate(lang, 'overview.skippedLabel')}={syncAllRes.skipped.length},{' '}
+                {translate(lang, 'overview.unreachableLabel')}={syncAllRes.unreachable.length}
+              </div>
+              {failedSynced.length > 0 && (
+                <div className="text-[11px]" style={{ color: 'var(--danger)' }}>
+                  {failedSynced.map((f) => `${f.node_id}: ${f.error || 'failed'}`).join(' · ')}
+                </div>
+              )}
+            </div>
+            <button type="button" onClick={() => setSyncAllRes(null)} className="cursor-pointer">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        );
+      })()}
 
       {nodeSyncMsg && (
         <div

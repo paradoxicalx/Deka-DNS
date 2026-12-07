@@ -73,13 +73,18 @@ const RCODE_OPTIONS = ['', 'NOERROR', 'NXDOMAIN', 'REFUSED', 'SERVFAIL'] as cons
 const ACTION_OPTIONS = [
   '',
   'allow',
+  'block',
+  'blocked',
   'block_page_redirect',
   'nx_domain',
   'no_data',
+  'cname_block',
   'cname',
-  'rrl_drop',
+  'override',
+  'refuse',
+  'servfail',
   'rrl_slip',
-  'refused_non_client',
+  'rrl_drop',
   'reverse_auth',
 ] as const;
 
@@ -112,21 +117,27 @@ function isValidIpOrCidr(raw: string): boolean {
 }
 
 function actionVariant(action: string, ruleSource: string): BadgeVariant {
-  const a = action.toLowerCase();
+  const a = action.toLowerCase().trim();
+  const rs = ruleSource.toLowerCase().trim();
   if (
+    a === 'block' ||
+    a === 'blocked' ||
     a === 'block_page_redirect' ||
     a === 'nx_domain' ||
     a === 'no_data' ||
+    a === 'cname_block' ||
     a === 'cname' ||
-    a === 'rrl_drop' ||
-    a === 'refused_non_client' ||
-    ruleSource === 'komdigi_rpz' ||
-    ruleSource === 'custom_blocklist'
+    a === 'refuse' ||
+    a === 'servfail' ||
+    rs === 'custom' ||
+    rs === 'custom_blocklist' ||
+    rs === 'komdigi' ||
+    rs === 'komdigi_rpz'
   ) {
     return 'danger';
   }
-  if (a === 'rrl_slip') return 'warn';
-  if (a === 'reverse_auth') return 'info';
+  if (a === 'rrl_slip' || a === 'rrl_drop') return 'warn';
+  if (a === 'override' || a === 'reverse_auth') return 'info';
   return 'ok';
 }
 
@@ -266,10 +277,6 @@ export function AccessedDomains({
   // Load historical telemetry when range !== 'realtime'
   const fetchHistorical = useCallback(async () => {
     if (range === 'realtime') return;
-    if (appliedFilters.clientIp && !isValidIpOrCidr(appliedFilters.clientIp)) {
-      setDataError(translate(lang, 'explorer.wsInvalidCidr'));
-      return;
-    }
 
     setLoading(true);
     setDataError(null);
@@ -363,7 +370,6 @@ export function AccessedDomains({
     customFrom,
     customTo,
     domainsOffset,
-    lang,
     queriesOffset,
     range,
     scopeNode,
@@ -389,9 +395,11 @@ export function AccessedDomains({
     [appliedFilters, wsMaxPerSec, wsPaused],
   );
 
-  // Keep latest filter in a ref so initial WS connect uses current values and patch updates use send()
+  // Keep latest filter and lang in refs so WS reconnect/open don't tear down on lang toggle
   const initialWsFilterRef = useRef<StreamFilter>(currentStreamFilter);
   initialWsFilterRef.current = currentStreamFilter;
+  const langRef = useRef<Lang>(lang);
+  langRef.current = lang;
 
   // WebSocket lifecycle: connect ONLY in realtime mode; ALWAYS ws.close() on cleanup!
   useEffect(() => {
@@ -407,12 +415,13 @@ export function AccessedDomains({
     const initFilter = initialWsFilterRef.current;
     if (initFilter.client_ip && !isValidIpOrCidr(initFilter.client_ip)) {
       setWsStatus('error');
-      setWsError(translate(lang, 'explorer.wsInvalidCidr'));
+      setWsError(translate(langRef.current, 'explorer.wsInvalidCidr'));
       return;
     }
 
     setWsStatus('connecting');
     setWsError(null);
+    setWsDropped(0);
 
     const url =
       scopeNode === 'cluster'
@@ -426,6 +435,22 @@ export function AccessedDomains({
       if (wsRef.current !== ws) return;
       setWsStatus('open');
       setWsError(null);
+      const latest = initialWsFilterRef.current;
+      if (!latest.client_ip || isValidIpOrCidr(latest.client_ip)) {
+        ws.send(
+          JSON.stringify({
+            domain: latest.domain ?? '',
+            client_ip: latest.client_ip ?? '',
+            subnet_group: latest.subnet_group ?? '',
+            qtype: latest.qtype ?? '',
+            rcode: latest.rcode ?? '',
+            action: latest.action ?? '',
+            only_blocked: Boolean(latest.only_blocked),
+            max_per_sec: latest.max_per_sec ?? 50,
+            paused: Boolean(latest.paused),
+          }),
+        );
+      }
     };
 
     ws.onmessage = (ev) => {
@@ -451,7 +476,7 @@ export function AccessedDomains({
     ws.onerror = () => {
       if (wsRef.current !== ws) return;
       setWsStatus('error');
-      setWsError('WebSocket connection error (check node liveness or filter syntax).');
+      setWsError(translate(langRef.current, 'explorer.wsConnError'));
     };
 
     ws.onclose = (ev) => {
@@ -459,7 +484,9 @@ export function AccessedDomains({
       if (ev.code !== 1000) {
         setWsStatus('closed');
         if (!ev.wasClean) {
-          setWsError(`WebSocket closed (code ${ev.code}${ev.reason ? `: ${ev.reason}` : ''})`);
+          setWsError(
+            `${translate(langRef.current, 'explorer.wsClosedPrefix')} (code ${ev.code}${ev.reason ? `: ${ev.reason}` : ''})`,
+          );
         }
       } else {
         setWsStatus('closed');
@@ -472,7 +499,7 @@ export function AccessedDomains({
       }
       ws.close(1000, 'unmount or scope change');
     };
-  }, [lang, range, scopeNode, wsReconnectTick]);
+  }, [range, scopeNode, wsReconnectTick]);
 
   // Send live StreamFilter patch over open WebSocket on pause/resume or filter changes
   useEffect(() => {
@@ -481,7 +508,7 @@ export function AccessedDomains({
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
 
     if (appliedFilters.clientIp && !isValidIpOrCidr(appliedFilters.clientIp)) {
-      setWsError(translate(lang, 'explorer.wsInvalidCidr'));
+      setWsError(translate(langRef.current, 'explorer.wsInvalidCidr'));
       return;
     }
     setWsError(null);
@@ -498,12 +525,14 @@ export function AccessedDomains({
       paused: wsPaused,
     };
     ws.send(JSON.stringify(patch));
-  }, [appliedFilters, lang, range, wsMaxPerSec, wsPaused]);
+  }, [appliedFilters, range, wsMaxPerSec, wsPaused]);
 
   const handleRangeSelect = (next: RangePreset) => {
     setRange(next);
     setDomainsOffset(0);
     setQueriesOffset(0);
+    setWsError(null);
+    setDataError(null);
     if (next === 'realtime') {
       setTab('live');
     } else if (tab === 'live') {
@@ -513,6 +542,8 @@ export function AccessedDomains({
 
   const handleTabSelect = (nextTab: ExplorerTab) => {
     setTab(nextTab);
+    setWsError(null);
+    setDataError(null);
     if (nextTab === 'live' && range !== 'realtime') {
       setRange('realtime');
     } else if (nextTab !== 'live' && range === 'realtime') {
@@ -522,9 +553,8 @@ export function AccessedDomains({
 
   const handleApplyFilters = (e?: FormEvent) => {
     e?.preventDefault();
-    if (draftFilters.clientIp && !isValidIpOrCidr(draftFilters.clientIp)) {
+    if (range === 'realtime' && draftFilters.clientIp && !isValidIpOrCidr(draftFilters.clientIp)) {
       setWsError(translate(lang, 'explorer.wsInvalidCidr'));
-      setDataError(translate(lang, 'explorer.wsInvalidCidr'));
       return;
     }
     setWsError(null);
@@ -939,7 +969,7 @@ export function AccessedDomains({
                       color: topDomainView === 'accessed' ? 'var(--accent)' : 'var(--text-secondary)',
                     }}
                   >
-                    All
+                    {translate(lang, 'explorer.topAll')}
                   </button>
                   <button
                     type="button"
@@ -950,7 +980,7 @@ export function AccessedDomains({
                       color: topDomainView === 'blocked' ? 'var(--danger)' : 'var(--text-secondary)',
                     }}
                   >
-                    Blocked
+                    {translate(lang, 'explorer.topBlockedTab')}
                   </button>
                 </div>
               </div>
@@ -1131,7 +1161,10 @@ export function AccessedDomains({
             type="text"
             value={draftFilters.clientIp}
             onChange={(e) => setDraftFilters({ ...draftFilters, clientIp: e.target.value })}
-            placeholder={translate(lang, 'explorer.filterClient')}
+            placeholder={translate(
+              lang,
+              range === 'realtime' ? 'explorer.filterClient' : 'explorer.filterClientHist',
+            )}
             className="rounded border px-2 py-1.5 font-mono-tabular outline-none"
             style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           />
@@ -1298,7 +1331,10 @@ export function AccessedDomains({
               </button>
               <button
                 type="button"
-                onClick={() => setLiveRows([])}
+                onClick={() => {
+                  setLiveRows([]);
+                  setWsDropped(0);
+                }}
                 className="inline-flex items-center gap-1 rounded border px-2 py-0.5 cursor-pointer"
                 style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
               >
@@ -1308,7 +1344,10 @@ export function AccessedDomains({
               {(wsStatus === 'closed' || wsStatus === 'error') && (
                 <button
                   type="button"
-                  onClick={() => setWsReconnectTick((t) => t + 1)}
+                  onClick={() => {
+                    setWsDropped(0);
+                    setWsReconnectTick((t) => t + 1);
+                  }}
                   className="inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold cursor-pointer"
                   style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
                 >
@@ -1359,7 +1398,9 @@ export function AccessedDomains({
                 {liveRows.length === 0 ? (
                   <tr>
                     <td colSpan={9} className="px-3 py-6 text-center" style={{ color: 'var(--text-muted)' }}>
-                      {wsStatus === 'open' ? 'Waiting for matching DNS queries...' : translate(lang, 'common.noData')}
+                      {wsStatus === 'open'
+                        ? translate(lang, 'explorer.wsWaiting')
+                        : translate(lang, 'common.noData')}
                     </td>
                   </tr>
                 ) : (

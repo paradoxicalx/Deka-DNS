@@ -800,9 +800,7 @@ func (s *Server) handleClusterTelemetryQuickAction(w http.ResponseWriter, r *htt
 	}
 
 	ctx := r.Context()
-	s.policyMu.Lock()
-	pol, added, targetVer, err := s.applyQuickActionPolicyLocked(ctx, policyKey, domain)
-	s.policyMu.Unlock()
+	pol, added, targetVer, err := s.applyQuickActionPolicy(ctx, policyKey, domain)
 	if err != nil {
 		var statusErr *quickActionStatusError
 		if errors.As(err, &statusErr) {
@@ -851,53 +849,44 @@ func (e *quickActionStatusError) Error() string {
 	return e.msg
 }
 
-func (s *Server) applyQuickActionPolicyLocked(ctx context.Context, policyKey, domain string) (store.ClusterPolicy, bool, int64, error) {
-	existing, err := s.store.GetClusterPolicy(ctx, policyKey)
-	hasExisting := true
-	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) {
-			return store.ClusterPolicy{}, false, 0, err
-		}
-		hasExisting = false
-	}
-
-	maxVer, err := s.store.MaxTargetPolicyVersion(ctx)
-	if err != nil {
-		return store.ClusterPolicy{}, false, 0, err
-	}
-
-	var nextPayload []byte
-	if policyKey == syncer.KeyWhitelist {
-		var domains []string
-		if hasExisting {
-			trimmed := strings.TrimSpace(existing.PayloadJSON)
-			if trimmed != "" && trimmed != "null" {
-				if err := json.Unmarshal([]byte(trimmed), &domains); err != nil {
-					return store.ClusterPolicy{}, false, 0, &quickActionStatusError{
-						status: http.StatusConflict,
-						code:   "INVALID_EXISTING_POLICY",
-						msg:    fmt.Sprintf("existing %s policy is not a JSON string array: %v", policyKey, err),
+func (s *Server) applyQuickActionPolicy(ctx context.Context, policyKey, domain string) (store.ClusterPolicy, bool, int64, error) {
+	added := false
+	pol, err := s.store.ApplyPolicyTransform(ctx, policyKey, s.mgr.SelfID(), func(existing *store.ClusterPolicy) (string, error) {
+		added = false
+		if policyKey == syncer.KeyWhitelist {
+			var domains []string
+			if existing != nil {
+				trimmed := strings.TrimSpace(existing.PayloadJSON)
+				if trimmed != "" && trimmed != "null" {
+					if err := json.Unmarshal([]byte(trimmed), &domains); err != nil {
+						return "", &quickActionStatusError{
+							status: http.StatusConflict,
+							code:   "INVALID_EXISTING_POLICY",
+							msg:    fmt.Sprintf("existing %s policy is not a JSON string array: %v", policyKey, err),
+						}
 					}
 				}
 			}
-		}
-		for _, item := range domains {
-			if norm, ok := normalizeQuickActionDomain(item); ok && norm == domain {
-				return existing, false, maxVer, nil
+			for _, item := range domains {
+				if norm, ok := normalizeQuickActionDomain(item); ok && norm == domain {
+					return "", store.ErrPolicyUnchanged
+				}
 			}
+			domains = append(domains, domain)
+			nextPayload, err := json.Marshal(domains)
+			if err != nil {
+				return "", err
+			}
+			added = true
+			return string(nextPayload), nil
 		}
-		domains = append(domains, domain)
-		nextPayload, err = json.Marshal(domains)
-		if err != nil {
-			return store.ClusterPolicy{}, false, 0, err
-		}
-	} else {
+
 		var rules []edge.CustomBlockRuleSpec
-		if hasExisting {
+		if existing != nil {
 			trimmed := strings.TrimSpace(existing.PayloadJSON)
 			if trimmed != "" && trimmed != "null" {
 				if err := json.Unmarshal([]byte(trimmed), &rules); err != nil {
-					return store.ClusterPolicy{}, false, 0, &quickActionStatusError{
+					return "", &quickActionStatusError{
 						status: http.StatusConflict,
 						code:   "INVALID_EXISTING_POLICY",
 						msg:    fmt.Sprintf("existing %s policy is not a JSON rule array: %v", policyKey, err),
@@ -907,32 +896,28 @@ func (s *Server) applyQuickActionPolicyLocked(ctx context.Context, policyKey, do
 		}
 		for _, item := range rules {
 			if norm, ok := normalizeQuickActionDomain(item.Domain); ok && norm == domain {
-				return existing, false, maxVer, nil
+				return "", store.ErrPolicyUnchanged
 			}
 		}
 		rules = append(rules, edge.CustomBlockRuleSpec{Domain: domain})
-		nextPayload, err = json.Marshal(rules)
+		nextPayload, err := json.Marshal(rules)
 		if err != nil {
-			return store.ClusterPolicy{}, false, 0, err
+			return "", err
 		}
-	}
-
-	lamport, err := s.store.NextLamport(ctx)
+		added = true
+		return string(nextPayload), nil
+	})
 	if err != nil {
 		return store.ClusterPolicy{}, false, 0, err
 	}
-	nextVer := maxVer + 1
-	pol := store.ClusterPolicy{
-		Key:            policyKey,
-		PayloadJSON:    string(nextPayload),
-		Version:        nextVer,
-		UpdatedLamport: lamport,
-		UpdatedBy:      s.mgr.SelfID(),
+	if !added {
+		maxVer, err := s.store.MaxTargetPolicyVersion(ctx)
+		if err != nil {
+			return store.ClusterPolicy{}, false, 0, err
+		}
+		return pol, false, maxVer, nil
 	}
-	if err := s.store.UpsertClusterPolicy(ctx, pol); err != nil {
-		return store.ClusterPolicy{}, false, 0, err
-	}
-	return pol, true, nextVer, nil
+	return pol, true, pol.Version, nil
 }
 
 func (s *Server) callPeerJSONWithQuery(

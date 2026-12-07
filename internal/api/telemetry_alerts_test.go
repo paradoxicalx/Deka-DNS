@@ -1368,3 +1368,189 @@ func waitHubSubscribers(t *testing.T, hub *telemetry.StreamHub, want int) {
 	}
 	t.Fatalf("timed out waiting for %d StreamHub subscribers", want)
 }
+
+func TestTelemetryQuickActionConcurrentWithPolicyPut(t *testing.T) {
+	env := setupTelemetryClusterEnv(t)
+	ctx := env.ctx
+
+	const quickCount = 8
+	const putCount = 6
+
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		versions = make(map[int64]bool, quickCount+putCount)
+		errs     []error
+	)
+
+	// Concurrently add distinct domains via quick-action (whitelist) and update custom_blocklist via PUT.
+	for i := range quickCount {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			payload := fmt.Sprintf(`{"domain":"qa-%d.example.test","action":"whitelist"}`, idx)
+			resp, err := env.op.Post("https://"+env.addr1+"/api/v1/cluster/telemetry/quick-action", "application/json", strings.NewReader(payload))
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs = append(errs, err)
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				errs = append(errs, fmt.Errorf("quick-action %d returned status %d", idx, resp.StatusCode))
+				return
+			}
+			var out QuickActionResponse
+			if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+				errs = append(errs, err)
+				return
+			}
+			if !out.Added {
+				errs = append(errs, fmt.Errorf("quick-action %d expected added=true", idx))
+				return
+			}
+			if versions[out.Policy.Version] {
+				errs = append(errs, fmt.Errorf("duplicate policy version %d from quick-action %d", out.Policy.Version, idx))
+				return
+			}
+			versions[out.Policy.Version] = true
+		}(i)
+	}
+
+	for i := range putCount {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			body := fmt.Sprintf(`[{"domain":"put-block-%d.example.test"}]`, idx)
+			req, _ := http.NewRequest(http.MethodPut, "https://"+env.addr1+"/api/v1/cluster/policies/custom_blocklist", strings.NewReader(body))
+			resp, err := env.admin.Do(req)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs = append(errs, err)
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				errs = append(errs, fmt.Errorf("PUT custom_blocklist %d returned status %d", idx, resp.StatusCode))
+				return
+			}
+			var pol store.ClusterPolicy
+			if err := json.NewDecoder(resp.Body).Decode(&pol); err != nil {
+				errs = append(errs, err)
+				return
+			}
+			if versions[pol.Version] {
+				errs = append(errs, fmt.Errorf("duplicate policy version %d from PUT %d", pol.Version, idx))
+				return
+			}
+			versions[pol.Version] = true
+		}(i)
+	}
+
+	wg.Wait()
+	if len(errs) > 0 {
+		t.Fatalf("concurrent quick-action / PUT errors: %v", errs)
+	}
+
+	total := quickCount + putCount
+	if len(versions) != total {
+		t.Fatalf("expected %d distinct monotonic versions, got %d (%v)", total, len(versions), versions)
+	}
+	for v := int64(1); v <= int64(total); v++ {
+		if !versions[v] {
+			t.Fatalf("missing version %d in %v", v, versions)
+		}
+	}
+
+	pol, err := env.st1.GetClusterPolicy(ctx, syncer.KeyWhitelist)
+	if err != nil {
+		t.Fatalf("GetClusterPolicy(whitelist): %v", err)
+	}
+	var wl []string
+	if err := json.Unmarshal([]byte(pol.PayloadJSON), &wl); err != nil {
+		t.Fatalf("unmarshal whitelist: %v", err)
+	}
+	seen := make(map[string]bool, len(wl))
+	for _, d := range wl {
+		seen[d] = true
+	}
+	if len(wl) != quickCount {
+		t.Fatalf("expected all %d quick-action whitelist domains preserved, got %d (%v)", quickCount, len(wl), wl)
+	}
+	for i := range quickCount {
+		want := fmt.Sprintf("qa-%d.example.test", i)
+		if !seen[want] {
+			t.Fatalf("lost quick-action domain %q from whitelist: %v", want, wl)
+		}
+	}
+
+	// Duplicate quick-action must be a no-op with Added=false and unchanged TargetPolicyVersion.
+	dupResp, err := env.op.Post("https://"+env.addr1+"/api/v1/cluster/telemetry/quick-action", "application/json",
+		strings.NewReader(`{"domain":"qa-0.example.test","action":"whitelist"}`))
+	if err != nil || dupResp.StatusCode != http.StatusOK {
+		t.Fatalf("duplicate quick-action failed: resp=%v err=%v", dupResp, err)
+	}
+	var dupOut QuickActionResponse
+	if err := json.NewDecoder(dupResp.Body).Decode(&dupOut); err != nil {
+		t.Fatal(err)
+	}
+	dupResp.Body.Close()
+	if dupOut.Added || dupOut.TargetPolicyVersion != int64(total) || dupOut.SyncStatus != "pending_sync" {
+		t.Fatalf("unexpected duplicate quick-action response: %+v", dupOut)
+	}
+
+	// Also verify concurrent quick-action + PUT targeting the SAME whitelist key produce strictly distinct versions.
+	var (
+		sameWG   sync.WaitGroup
+		sameMu   sync.Mutex
+		sameVers = make(map[int64]bool, 2)
+		sameErrs []error
+	)
+	sameWG.Add(2)
+	go func() {
+		defer sameWG.Done()
+		resp, err := env.op.Post("https://"+env.addr1+"/api/v1/cluster/telemetry/quick-action", "application/json",
+			strings.NewReader(`{"domain":"qa-same-key.example.test","action":"whitelist"}`))
+		sameMu.Lock()
+		defer sameMu.Unlock()
+		if err != nil {
+			sameErrs = append(sameErrs, err)
+			return
+		}
+		defer resp.Body.Close()
+		var out QuickActionResponse
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			sameErrs = append(sameErrs, err)
+			return
+		}
+		sameVers[out.Policy.Version] = true
+	}()
+	go func() {
+		defer sameWG.Done()
+		req, _ := http.NewRequest(http.MethodPut, "https://"+env.addr1+"/api/v1/cluster/policies/whitelist",
+			strings.NewReader(`["put-same-key.example.test"]`))
+		resp, err := env.admin.Do(req)
+		sameMu.Lock()
+		defer sameMu.Unlock()
+		if err != nil {
+			sameErrs = append(sameErrs, err)
+			return
+		}
+		defer resp.Body.Close()
+		var p store.ClusterPolicy
+		if err := json.NewDecoder(resp.Body).Decode(&p); err != nil {
+			sameErrs = append(sameErrs, err)
+			return
+		}
+		sameVers[p.Version] = true
+	}()
+	sameWG.Wait()
+	if len(sameErrs) > 0 {
+		t.Fatalf("same-key concurrent quick-action/PUT errors: %v", sameErrs)
+	}
+	if len(sameVers) != 2 || !sameVers[int64(total+1)] || !sameVers[int64(total+2)] {
+		t.Fatalf("expected distinct monotonic versions {%d,%d}, got %v", total+1, total+2, sameVers)
+	}
+}

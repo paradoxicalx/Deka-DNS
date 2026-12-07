@@ -48,9 +48,8 @@ type Server struct {
 	trMu       sync.RWMutex
 	transports map[string]*http.Transport
 
-	setupMu  sync.Mutex
-	userMu   sync.Mutex
-	policyMu sync.Mutex
+	setupMu sync.Mutex
+	userMu  sync.Mutex
 
 	dnsSvc       atomic.Pointer[DNSServices]
 	telemetrySvc atomic.Pointer[TelemetryServices]

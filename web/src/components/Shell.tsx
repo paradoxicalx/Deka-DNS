@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { translate, type I18nKey, type Lang, type RouteId } from '../lib/i18n';
-import type { AuthMeResponse, ClusterOverview, LocalInfo, Peer } from '../lib/types';
+import type { AuthMeResponse, ClusterOverview, Peer } from '../lib/types';
 import { HelpTip } from './HelpTip';
 import { StatusBadge, variantForStatus } from './StatusBadge';
 
@@ -148,8 +148,8 @@ export function Shell({
   const sidebarNodes = buildSidebarNodes(overview, peers, nodeQpsMap);
   const onlineCount = overview?.online_nodes ?? sidebarNodes.filter((n) => n.status === 'online').length;
   const totalCount = overview?.total_nodes ?? sidebarNodes.length;
-  const pendingSyncCount = (overview?.nodes ?? ([] as LocalInfo[])).filter(
-    (n) => n.policy_sync_status === 'pending_sync',
+  const pendingSyncCount = sidebarNodes.filter(
+    (n) => n.policySyncStatus === 'pending_sync',
   ).length;
 
   const handleNavClick = (nextRoute: RouteId, nodeId?: string) => {

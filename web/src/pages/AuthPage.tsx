@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Lock, Moon, Server, Shield, Sun, UserCheck } from 'lucide-react';
+import { Info, Lock, Moon, Server, Shield, Sun, UserCheck } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { translate, type Lang } from '../lib/i18n';
 import type { AuthMeResponse } from '../lib/types';
@@ -12,6 +12,7 @@ interface AuthPageProps {
   theme: Theme;
   onLangChange: (lang: Lang) => void;
   onThemeToggle: () => void;
+  onSetupComplete: () => void;
   onAuthenticated: (me: AuthMeResponse) => void;
 }
 
@@ -21,6 +22,7 @@ export function AuthPage({
   theme,
   onLangChange,
   onThemeToggle,
+  onSetupComplete,
   onAuthenticated,
 }: AuthPageProps) {
   const [username, setUsername] = useState(needsSetup ? 'admin' : '');
@@ -28,10 +30,12 @@ export function AuthPage({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setInfoMsg(null);
 
     const trimmedUser = username.trim();
     if (!trimmedUser || !password) {
@@ -53,7 +57,22 @@ export function AuthPage({
     setSubmitting(true);
     try {
       if (needsSetup) {
-        await api.authSetup({ username: trimmedUser, password });
+        try {
+          await api.authSetup({ username: trimmedUser, password });
+          setConfirmPassword('');
+          onSetupComplete();
+        } catch (setupErr) {
+          if (
+            setupErr instanceof ApiError &&
+            (setupErr.status === 409 || setupErr.code === 'ALREADY_INITIALIZED')
+          ) {
+            setConfirmPassword('');
+            onSetupComplete();
+            setInfoMsg(translate(lang, 'auth.setupAlreadyDone'));
+            return;
+          }
+          throw setupErr;
+        }
       }
       const loginRes = await api.authLogin({ username: trimmedUser, password });
       const me = await api.authMe().catch(() => ({
@@ -174,6 +193,21 @@ export function AuthPage({
               </p>
             </div>
           </div>
+
+          {infoMsg && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded border px-3 py-2 text-xs"
+              style={{
+                backgroundColor: 'var(--info-soft)',
+                borderColor: 'color-mix(in srgb, var(--info) 40%, transparent)',
+                color: 'var(--info)',
+              }}
+            >
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{infoMsg}</span>
+            </div>
+          )}
 
           {errorMsg && (
             <div

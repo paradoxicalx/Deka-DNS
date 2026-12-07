@@ -285,6 +285,22 @@ export interface BlockPageConfig {
   custom_css: string;
   custom_html: string;
   https_mode: BlockPageHTTPSMode;
+  default_block_ipv4?: string | null;
+  default_block_ipv6?: string | null;
+  block_ttl?: number;
+}
+
+export type BlockPagePolicyConfig = BlockPageConfig;
+
+export type TelemetrySamplingMode = 'adaptive' | 'full' | 'rollups_only';
+
+export interface TelemetryConfig {
+  mode: TelemetrySamplingMode;
+  raw_max_per_sec: number;
+  raw_retention_hours: number;
+  metrics_raw_hours: number;
+  rollup_retention_days: number;
+  max_db_bytes: number;
 }
 
 export interface UnboundConfig {

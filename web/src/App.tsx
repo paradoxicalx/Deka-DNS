@@ -53,20 +53,13 @@ const ROUTE_LABEL_MAP: Record<Exclude<RouteId, 'node-detail'>, I18nKey> = {
 };
 
 export function App() {
-  const [lang, setLang] = useState<Lang>(() => {
-    const init = getInitialLang();
-    persistLang(init);
-    return init;
-  });
-  const [theme, setTheme] = useState<Theme>(() => {
-    const init = getInitialTheme();
-    persistTheme(init);
-    return init;
-  });
+  const [lang, setLang] = useState<Lang>(getInitialLang);
+  const [theme, setTheme] = useState<Theme>(getInitialTheme);
 
   const [authPhase, setAuthPhase] = useState<'loading' | 'auth' | 'ready'>('loading');
   const [needsSetup, setNeedsSetup] = useState(false);
-  const [authBootError, setAuthBootError] = useState<string | null>(null);
+  const [authBootErrorKey, setAuthBootErrorKey] = useState<I18nKey | null>(null);
+  const [authBootErrorDetail, setAuthBootErrorDetail] = useState<string | null>(null);
   const [user, setUser] = useState<AuthMeResponse | null>(null);
 
   const [route, setRoute] = useState<RouteId>('cluster-overview');
@@ -78,21 +71,25 @@ export function App() {
   const [firingAlertsCount, setFiringAlertsCount] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
 
+  useEffect(() => {
+    persistLang(lang);
+  }, [lang]);
+
+  useEffect(() => {
+    persistTheme(theme);
+  }, [theme]);
+
   const handleLangChange = (next: Lang) => {
     setLang(next);
-    persistLang(next);
   };
 
   const handleThemeToggle = () => {
-    setTheme((prev) => {
-      const next: Theme = prev === 'dark' ? 'light' : 'dark';
-      persistTheme(next);
-      return next;
-    });
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
   const checkSession = useCallback(async () => {
-    setAuthBootError(null);
+    setAuthBootErrorKey(null);
+    setAuthBootErrorDetail(null);
     try {
       const status = await api.authStatus();
       if (status.needs_setup) {
@@ -115,12 +112,14 @@ export function App() {
         throw err;
       }
     } catch (err) {
-      setAuthBootError(
-        err instanceof Error ? err.message : translate(lang, 'auth.errStatusFailed'),
-      );
+      if (err instanceof Error && err.message) {
+        setAuthBootErrorDetail(err.message);
+      } else {
+        setAuthBootErrorKey('auth.errStatusFailed');
+      }
       setAuthPhase('loading');
     }
-  }, [lang]);
+  }, []);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -197,7 +196,10 @@ export function App() {
     setUser(null);
     setOverview(null);
     setPeers([]);
+    setNodeQpsMap({});
     setFiringAlertsCount(0);
+    setRoute('cluster-overview');
+    setSelectedNodeId(null);
     setNeedsSetup(false);
     setAuthPhase('auth');
   };
@@ -208,6 +210,9 @@ export function App() {
       setSelectedNodeId(nodeId);
     }
   };
+
+  const authBootError =
+    authBootErrorDetail ?? (authBootErrorKey ? translate(lang, authBootErrorKey) : null);
 
   if (authPhase === 'loading') {
     return (
@@ -252,6 +257,7 @@ export function App() {
         theme={theme}
         onLangChange={handleLangChange}
         onThemeToggle={handleThemeToggle}
+        onSetupComplete={() => setNeedsSetup(false)}
         onAuthenticated={(me) => {
           setUser(me);
           setNeedsSetup(false);

@@ -14,7 +14,7 @@ export default defineConfig({
     proxy: {
       '/api': {
         target: 'https://127.0.0.1:8443',
-        changeOrigin: true,
+        changeOrigin: false,
         secure: false,
         ws: true,
       },

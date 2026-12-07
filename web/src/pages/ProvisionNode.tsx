@@ -16,7 +16,7 @@ import {
   Terminal,
   Trash2,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { translate, type Lang } from '../lib/i18n';
 import type {
   AuthMeResponse,
@@ -60,6 +60,10 @@ function getTokenStatus(
     return { labelKey: 'provision.tokenExhausted', variant: 'neutral' };
   }
   return { labelKey: 'provision.tokenActive', variant: 'ok' };
+}
+
+function posixShellQuote(val: string): string {
+  return `'${val.replace(/\x00/g, '').replace(/'/g, `'\\''`)}'`;
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -137,13 +141,20 @@ export function ProvisionNode({
   const [jobsLoading, setJobsLoading] = useState(false);
   const [activeJob, setActiveJob] = useState<ProvisionJob | null>(null);
   const [wsState, setWsState] = useState<'idle' | 'connecting' | 'open' | 'polling' | 'closed'>('idle');
-  const [wsReconnectTick, setWsReconnectTick] = useState(0);
+  const [streamTrigger, setStreamTrigger] = useState<{ jobId: string; seq: number; manual: boolean } | null>(null);
   const [autoScroll, setAutoScroll] = useState(true);
 
   const wsRef = useRef<WebSocket | null>(null);
   const terminalRef = useRef<HTMLDivElement | null>(null);
+  const streamSeqRef = useRef(0);
+  const selectJobSeqRef = useRef(0);
   const onRefreshClusterRef = useRef(onRefreshCluster);
   onRefreshClusterRef.current = onRefreshCluster;
+
+  const triggerStream = useCallback((jobId: string, manual: boolean) => {
+    streamSeqRef.current += 1;
+    setStreamTrigger({ jobId, seq: streamSeqRef.current, manual });
+  }, []);
 
   const clearSecretsFromRam = useCallback(() => {
     setPassword('');
@@ -205,23 +216,38 @@ export function ProvisionNode({
   // WebSocket log stream + fallback polling for active job
   const activeJobId = activeJob?.id ?? null;
   useEffect(() => {
-    if (!isAdmin || !activeJobId) {
-      setWsState('idle');
+    if (!isAdmin || !streamTrigger) {
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      setWsState(activeJobId ? 'closed' : 'idle');
       return;
     }
 
+    const targetJobId = streamTrigger.jobId;
     let cancelled = false;
     let pollTimer: number | null = null;
     const streamLines: string[] = [];
 
+    const stopPolling = () => {
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
     const startFallbackPolling = () => {
       if (cancelled || pollTimer !== null) return;
       setWsState('polling');
+      let consecutiveFailures = 0;
+
       const pollOnce = async () => {
         if (cancelled) return;
         try {
-          const latest = await api.getProvisionJob(activeJobId);
+          const latest = await api.getProvisionJob(targetJobId);
           if (cancelled) return;
+          consecutiveFailures = 0;
           setActiveJob(latest);
           setJobs((prev) => {
             const idx = prev.findIndex((j) => j.id === latest.id);
@@ -231,20 +257,27 @@ export function ProvisionNode({
             return copy;
           });
           if (latest.status !== 'running') {
-            if (pollTimer !== null) {
-              window.clearInterval(pollTimer);
-              pollTimer = null;
-            }
+            stopPolling();
             setWsState('closed');
             void loadJobs();
             if (latest.kind === 'provision' && latest.status === 'succeeded') {
               void onRefreshClusterRef.current();
             }
           }
-        } catch {
-          // keep polling while running
+        } catch (err) {
+          if (cancelled) return;
+          consecutiveFailures += 1;
+          const terminalHttp =
+            err instanceof ApiError &&
+            (err.status === 403 || err.status === 404 || err.status === 503);
+          if (terminalHttp || consecutiveFailures >= 3) {
+            stopPolling();
+            setWsState('closed');
+            setSshError(err instanceof Error ? err.message : 'Provisioning job stream polling failed');
+          }
         }
       };
+
       void pollOnce();
       pollTimer = window.setInterval(() => {
         void pollOnce();
@@ -257,7 +290,7 @@ export function ProvisionNode({
     }
 
     setWsState('connecting');
-    const ws = new WebSocket(api.provisionJobWsUrl(activeJobId));
+    const ws = new WebSocket(api.provisionJobWsUrl(targetJobId));
     wsRef.current = ws;
 
     let receivedStatusFrame = false;
@@ -274,7 +307,7 @@ export function ProvisionNode({
         if (msg.type === 'log' && typeof msg.line === 'string') {
           streamLines.push(msg.line);
           const nextLogs = [...streamLines];
-          setActiveJob((prev) => (prev && prev.id === activeJobId ? { ...prev, logs: nextLogs } : prev));
+          setActiveJob((prev) => (prev && prev.id === targetJobId ? { ...prev, logs: nextLogs } : prev));
         } else if (msg.type === 'status') {
           receivedStatusFrame = true;
           if (msg.job) {
@@ -290,7 +323,7 @@ export function ProvisionNode({
               void onRefreshClusterRef.current();
             }
           } else if (msg.status) {
-            setActiveJob((prev) => (prev && prev.id === activeJobId ? { ...prev, status: msg.status! } : prev));
+            setActiveJob((prev) => (prev && prev.id === targetJobId ? { ...prev, status: msg.status! } : prev));
           }
           void loadJobs();
         }
@@ -300,25 +333,26 @@ export function ProvisionNode({
     };
 
     ws.onerror = () => {
-      if (cancelled || wsRef.current !== ws) return;
-      startFallbackPolling();
+      // Wait for onclose so fallback polling is started in a single path without duplicate fetches.
     };
 
     ws.onclose = () => {
       if (cancelled || wsRef.current !== ws) return;
       wsRef.current = null;
       if (receivedStatusFrame) {
+        stopPolling();
         setWsState('closed');
       } else {
         // Check job status via REST in case job is still running or finished right before close.
         void api
-          .getProvisionJob(activeJobId)
+          .getProvisionJob(targetJobId)
           .then((latest) => {
             if (cancelled) return;
             setActiveJob(latest);
             if (latest.status === 'running') {
               startFallbackPolling();
             } else {
+              stopPolling();
               setWsState('closed');
               void loadJobs();
               if (latest.kind === 'provision' && latest.status === 'succeeded') {
@@ -326,9 +360,15 @@ export function ProvisionNode({
               }
             }
           })
-          .catch(() => {
+          .catch((err) => {
             if (!cancelled) {
+              stopPolling();
               setWsState('closed');
+              if (err instanceof ApiError && (err.status === 403 || err.status === 404 || err.status === 503)) {
+                setSshError(err.message);
+              } else {
+                startFallbackPolling();
+              }
             }
           });
       }
@@ -336,22 +376,24 @@ export function ProvisionNode({
 
     return () => {
       cancelled = true;
-      if (pollTimer !== null) {
-        window.clearInterval(pollTimer);
-        pollTimer = null;
-      }
+      stopPolling();
       if (wsRef.current === ws) {
         wsRef.current = null;
       }
       ws.close();
     };
-  }, [activeJobId, isAdmin, loadJobs, wsReconnectTick]);
+  }, [activeJobId, isAdmin, loadJobs, streamTrigger]);
+
+  const activeLogs = activeJob?.logs ?? [];
+  const preflightReverseZones = activeJob?.preflight?.reverse_zone_files ?? [];
+  const preflightWarnings = activeJob?.preflight?.warnings ?? [];
+  const importedReverseZones = activeJob?.result?.imported_reverse_zones ?? [];
 
   // Auto-scroll terminal log output
   useEffect(() => {
     if (!autoScroll || !terminalRef.current) return;
     terminalRef.current.scrollTop = terminalRef.current.scrollHeight;
-  }, [activeJob?.logs, autoScroll]);
+  }, [activeJob?.id, activeLogs.length, autoScroll]);
 
   const handleGenerateToken = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -359,7 +401,7 @@ export function ProvisionNode({
     const ttl = Number.parseInt(ttlSeconds, 10);
     const uses = Number.parseInt(maxUses, 10);
     if (!Number.isFinite(ttl) || ttl <= 0 || !Number.isFinite(uses) || uses <= 0) {
-      setTokensError('TTL seconds and max uses must be positive integers.');
+      setTokensError(translate(lang, 'provision.errTokenParams'));
       return;
     }
     setCreatingToken(true);
@@ -396,9 +438,10 @@ export function ProvisionNode({
       setSshError(translate(lang, 'provision.errHostRequired'));
       return null;
     }
-    const parsedPort = Number.parseInt(port, 10) || 22;
-    if (parsedPort < 1 || parsedPort > 65535) {
-      setSshError('SSH port must be between 1 and 65535.');
+    const trimmedPort = port.trim();
+    const parsedPort = trimmedPort === '' ? 22 : Number(trimmedPort);
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+      setSshError(translate(lang, 'provision.errSshPort'));
       return null;
     }
     const cleanFp = hostKeyFingerprint.trim();
@@ -452,7 +495,11 @@ export function ProvisionNode({
     try {
       const job = await api.provisionPreflight(req);
       setActiveJob(job);
-      setWsReconnectTick((t) => t + 1);
+      if (job.status === 'running') {
+        triggerStream(job.id, false);
+      } else {
+        setStreamTrigger(null);
+      }
       void loadJobs();
     } catch (err) {
       setSshError(err instanceof Error ? err.message : 'Preflight failed to start');
@@ -471,7 +518,11 @@ export function ProvisionNode({
     try {
       const job = await api.provisionStart(req);
       setActiveJob(job);
-      setWsReconnectTick((t) => t + 1);
+      if (job.status === 'running') {
+        triggerStream(job.id, false);
+      } else {
+        setStreamTrigger(null);
+      }
       void loadJobs();
     } catch (err) {
       setSshError(err instanceof Error ? err.message : 'Provisioning failed to start');
@@ -481,17 +532,27 @@ export function ProvisionNode({
   };
 
   const handleSelectJob = async (jobId: string) => {
+    const seq = ++selectJobSeqRef.current;
     try {
       const full = await api.getProvisionJob(jobId);
+      if (selectJobSeqRef.current !== seq) return;
       setActiveJob(full);
-      setWsReconnectTick((t) => t + 1);
+      if (full.status === 'running') {
+        triggerStream(full.id, false);
+      } else {
+        setStreamTrigger(null);
+      }
     } catch (err) {
+      if (selectJobSeqRef.current !== seq) return;
       setSshError(err instanceof Error ? err.message : 'Failed to load job details');
     }
   };
 
+  const quotedToken = createdToken ? posixShellQuote(createdToken.token) : "''";
+  const quotedName = posixShellQuote(snippetNodeName.trim() || 'ns2');
+  const quotedAdv = posixShellQuote(snippetAdvAddr.trim() || '10.10.0.12:8443');
   const cliSnippet = createdToken
-    ? `deka-dns join --token "${createdToken.token}" --name "${snippetNodeName.trim() || 'ns2'}" --advertise "${snippetAdvAddr.trim() || '10.10.0.12:8443'}" --role ${snippetRole}\ndeka-dns serve --name "${snippetNodeName.trim() || 'ns2'}" --advertise "${snippetAdvAddr.trim() || '10.10.0.12:8443'}" --role ${snippetRole}`
+    ? `deka-dns join --token ${quotedToken} --name ${quotedName} --advertise ${quotedAdv} --role ${snippetRole}\ndeka-dns serve --name ${quotedName} --advertise ${quotedAdv} --role ${snippetRole}`
     : '';
 
   const nowSec = Math.floor(Date.now() / 1000);
@@ -1293,7 +1354,7 @@ export function ProvisionNode({
                     {activeJob && (
                       <button
                         type="button"
-                        onClick={() => setWsReconnectTick((t) => t + 1)}
+                        onClick={() => triggerStream(activeJob.id, true)}
                         className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] cursor-pointer"
                         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
                       >
@@ -1336,12 +1397,12 @@ export function ProvisionNode({
                         color: '#d1fae5',
                       }}
                     >
-                      {activeJob.logs.length === 0 ? (
+                      {activeLogs.length === 0 ? (
                         <span style={{ color: '#6b7280' }}>
-                          {activeJob.status === 'running' ? 'Waiting for remote SSH output...' : 'No log lines recorded.'}
+                          {translate(lang, activeJob.status === 'running' ? 'provision.waitingOutput' : 'provision.noLogsRecorded')}
                         </span>
                       ) : (
-                        activeJob.logs.map((line, i) => (
+                        activeLogs.map((line, i) => (
                           <div key={`${i}-${line.slice(0, 16)}`} className="whitespace-pre-wrap break-words">
                             <span className="mr-2 select-none opacity-45">{String(i + 1).padStart(3, '0')}</span>
                             <span>{line}</span>
@@ -1415,22 +1476,22 @@ export function ProvisionNode({
                       <div className="font-semibold" style={{ color: 'var(--warn)' }}>
                         {translate(lang, 'provision.bind9MigrationNote')}
                       </div>
-                      {activeJob.preflight.reverse_zone_files.length > 0 && (
+                      {preflightReverseZones.length > 0 && (
                         <div className="font-mono-tabular" style={{ color: 'var(--text-primary)' }}>
                           {translate(lang, 'provision.reverseZoneFiles')}:{' '}
-                          {activeJob.preflight.reverse_zone_files.join(', ')}
+                          {preflightReverseZones.join(', ')}
                         </div>
                       )}
                     </div>
                   )}
 
-                  {activeJob.preflight.warnings.length > 0 && (
+                  {preflightWarnings.length > 0 && (
                     <div className="space-y-1">
                       <div className="text-[11px] font-semibold" style={{ color: 'var(--warn)' }}>
                         {translate(lang, 'provision.warnings')}
                       </div>
                       <ul className="m-0 pl-4 text-[11.5px] space-y-0.5" style={{ color: 'var(--text-secondary)' }}>
-                        {activeJob.preflight.warnings.map((w, idx) => (
+                        {preflightWarnings.map((w, idx) => (
                           <li key={idx}>{w}</li>
                         ))}
                       </ul>
@@ -1458,7 +1519,7 @@ export function ProvisionNode({
                       <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
                         {translate(lang, 'provision.importedReverseZones')}
                       </div>
-                      <div className="font-semibold mt-0.5">{activeJob.result.imported_reverse_zones.length}</div>
+                      <div className="font-semibold mt-0.5">{importedReverseZones.length}</div>
                     </div>
                     <div className="rounded border p-2" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
                       <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
@@ -1476,13 +1537,13 @@ export function ProvisionNode({
                     </div>
                   )}
 
-                  {activeJob.result.imported_reverse_zones.length > 0 && (
+                  {importedReverseZones.length > 0 && (
                     <div
                       className="rounded border px-3 py-2 text-[11.5px]"
                       style={{ backgroundColor: 'var(--warn-soft)', borderColor: 'color-mix(in srgb, var(--warn) 35%, transparent)', color: 'var(--warn)' }}
                     >
                       {translate(lang, 'provision.importedReverseNote')} (
-                      {activeJob.result.imported_reverse_zones.map((z) => z.zone.zone).join(', ')})
+                      {importedReverseZones.map((z) => z.zone.zone).join(', ')})
                     </div>
                   )}
                 </div>

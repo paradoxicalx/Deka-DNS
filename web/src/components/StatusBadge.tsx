@@ -43,12 +43,14 @@ export function variantForStatus(status: string): BadgeVariant {
     case 'online':
     case 'in_sync':
     case 'succeeded':
+    case 'provisioned':
     case 'resolved':
     case 'ok':
       return 'ok';
     case 'pending_sync':
     case 'warning':
     case 'running':
+    case 'rolled_back':
       return 'warn';
     case 'offline':
     case 'firing':

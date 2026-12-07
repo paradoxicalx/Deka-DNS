@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -80,6 +80,23 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
   const [auditRoleFilter, setAuditRoleFilter] = useState<string>('all');
   const [expandedAuditId, setExpandedAuditId] = useState<string | null>(null);
 
+  const auditLoadSeqRef = useRef(0);
+
+  const closeAddModal = useCallback(() => {
+    setAddModalOpen(false);
+    setNewUsername('');
+    setNewPassword('');
+    setNewConfirmPassword('');
+    setAddError(null);
+  }, []);
+
+  const closeResetModal = useCallback(() => {
+    setResetTarget(null);
+    setResetPassword('');
+    setResetConfirmPassword('');
+    setResetError(null);
+  }, []);
+
   const loadUsers = useCallback(async () => {
     if (!isAdmin) return;
     setUsersLoading(true);
@@ -97,15 +114,20 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
   }, [isAdmin]);
 
   const loadAuditLogs = useCallback(async (limitVal = auditLimit) => {
+    const seq = ++auditLoadSeqRef.current;
     setAuditLoading(true);
     setAuditError(null);
     try {
       const list = await api.listAuditLogs(limitVal);
+      if (auditLoadSeqRef.current !== seq) return;
       setAuditLogs(Array.isArray(list) ? list : []);
     } catch (err) {
+      if (auditLoadSeqRef.current !== seq) return;
       setAuditError(err instanceof Error ? err.message : 'Failed to load audit logs');
     } finally {
-      setAuditLoading(false);
+      if (auditLoadSeqRef.current === seq) {
+        setAuditLoading(false);
+      }
     }
   }, [auditLimit]);
 
@@ -643,7 +665,7 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
               style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
             >
               <span className="text-xs font-bold">{translate(lang, 'users.addModalTitle')}</span>
-              <button type="button" onClick={() => setAddModalOpen(false)} className="cursor-pointer" style={{ color: 'var(--text-muted)' }}>
+              <button type="button" onClick={closeAddModal} className="cursor-pointer" style={{ color: 'var(--text-muted)' }}>
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -721,7 +743,7 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
             <div className="flex items-center justify-end gap-2 border-t px-4 py-2.5" style={{ borderColor: 'var(--border)' }}>
               <button
                 type="button"
-                onClick={() => setAddModalOpen(false)}
+                onClick={closeAddModal}
                 className="rounded border px-3 py-1.5 text-xs font-medium cursor-pointer"
                 style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
               >
@@ -755,7 +777,7 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
               <span className="text-xs font-bold">
                 {translate(lang, 'users.resetModalTitle')}: {resetTarget.username}
               </span>
-              <button type="button" onClick={() => setResetTarget(null)} className="cursor-pointer" style={{ color: 'var(--text-muted)' }}>
+              <button type="button" onClick={closeResetModal} className="cursor-pointer" style={{ color: 'var(--text-muted)' }}>
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -803,7 +825,7 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
             <div className="flex items-center justify-end gap-2 border-t px-4 py-2.5" style={{ borderColor: 'var(--border)' }}>
               <button
                 type="button"
-                onClick={() => setResetTarget(null)}
+                onClick={closeResetModal}
                 className="rounded border px-3 py-1.5 text-xs font-medium cursor-pointer"
                 style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
               >

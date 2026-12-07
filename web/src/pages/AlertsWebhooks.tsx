@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -129,6 +129,14 @@ function isValidHttpUrl(raw: string): boolean {
   }
 }
 
+function isAlertAcked(ev: ClusterAlertEvent): boolean {
+  return (
+    ev.status.toLowerCase() === 'acked' ||
+    ev.acked_at > 0 ||
+    ev.acked_by.trim() !== ''
+  );
+}
+
 export function AlertsWebhooks({
   lang,
   user,
@@ -142,6 +150,7 @@ export function AlertsWebhooks({
 
   // --- Events Tab State ---
   const [events, setEvents] = useState<ClusterAlertEvent[]>([]);
+  const [firingCount, setFiringCount] = useState(0);
   const [unreachable, setUnreachable] = useState<UnreachablePeer[]>([]);
   const [eventsLoading, setEventsLoading] = useState(false);
   const [eventsError, setEventsError] = useState<string | null>(null);
@@ -153,7 +162,6 @@ export function AlertsWebhooks({
   const [ackFeedback, setAckFeedback] = useState<string | null>(null);
 
   // --- Policies State (alert_rules + webhooks) ---
-  const [policies, setPolicies] = useState<ClusterPolicy[]>([]);
   const [rules, setRules] = useState<AlertRulesConfig>(DEFAULT_ALERT_RULES);
   const [rulesVersion, setRulesVersion] = useState(0);
   const [rulesUpdatedBy, setRulesUpdatedBy] = useState('');
@@ -175,29 +183,47 @@ export function AlertsWebhooks({
   // --- Test Webhook State ---
   const [testingTargetId, setTestingTargetId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<WebhookTestResult[] | null>(null);
+  const [testResponseOk, setTestResponseOk] = useState<boolean | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
 
+  const eventsLoadSeqRef = useRef(0);
+
   const loadEvents = useCallback(async () => {
+    const seq = ++eventsLoadSeqRef.current;
     setEventsLoading(true);
     setEventsError(null);
     try {
-      const res = await api.clusterAlerts({
-        status: statusFilter,
-        limit: eventsLimit,
-      });
-      setEvents(Array.isArray(res.alerts) ? res.alerts : []);
+      const queryStatus = statusFilter === 'acked' ? '' : statusFilter;
+      const needsFiringCount = statusFilter === 'resolved' || statusFilter === 'acked';
+      const [res, firingRes] = await Promise.all([
+        api.clusterAlerts({
+          status: queryStatus,
+          limit: eventsLimit,
+        }),
+        needsFiringCount ? api.clusterAlerts({ status: 'firing', limit: 200 }) : Promise.resolve(null),
+      ]);
+      if (eventsLoadSeqRef.current !== seq) return;
+      const list = Array.isArray(res.alerts) ? res.alerts : [];
+      setEvents(list);
       setUnreachable(Array.isArray(res.unreachable) ? res.unreachable : []);
+      if (firingRes) {
+        setFiringCount(Array.isArray(firingRes.alerts) ? firingRes.alerts.length : 0);
+      } else {
+        setFiringCount(list.filter((e) => e.status.toLowerCase() === 'firing').length);
+      }
     } catch (err) {
+      if (eventsLoadSeqRef.current !== seq) return;
       setEventsError(err instanceof Error ? err.message : 'Failed to load cluster alerts');
     } finally {
-      setEventsLoading(false);
+      if (eventsLoadSeqRef.current === seq) {
+        setEventsLoading(false);
+      }
     }
   }, [eventsLimit, statusFilter]);
 
   const loadPolicies = useCallback(async () => {
     try {
       const list = await api.listPolicies();
-      setPolicies(list);
 
       const parsedRules = findAndParsePolicy<Partial<AlertRulesConfig>>(
         list,
@@ -309,9 +335,11 @@ export function AlertsWebhooks({
     if (!canMutate || testingTargetId !== null) return;
     setTestingTargetId(target ? target.id : '__all__');
     setTestResults(null);
+    setTestResponseOk(null);
     setTestError(null);
     try {
       const res = await api.clusterTestWebhook(target ? { target } : {});
+      setTestResponseOk(Boolean(res.ok));
       setTestResults(Array.isArray(res.results) ? res.results : []);
     } catch (err) {
       if (err instanceof ApiError) {
@@ -319,8 +347,10 @@ export function AlertsWebhooks({
         if (details?.results && Array.isArray(details.results)) {
           setTestResults(details.results);
         }
+        setTestResponseOk(false);
         setTestError(`${err.code}: ${err.message}`);
       } else {
+        setTestResponseOk(false);
         setTestError(err instanceof Error ? err.message : 'Webhook test failed');
       }
     } finally {
@@ -379,6 +409,9 @@ export function AlertsWebhooks({
   const filteredEvents = useMemo(() => {
     const q = eventSearch.trim().toLowerCase();
     return events.filter((ev) => {
+      if (statusFilter === 'acked' && !isAlertAcked(ev)) {
+        return false;
+      }
       if (severityFilter !== 'all' && ev.severity.toLowerCase() !== severityFilter) {
         return false;
       }
@@ -390,9 +423,7 @@ export function AlertsWebhooks({
         ev.message.toLowerCase().includes(q)
       );
     });
-  }, [eventSearch, events, severityFilter]);
-
-  void policies;
+  }, [eventSearch, events, severityFilter, statusFilter]);
 
   return (
     <div className="space-y-3">
@@ -408,8 +439,8 @@ export function AlertsWebhooks({
         </div>
 
         <div className="flex items-center gap-2 text-xs font-mono-tabular">
-          <StatusBadge variant={events.some((e) => e.status === 'firing') ? 'danger' : 'ok'} dot>
-            {events.filter((e) => e.status === 'firing').length} {translate(lang, 'status.firing')}
+          <StatusBadge variant={firingCount > 0 ? 'danger' : 'ok'} dot>
+            {firingCount} {translate(lang, 'status.firing')}
           </StatusBadge>
         </div>
       </div>
@@ -631,7 +662,8 @@ export function AlertsWebhooks({
                     </tr>
                   ) : (
                     filteredEvents.map((ev) => {
-                      const acked = ev.status.toLowerCase() === 'acked';
+                      const acked = isAlertAcked(ev);
+                      const isFiring = ev.status.toLowerCase() === 'firing';
                       return (
                         <tr key={`${ev.source_node_id}-${ev.id}`} style={{ borderColor: 'var(--border)' }}>
                           <td className="px-3 py-2">
@@ -639,11 +671,13 @@ export function AlertsWebhooks({
                           </td>
                           <td className="px-3 py-2">
                             <StatusBadge
-                              variant={variantForStatus(ev.status)}
+                              variant={acked && isFiring ? 'info' : variantForStatus(ev.status)}
                               dot
-                              pulse={ev.status.toLowerCase() === 'firing'}
+                              pulse={isFiring && !acked}
                             >
-                              {ev.status}
+                              {acked && isFiring
+                                ? `${ev.status} (${translate(lang, 'status.acked')})`
+                                : ev.status}
                             </StatusBadge>
                           </td>
                           <td className="px-3 py-2 font-semibold">{ev.rule_type}</td>
@@ -973,46 +1007,65 @@ export function AlertsWebhooks({
       {tab === 'webhooks' && (
         <div className="space-y-3">
           {/* Test Results Banner */}
-          {(testResults || testError) && (
-            <div
-              className="rounded border p-3 space-y-2 text-xs"
-              style={{
-                backgroundColor: testError ? 'var(--danger-soft)' : 'var(--ok-soft)',
-                borderColor: testError ? 'var(--danger)' : 'var(--ok)',
-              }}
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-semibold" style={{ color: testError ? 'var(--danger)' : 'var(--ok)' }}>
-                  {translate(lang, 'alerts.testResultsTitle')}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTestResults(null);
-                    setTestError(null);
-                  }}
-                  className="cursor-pointer"
-                >
-                  ✕
-                </button>
-              </div>
-              {testError && <div className="font-mono-tabular" style={{ color: 'var(--danger)' }}>{testError}</div>}
-              {testResults && (
-                <div className="space-y-1 font-mono-tabular">
-                  {testResults.map((r, idx) => (
-                    <div key={`${r.target_id}-${idx}`} className="flex flex-wrap items-center gap-2">
-                      <StatusBadge variant={r.ok ? 'ok' : 'danger'} dot>
-                        {r.ok ? 'OK' : 'FAIL'}
-                      </StatusBadge>
-                      <span className="font-semibold">{r.name || r.target_id}</span>
-                      <span style={{ color: 'var(--text-secondary)' }}>({r.type})</span>
-                      {r.error && <span style={{ color: 'var(--danger)' }}>{r.error}</span>}
-                    </div>
-                  ))}
+          {(testResults || testError) && (() => {
+            const allFailed =
+              Boolean(testError) ||
+              (testResults !== null && testResults.length > 0 && testResults.every((r) => !r.ok));
+            const partialFailed =
+              !allFailed &&
+              (testResponseOk === false || (testResults?.some((r) => !r.ok) ?? false));
+            const bannerBg = allFailed
+              ? 'var(--danger-soft)'
+              : partialFailed
+                ? 'var(--warn-soft)'
+                : 'var(--ok-soft)';
+            const bannerFg = allFailed
+              ? 'var(--danger)'
+              : partialFailed
+                ? 'var(--warn)'
+                : 'var(--ok)';
+            return (
+              <div
+                className="rounded border p-3 space-y-2 text-xs"
+                style={{
+                  backgroundColor: bannerBg,
+                  borderColor: bannerFg,
+                }}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold" style={{ color: bannerFg }}>
+                    {translate(lang, 'alerts.testResultsTitle')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTestResults(null);
+                      setTestResponseOk(null);
+                      setTestError(null);
+                    }}
+                    className="cursor-pointer"
+                  >
+                    ✕
+                  </button>
                 </div>
-              )}
-            </div>
-          )}
+                {testError && <div className="font-mono-tabular" style={{ color: 'var(--danger)' }}>{testError}</div>}
+                {testResults && (
+                  <div className="space-y-1 font-mono-tabular">
+                    {testResults.map((r, idx) => (
+                      <div key={`${r.target_id}-${idx}`} className="flex flex-wrap items-center gap-2">
+                        <StatusBadge variant={r.ok ? 'ok' : 'danger'} dot>
+                          {r.ok ? 'OK' : 'FAIL'}
+                        </StatusBadge>
+                        <span className="font-semibold">{r.name || r.target_id}</span>
+                        <span style={{ color: 'var(--text-secondary)' }}>({r.type})</span>
+                        {r.error && <span style={{ color: 'var(--danger)' }}>{r.error}</span>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="rounded border" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
             <div

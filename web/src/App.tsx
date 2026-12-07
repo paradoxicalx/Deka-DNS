@@ -21,6 +21,10 @@ import { AuthPage } from './pages/AuthPage';
 import { ClusterOverview as ClusterOverviewPage } from './pages/ClusterOverview';
 import { NodeDetail } from './pages/NodeDetail';
 import { AccessedDomains } from './pages/AccessedDomains';
+import { KomdigiBlocklist } from './pages/KomdigiBlocklist';
+import { ClientSubnets } from './pages/ClientSubnets';
+import { ReverseDNS } from './pages/ReverseDNS';
+import { BlockPageEditor } from './pages/BlockPageEditor';
 
 function getInitialTheme(): Theme {
   try {
@@ -318,6 +322,58 @@ export function App() {
         <AccessedDomains
           lang={lang}
           theme={theme}
+          user={user}
+          overview={overview}
+          peers={peers}
+          onNavigate={handleNavigate}
+          onRefreshCluster={refreshClusterState}
+        />
+      );
+    }
+
+    if (route === 'komdigi-rpz') {
+      return (
+        <KomdigiBlocklist
+          lang={lang}
+          user={user}
+          overview={overview}
+          peers={peers}
+          onNavigate={handleNavigate}
+          onRefreshCluster={refreshClusterState}
+        />
+      );
+    }
+
+    if (route === 'client-subnets') {
+      return (
+        <ClientSubnets
+          lang={lang}
+          user={user}
+          overview={overview}
+          peers={peers}
+          onNavigate={handleNavigate}
+          onRefreshCluster={refreshClusterState}
+        />
+      );
+    }
+
+    if (route === 'reverse-dns') {
+      return (
+        <ReverseDNS
+          lang={lang}
+          user={user}
+          overview={overview}
+          peers={peers}
+          onNavigate={handleNavigate}
+          onRefreshCluster={refreshClusterState}
+        />
+      );
+    }
+
+    if (route === 'block-page') {
+      return (
+        <BlockPageEditor
+          lang={lang}
           user={user}
           overview={overview}
           peers={peers}

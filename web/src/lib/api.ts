@@ -372,7 +372,13 @@ export const api = {
       body: req ? JSON.stringify(req) : undefined,
     }),
 
-  // Node-scoped Proxied Endpoints
+  // Local & Node-scoped Proxied Endpoints
+  localKomdigiStatus: (zone?: string) =>
+    request<KomdigiSyncState>(`/api/v1/local/komdigi/status${buildQuery({ zone })}`, { method: 'GET' }),
+
+  localKomdigiSync: () =>
+    request<KomdigiSyncResult>('/api/v1/local/komdigi/sync', { method: 'POST' }),
+
   nodeInfo: (nodeId: string) =>
     request<LocalInfo>(`${nodeBase(nodeId)}/info`, { method: 'GET' }),
 

@@ -238,18 +238,18 @@ export function DomainDrilldown({
     return [
       {
         name: translate(lang, 'explorer.colTotal'),
-        color: '#06b6d4',
+        color: '#0066cc',
         area: true,
         data: data.hourly.map((h) => [h.hour_ts, h.total_count] as [number, number]),
       },
       {
         name: translate(lang, 'explorer.colBlocked'),
-        color: '#ef4444',
+        color: '#c92a2a',
         data: data.hourly.map((h) => [h.hour_ts, h.blocked_count] as [number, number]),
       },
       {
         name: translate(lang, 'explorer.colCacheHit'),
-        color: '#10b981',
+        color: '#1b7f4b',
         data: data.hourly.map((h) => [h.hour_ts, h.cache_hit_count] as [number, number]),
       },
     ];
@@ -274,23 +274,23 @@ export function DomainDrilldown({
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
-      <div className="fixed inset-0 bg-black/55" onClick={onClose} />
+      <div className="fixed inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
       <aside
         role="dialog"
         aria-label={`${translate(lang, 'drilldown.title')}: ${domain}`}
-        className="relative z-10 flex h-full w-full max-w-3xl flex-col border-l shadow-2xl"
-        style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-strong)' }}
+        className="relative z-10 flex h-full w-full max-w-3xl flex-col overflow-hidden rounded-l-[18px] border-l"
+        style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)' }}
       >
         {/* Top Bar */}
         <div
-          className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3"
+          className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         >
           <div className="min-w-0">
-            <div className="text-[10.5px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+            <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
               {translate(lang, 'drilldown.title')}
             </div>
-            <h2 className="m-0 truncate text-sm font-bold font-mono-tabular" style={{ color: 'var(--accent)' }}>
+            <h2 className="font-display m-0 truncate text-[21px] font-semibold tracking-[-0.015em] font-mono-tabular" style={{ color: 'var(--accent)' }}>
               {domain}
             </h2>
           </div>
@@ -300,9 +300,9 @@ export function DomainDrilldown({
               aria-label={translate(lang, 'common.node')}
               value={scopeNode}
               onChange={(e) => setScopeNode(e.target.value)}
-              className="rounded border px-2 py-1 text-xs font-mono-tabular outline-none cursor-pointer"
+              className="rounded-full border px-3.5 py-1.5 text-[12.5px] font-mono-tabular outline-none cursor-pointer"
               style={{
-                backgroundColor: 'var(--bg-surface-2)',
+                backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border)',
                 color: 'var(--text-primary)',
               }}
@@ -321,10 +321,10 @@ export function DomainDrilldown({
                   type="button"
                   disabled={actionBusy !== null}
                   onClick={() => void handleQuickAction('block')}
-                  className="inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs font-semibold transition-opacity disabled:opacity-50 cursor-pointer"
+                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12.5px] font-semibold disabled:opacity-50 cursor-pointer"
                   style={{
                     backgroundColor: 'var(--danger-soft)',
-                    borderColor: 'color-mix(in srgb, var(--danger) 40%, transparent)',
+                    borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
                     color: 'var(--danger)',
                   }}
                 >
@@ -335,10 +335,10 @@ export function DomainDrilldown({
                   type="button"
                   disabled={actionBusy !== null}
                   onClick={() => void handleQuickAction('whitelist')}
-                  className="inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs font-semibold transition-opacity disabled:opacity-50 cursor-pointer"
+                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12.5px] font-semibold disabled:opacity-50 cursor-pointer"
                   style={{
                     backgroundColor: 'var(--ok-soft)',
-                    borderColor: 'color-mix(in srgb, var(--ok) 40%, transparent)',
+                    borderColor: 'color-mix(in srgb, var(--ok) 30%, transparent)',
                     color: 'var(--ok)',
                   }}
                 >
@@ -355,7 +355,7 @@ export function DomainDrilldown({
               type="button"
               onClick={onClose}
               aria-label={translate(lang, 'common.close')}
-              className="rounded border p-1 hover:opacity-80 cursor-pointer"
+              className="apple-pressable rounded-full border p-2 hover:opacity-80 cursor-pointer"
               style={{
                 backgroundColor: 'var(--bg-surface-2)',
                 borderColor: 'var(--border)',
@@ -397,11 +397,11 @@ export function DomainDrilldown({
                     onClose();
                     onNavigateToSync();
                   }}
-                  className="inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
-                  style={{ backgroundColor: 'var(--warn)', color: '#04111a' }}
+                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[12px] font-normal cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
                 >
                   <span>{translate(lang, 'drilldown.goSyncNow')}</span>
-                  <ArrowRight className="h-3 w-3" />
+                  <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               )}
             </div>
@@ -493,14 +493,14 @@ export function DomainDrilldown({
               ].map((kpi) => (
                 <div
                   key={kpi.label}
-                  className="rounded border px-2.5 py-2"
+                  className="rounded-[11px] border px-3.5 py-3"
                   style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
                 >
-                  <div className="text-[10.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                  <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
                     {kpi.label}
                   </div>
                   <div
-                    className="mt-0.5 text-sm font-bold font-mono-tabular"
+                    className="mt-1 text-[17px] font-semibold tracking-[-0.02em] font-mono-tabular"
                     style={{ color: kpi.color ?? 'var(--text-primary)' }}
                   >
                     {kpi.value}

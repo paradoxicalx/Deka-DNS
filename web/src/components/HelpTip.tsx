@@ -56,7 +56,7 @@ export function HelpTip({
           e.stopPropagation();
           setOpen((prev) => !prev);
         }}
-        className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium transition-colors cursor-pointer"
+        className="apple-pressable inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[12px] font-normal cursor-pointer"
         style={{
           color: open ? 'var(--accent)' : 'var(--text-muted)',
           backgroundColor: open ? 'var(--accent-soft)' : 'transparent',
@@ -72,30 +72,30 @@ export function HelpTip({
           role="dialog"
           aria-label={title ?? label}
           onClick={(e) => e.stopPropagation()}
-          className={`absolute top-full z-50 mt-1.5 w-72 rounded border p-2.5 text-xs shadow-lg ${
+          className={`absolute top-full z-50 mt-2 w-80 rounded-[18px] border p-4 text-[13px] ${
             align === 'right' ? 'right-0' : 'left-0'
           }`}
           style={{
-            backgroundColor: 'var(--bg-surface-2)',
-            borderColor: 'var(--border-strong)',
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border)',
             color: 'var(--text-primary)',
           }}
         >
-          <div className="mb-1 flex items-center justify-between gap-2">
-            <span className="font-semibold text-[11px]" style={{ color: 'var(--accent)' }}>
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <span className="font-semibold text-[12px] tracking-[-0.01em]" style={{ color: 'var(--accent)' }}>
               {title ?? label}
             </span>
             <button
               type="button"
               onClick={() => setOpen(false)}
               aria-label={translate(lang, 'common.close')}
-              className="rounded p-0.5 hover:opacity-80 cursor-pointer"
+              className="apple-pressable rounded-full p-1 hover:opacity-80 cursor-pointer"
               style={{ color: 'var(--text-muted)' }}
             >
-              <X className="h-3 w-3" />
+              <X className="h-3.5 w-3.5" />
             </button>
           </div>
-          <p className="m-0 text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+          <p className="m-0 text-[13px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
             {text}
           </p>
         </div>

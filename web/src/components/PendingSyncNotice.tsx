@@ -60,40 +60,40 @@ export function PendingSyncNotice({
   };
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       {(pendingCount > 0 || Boolean(justSavedKey)) && (
         <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded border px-3.5 py-2.5 text-xs"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-[18px] border px-6 py-4 text-[14px]"
           style={{
-            backgroundColor: 'var(--warn-soft)',
-            borderColor: 'color-mix(in srgb, var(--warn) 38%, transparent)',
-            color: 'var(--warn)',
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'color-mix(in srgb, var(--warn) 35%, var(--border))',
+            color: 'var(--text-primary)',
           }}
         >
-          <div className="flex items-start gap-2 min-w-0">
-            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+          <div className="flex items-start gap-3 min-w-0">
+            <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" style={{ color: 'var(--warn)' }} />
             <div className="space-y-0.5">
-              <div className="font-semibold">
+              <div className="font-semibold tracking-[-0.015em]" style={{ color: 'var(--warn)' }}>
                 {justSavedKey
                   ? `${translate(lang, 'policy.savedPending')} (${justSavedKey})`
                   : translate(lang, 'policy.pendingBannerTitle')}
                 {pendingCount > 0 ? ` · ${pendingCount} node(s)` : ''}
               </div>
-              <div className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+              <div className="text-[13px]" style={{ color: 'var(--text-secondary)' }}>
                 {translate(lang, 'policy.pendingBannerDesc')}
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => onNavigate('cluster-overview')}
-              className="rounded border px-2.5 py-1 text-[11.5px] font-medium hover:opacity-85 cursor-pointer"
+              className="apple-pressable rounded-full border px-4 py-2 text-[13px] font-normal cursor-pointer"
               style={{
                 backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border)',
-                color: 'var(--text-primary)',
+                borderColor: 'var(--accent)',
+                color: 'var(--accent)',
               }}
             >
               {translate(lang, 'policy.viewClusterOverview')}
@@ -103,8 +103,8 @@ export function PendingSyncNotice({
                 type="button"
                 disabled={syncing}
                 onClick={() => void handleSyncAll()}
-                className="inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11.5px] font-semibold disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--warn)', color: '#04111a' }}
+                className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[13px] font-normal disabled:opacity-50 cursor-pointer"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
               >
                 {syncing ? (
                   <RefreshCw className="h-3.5 w-3.5 animate-spin" />
@@ -120,10 +120,10 @@ export function PendingSyncNotice({
 
       {syncRes && (
         <div
-          className="flex items-center justify-between gap-2 rounded border px-3.5 py-2 text-xs font-mono-tabular"
+          className="flex items-center justify-between gap-3 rounded-[18px] border px-5 py-3 text-[13px] font-mono-tabular"
           style={{
             backgroundColor: 'var(--ok-soft)',
-            borderColor: 'color-mix(in srgb, var(--ok) 35%, transparent)',
+            borderColor: 'color-mix(in srgb, var(--ok) 28%, transparent)',
             color: 'var(--ok)',
           }}
         >
@@ -136,7 +136,7 @@ export function PendingSyncNotice({
               {syncRes.unreachable.length} {translate(lang, 'overview.unreachableLabel').toLowerCase()}
             </span>
           </div>
-          <button type="button" onClick={() => setSyncRes(null)} className="cursor-pointer">
+          <button type="button" onClick={() => setSyncRes(null)} className="apple-pressable cursor-pointer px-1">
             ✕
           </button>
         </div>
@@ -144,15 +144,15 @@ export function PendingSyncNotice({
 
       {syncErr && (
         <div
-          className="flex items-center justify-between gap-2 rounded border px-3.5 py-2 text-xs font-mono-tabular"
+          className="flex items-center justify-between gap-3 rounded-[18px] border px-5 py-3 text-[13px] font-mono-tabular"
           style={{
             backgroundColor: 'var(--danger-soft)',
-            borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
+            borderColor: 'color-mix(in srgb, var(--danger) 28%, transparent)',
             color: 'var(--danger)',
           }}
         >
           <span>{syncErr}</span>
-          <button type="button" onClick={() => setSyncErr(null)} className="cursor-pointer">
+          <button type="button" onClick={() => setSyncErr(null)} className="apple-pressable cursor-pointer px-1">
             ✕
           </button>
         </div>

@@ -425,31 +425,48 @@ export function AlertsWebhooks({
     });
   }, [eventSearch, events, severityFilter, statusFilter]);
 
+  const inputClass =
+    'w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none transition-colors';
+  const inputStyle = {
+    backgroundColor: 'var(--bg-inset)',
+    borderColor: 'var(--border)',
+    color: 'var(--text-primary)',
+  };
+
   return (
-    <div className="space-y-3">
-      {/* Header */}
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 rounded border px-3.5 py-2.5"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        <div className="flex items-center gap-2">
-          <Bell className="h-4 w-4" style={{ color: 'var(--accent)' }} />
-          <h1 className="m-0 text-sm font-bold">{translate(lang, 'alerts.title')}</h1>
-          <HelpTip lang={lang} text={translate(lang, 'alerts.help')} />
+    <div className="space-y-6">
+      {/* Editorial Header on Canvas */}
+      <header className="flex flex-wrap items-end justify-between gap-4 pt-1">
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex items-center gap-2.5">
+            <Bell className="h-5 w-5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <h1 className="font-display m-0 text-[28px] sm:text-[34px] font-semibold tracking-[-0.022em] leading-[1.12]">
+              {translate(lang, 'alerts.title')}
+            </h1>
+            <HelpTip lang={lang} text={translate(lang, 'alerts.help')} />
+          </div>
+          <p className="m-0 max-w-2xl text-[14px] leading-[1.47]" style={{ color: 'var(--text-muted)' }}>
+            {lang === 'id'
+              ? 'Pemantauan insiden klaster real-time, ambang batas rule peringatan, dan target pengiriman webhook.'
+              : 'Real-time cluster incident monitoring, alert rule thresholds, and webhook delivery targets.'}
+          </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs font-mono-tabular">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {!canMutate && (
+            <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>
+          )}
           <StatusBadge variant={firingCount > 0 ? 'danger' : 'ok'} dot>
             {firingCount} {translate(lang, 'status.firing')}
           </StatusBadge>
         </div>
-      </div>
+      </header>
 
       {!canMutate && (
         <div
-          className="rounded border px-3.5 py-2 text-xs"
+          className="rounded-[18px] border px-6 py-4 text-[14px]"
           style={{
-            backgroundColor: 'var(--bg-surface-2)',
+            backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border)',
             color: 'var(--text-secondary)',
           }}
@@ -471,116 +488,198 @@ export function AlertsWebhooks({
 
       {policyFeedback && (
         <div
-          className="flex items-center justify-between gap-2 rounded border px-3.5 py-2 text-xs font-mono-tabular"
+          className="flex items-center justify-between gap-3 rounded-[18px] border px-6 py-4 text-[14px] font-mono-tabular"
           style={{
             backgroundColor: policyFeedback.kind === 'ok' ? 'var(--ok-soft)' : 'var(--danger-soft)',
-            borderColor: policyFeedback.kind === 'ok' ? 'var(--ok)' : 'var(--danger)',
+            borderColor:
+              policyFeedback.kind === 'ok'
+                ? 'color-mix(in srgb, var(--ok) 30%, transparent)'
+                : 'color-mix(in srgb, var(--danger) 30%, transparent)',
             color: policyFeedback.kind === 'ok' ? 'var(--ok)' : 'var(--danger)',
           }}
         >
-          <span>{policyFeedback.text}</span>
-          <button type="button" onClick={() => setPolicyFeedback(null)} className="cursor-pointer">
-            ✕
+          <div className="flex items-center gap-2.5 min-w-0">
+            {policyFeedback.kind === 'ok' ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+            )}
+            <span className="break-words">{policyFeedback.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPolicyFeedback(null)}
+            className="apple-pressable shrink-0 rounded-full p-1 cursor-pointer"
+          >
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
-      {/* Tabs */}
-      <div
-        className="flex flex-wrap items-center gap-1 rounded border p-1"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        <button
-          type="button"
-          onClick={() => setTab('events')}
-          className="inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
-          style={{
-            backgroundColor: tab === 'events' ? 'var(--accent-soft)' : 'transparent',
-            color: tab === 'events' ? 'var(--accent)' : 'var(--text-secondary)',
-          }}
+      {/* Pill Tab Switcher */}
+      <div className="flex flex-wrap items-center">
+        <div
+          className="inline-flex flex-wrap items-center gap-1 rounded-full border p-1"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         >
-          <Bell className="h-3.5 w-3.5" />
-          <span>{translate(lang, 'alerts.tabEvents')}</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setTab('events')}
+            className="apple-pressable inline-flex items-center gap-2 rounded-full px-4 py-2 text-[14px] cursor-pointer"
+            style={{
+              backgroundColor: tab === 'events' ? 'var(--accent)' : 'transparent',
+              color: tab === 'events' ? 'var(--on-accent)' : 'var(--text-secondary)',
+              fontWeight: tab === 'events' ? 600 : 400,
+            }}
+          >
+            <Bell className="h-4 w-4" />
+            <span>{translate(lang, 'alerts.tabEvents')}</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setTab('rules')}
-          className="inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
-          style={{
-            backgroundColor: tab === 'rules' ? 'var(--accent-soft)' : 'transparent',
-            color: tab === 'rules' ? 'var(--accent)' : 'var(--text-secondary)',
-          }}
-        >
-          <Settings2 className="h-3.5 w-3.5" />
-          <span>{translate(lang, 'alerts.tabRules')}</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setTab('rules')}
+            className="apple-pressable inline-flex items-center gap-2 rounded-full px-4 py-2 text-[14px] cursor-pointer"
+            style={{
+              backgroundColor: tab === 'rules' ? 'var(--accent)' : 'transparent',
+              color: tab === 'rules' ? 'var(--on-accent)' : 'var(--text-secondary)',
+              fontWeight: tab === 'rules' ? 600 : 400,
+            }}
+          >
+            <Settings2 className="h-4 w-4" />
+            <span>{translate(lang, 'alerts.tabRules')}</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setTab('webhooks')}
-          className="inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
-          style={{
-            backgroundColor: tab === 'webhooks' ? 'var(--accent-soft)' : 'transparent',
-            color: tab === 'webhooks' ? 'var(--accent)' : 'var(--text-secondary)',
-          }}
-        >
-          <Webhook className="h-3.5 w-3.5" />
-          <span>{translate(lang, 'alerts.tabWebhooks')} ({webhooks.length})</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setTab('webhooks')}
+            className="apple-pressable inline-flex items-center gap-2 rounded-full px-4 py-2 text-[14px] cursor-pointer"
+            style={{
+              backgroundColor: tab === 'webhooks' ? 'var(--accent)' : 'transparent',
+              color: tab === 'webhooks' ? 'var(--on-accent)' : 'var(--text-secondary)',
+              fontWeight: tab === 'webhooks' ? 600 : 400,
+            }}
+          >
+            <Webhook className="h-4 w-4" />
+            <span>{translate(lang, 'alerts.tabWebhooks')}</span>
+            <span
+              className="rounded-full px-2 py-0.5 text-[11px] font-mono-tabular leading-none"
+              style={{
+                backgroundColor: tab === 'webhooks' ? 'rgba(255, 255, 255, 0.22)' : 'var(--bg-surface-2)',
+                color: tab === 'webhooks' ? 'var(--on-accent)' : 'var(--text-muted)',
+              }}
+            >
+              {webhooks.length}
+            </span>
+          </button>
+        </div>
       </div>
 
       {/* TAB 1: Alert Events */}
       {tab === 'events' && (
-        <div className="space-y-3">
+        <div className="space-y-6">
           {unreachable.length > 0 && (
             <div
-              className="rounded border px-3.5 py-2 text-xs font-mono-tabular"
-              style={{ backgroundColor: 'var(--warn-soft)', borderColor: 'var(--warn)', color: 'var(--warn)' }}
+              className="rounded-[18px] border px-6 py-4 text-[14px] font-mono-tabular"
+              style={{
+                backgroundColor: 'var(--warn-soft)',
+                borderColor: 'color-mix(in srgb, var(--warn) 30%, transparent)',
+                color: 'var(--warn)',
+              }}
             >
-              {translate(lang, 'overview.unreachableTitle')}: {unreachable.map((u) => `${u.name || u.node_id} (${u.error})`).join('; ')}
+              {translate(lang, 'overview.unreachableTitle')}:{' '}
+              {unreachable.map((u) => `${u.name || u.node_id} (${u.error})`).join('; ')}
             </div>
           )}
 
           {ackFeedback && (
             <div
-              className="flex items-center justify-between gap-2 rounded border px-3.5 py-2 text-xs font-mono-tabular"
-              style={{ backgroundColor: 'var(--ok-soft)', borderColor: 'var(--ok)', color: 'var(--ok)' }}
+              className="flex items-center justify-between gap-3 rounded-[18px] border px-6 py-4 text-[14px] font-mono-tabular"
+              style={{
+                backgroundColor: 'var(--ok-soft)',
+                borderColor: 'color-mix(in srgb, var(--ok) 30%, transparent)',
+                color: 'var(--ok)',
+              }}
             >
-              <div className="flex items-center gap-2">
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                <span>{ackFeedback}</span>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span className="break-words">{ackFeedback}</span>
               </div>
-              <button type="button" onClick={() => setAckFeedback(null)} className="cursor-pointer">
-                ✕
+              <button
+                type="button"
+                onClick={() => setAckFeedback(null)}
+                className="apple-pressable shrink-0 rounded-full p-1 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
               </button>
             </div>
           )}
 
           {eventsError && (
             <div
-              className="rounded border px-3.5 py-2 text-xs font-mono-tabular"
-              style={{ backgroundColor: 'var(--danger-soft)', borderColor: 'var(--danger)', color: 'var(--danger)' }}
+              className="flex items-center gap-2.5 rounded-[18px] border px-6 py-4 text-[14px] font-mono-tabular"
+              style={{
+                backgroundColor: 'var(--danger-soft)',
+                borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
+                color: 'var(--danger)',
+              }}
             >
-              {eventsError}
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{eventsError}</span>
             </div>
           )}
 
-          <div className="rounded border" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+          <section
+            className="overflow-hidden rounded-[18px] border"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+          >
             <div
-              className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2"
-              style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+              className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
+              style={{ borderColor: 'var(--divider-soft)' }}
             >
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
+              <div className="flex items-center gap-2.5">
+                <Bell className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
+                <span className="text-[17px] font-semibold tracking-[-0.02em]">
+                  {translate(lang, 'alerts.tabEvents')}
+                </span>
+                <span
+                  className="rounded-full px-2.5 py-0.5 text-[11.5px] font-mono-tabular leading-none"
+                  style={{ backgroundColor: 'var(--bg-surface-2)', color: 'var(--text-muted)' }}
+                >
+                  {filteredEvents.length}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                disabled={eventsLoading}
+                onClick={() => void loadEvents()}
+                className="apple-pressable inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[14px] font-normal hover:opacity-85 disabled:opacity-50 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <RefreshCw className={`h-4 w-4 ${eventsLoading ? 'animate-spin' : ''}`} style={{ color: 'var(--accent)' }} />
+                <span>{translate(lang, 'shell.refresh')}</span>
+              </button>
+            </div>
+
+            <div className="space-y-6 p-6">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="relative flex-1 min-w-56">
+                  <Search
+                    className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2"
+                    style={{ color: 'var(--text-muted)' }}
+                  />
                   <input
                     type="text"
                     value={eventSearch}
                     onChange={(e) => setEventSearch(e.target.value)}
                     placeholder={translate(lang, 'alerts.searchPlaceholder')}
-                    className="w-52 rounded border py-1 pr-2 pl-7 text-xs font-mono-tabular"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    className="h-11 w-full rounded-full border pl-10 pr-4 text-[14px] font-mono-tabular outline-none"
+                    style={inputStyle}
                   />
                 </div>
 
@@ -588,8 +687,8 @@ export function AlertsWebhooks({
                   aria-label="Filter alert status"
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value as '' | 'firing' | 'resolved' | 'acked')}
-                  className="rounded border px-2 py-1 text-xs font-mono-tabular"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className="rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none"
+                  style={inputStyle}
                 >
                   <option value="">{translate(lang, 'alerts.filterStatusAll')}</option>
                   <option value="firing">{translate(lang, 'status.firing')}</option>
@@ -601,8 +700,8 @@ export function AlertsWebhooks({
                   aria-label="Filter alert severity"
                   value={severityFilter}
                   onChange={(e) => setSeverityFilter(e.target.value)}
-                  className="rounded border px-2 py-1 text-xs font-mono-tabular"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className="rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none"
+                  style={inputStyle}
                 >
                   <option value="all">{translate(lang, 'alerts.filterSeverityAll')}</option>
                   <option value="critical">critical</option>
@@ -614,8 +713,8 @@ export function AlertsWebhooks({
                   aria-label="Alert events limit"
                   value={eventsLimit}
                   onChange={(e) => setEventsLimit(Number(e.target.value))}
-                  className="rounded border px-2 py-1 text-xs font-mono-tabular"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className="rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none"
+                  style={inputStyle}
                 >
                   <option value={50}>50</option>
                   <option value={100}>100</option>
@@ -624,99 +723,95 @@ export function AlertsWebhooks({
                 </select>
               </div>
 
-              <button
-                type="button"
-                disabled={eventsLoading}
-                onClick={() => void loadEvents()}
-                className="inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+              <div
+                className="overflow-x-auto rounded-[18px] border"
+                style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
               >
-                <RefreshCw className={`h-3 w-3 ${eventsLoading ? 'animate-spin' : ''}`} />
-                <span>{translate(lang, 'shell.refresh')}</span>
-              </button>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr
-                    className="border-b text-[11px] uppercase"
-                    style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
-                  >
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'alerts.colSeverity')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'alerts.colStatus')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'alerts.colRule')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'alerts.colNode')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'alerts.colMessage')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'alerts.colTriggered')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'alerts.colAck')}</th>
-                    <th className="px-3 py-2 font-semibold text-right">{translate(lang, 'common.actions')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--border)' }}>
-                  {filteredEvents.length === 0 ? (
-                    <tr>
-                      <td colSpan={8} className="px-3 py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                        {eventsLoading ? translate(lang, 'common.loading') : translate(lang, 'common.noData')}
-                      </td>
+                <table className="w-full border-collapse text-left text-[13px]">
+                  <thead>
+                    <tr
+                      className="border-b text-[11.5px] uppercase tracking-[0.04em]"
+                      style={{
+                        backgroundColor: 'var(--bg-surface-2)',
+                        borderColor: 'var(--divider-soft)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      <th className="px-4 py-3 font-semibold">{translate(lang, 'alerts.colSeverity')}</th>
+                      <th className="px-4 py-3 font-semibold">{translate(lang, 'alerts.colStatus')}</th>
+                      <th className="px-4 py-3 font-semibold">{translate(lang, 'alerts.colRule')}</th>
+                      <th className="px-4 py-3 font-semibold">{translate(lang, 'alerts.colNode')}</th>
+                      <th className="px-4 py-3 font-semibold">{translate(lang, 'alerts.colMessage')}</th>
+                      <th className="px-4 py-3 font-semibold">{translate(lang, 'alerts.colTriggered')}</th>
+                      <th className="px-4 py-3 font-semibold">{translate(lang, 'alerts.colAck')}</th>
+                      <th className="px-4 py-3 font-semibold text-right">{translate(lang, 'common.actions')}</th>
                     </tr>
-                  ) : (
-                    filteredEvents.map((ev) => {
-                      const acked = isAlertAcked(ev);
-                      const isFiring = ev.status.toLowerCase() === 'firing';
-                      return (
-                        <tr key={`${ev.source_node_id}-${ev.id}`} style={{ borderColor: 'var(--border)' }}>
-                          <td className="px-3 py-2">
-                            <StatusBadge variant={variantForStatus(ev.severity)}>{ev.severity}</StatusBadge>
-                          </td>
-                          <td className="px-3 py-2">
-                            <StatusBadge
-                              variant={acked && isFiring ? 'info' : variantForStatus(ev.status)}
-                              dot
-                              pulse={isFiring && !acked}
-                            >
-                              {acked && isFiring
-                                ? `${ev.status} (${translate(lang, 'status.acked')})`
-                                : ev.status}
-                            </StatusBadge>
-                          </td>
-                          <td className="px-3 py-2 font-semibold">{ev.rule_type}</td>
-                          <td className="px-3 py-2">{ev.source_node_id || ev.node_id || '-'}</td>
-                          <td className="px-3 py-2 font-sans text-xs">{ev.message}</td>
-                          <td className="px-3 py-2 whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
-                            {formatTs(ev.triggered_at)}
-                          </td>
-                          <td className="px-3 py-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                            {ev.acked_by
-                              ? `Ack: ${ev.acked_by} (${formatTs(ev.acked_at)})`
-                              : ev.resolved_at
-                                ? `Resolved: ${formatTs(ev.resolved_at)}`
-                                : '-'}
-                          </td>
-                          <td className="px-3 py-2 text-right">
-                            <button
-                              type="button"
-                              disabled={!canMutate || acked || ackingId === ev.id}
-                              onClick={() => void handleAckAlert(ev.id)}
-                              className="inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium disabled:opacity-40 cursor-pointer"
-                              style={{
-                                backgroundColor: 'var(--accent-soft)',
-                                borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)',
-                                color: 'var(--accent)',
-                              }}
-                            >
-                              <CheckCircle2 className="h-3 w-3" />
-                              <span>{translate(lang, ackingId === ev.id ? 'alerts.acking' : 'alerts.ackBtn')}</span>
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
+                    {filteredEvents.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="px-4 py-8 text-center text-[14px]" style={{ color: 'var(--text-muted)' }}>
+                          {eventsLoading ? translate(lang, 'common.loading') : translate(lang, 'common.noData')}
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredEvents.map((ev) => {
+                        const acked = isAlertAcked(ev);
+                        const isFiring = ev.status.toLowerCase() === 'firing';
+                        return (
+                          <tr key={`${ev.source_node_id}-${ev.id}`} style={{ borderColor: 'var(--divider-soft)' }}>
+                            <td className="px-4 py-3">
+                              <StatusBadge variant={variantForStatus(ev.severity)}>{ev.severity}</StatusBadge>
+                            </td>
+                            <td className="px-4 py-3">
+                              <StatusBadge
+                                variant={acked && isFiring ? 'info' : variantForStatus(ev.status)}
+                                dot
+                                pulse={isFiring && !acked}
+                              >
+                                {acked && isFiring
+                                  ? `${ev.status} (${translate(lang, 'status.acked')})`
+                                  : ev.status}
+                              </StatusBadge>
+                            </td>
+                            <td className="px-4 py-3 font-semibold">{ev.rule_type}</td>
+                            <td className="px-4 py-3">{ev.source_node_id || ev.node_id || '-'}</td>
+                            <td className="px-4 py-3 font-sans text-[13px]">{ev.message}</td>
+                            <td className="px-4 py-3 whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
+                              {formatTs(ev.triggered_at)}
+                            </td>
+                            <td className="px-4 py-3 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                              {ev.acked_by
+                                ? `Ack: ${ev.acked_by} (${formatTs(ev.acked_at)})`
+                                : ev.resolved_at
+                                  ? `Resolved: ${formatTs(ev.resolved_at)}`
+                                  : '-'}
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <button
+                                type="button"
+                                disabled={!canMutate || acked || ackingId === ev.id}
+                                onClick={() => void handleAckAlert(ev.id)}
+                                className="apple-pressable inline-flex items-center gap-1.5 rounded-[11px] border px-3 py-1.5 text-[12px] font-normal hover:opacity-85 disabled:opacity-40 cursor-pointer"
+                                style={{
+                                  backgroundColor: 'var(--accent-soft)',
+                                  borderColor: 'color-mix(in srgb, var(--accent) 30%, transparent)',
+                                  color: 'var(--accent)',
+                                }}
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                <span>{translate(lang, ackingId === ev.id ? 'alerts.acking' : 'alerts.ackBtn')}</span>
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
+          </section>
         </div>
       )}
 
@@ -724,12 +819,17 @@ export function AlertsWebhooks({
       {tab === 'rules' && (
         <form
           onSubmit={(e) => void handleSaveRules(e)}
-          className="rounded border p-3.5 space-y-3.5"
+          className="overflow-hidden rounded-[18px] border"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5" style={{ borderColor: 'var(--border)' }}>
-            <div className="flex items-center gap-2 text-xs">
-              <span className="font-semibold">{translate(lang, 'alerts.ruleMatrixTitle')}</span>
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
+            style={{ borderColor: 'var(--divider-soft)' }}
+          >
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="text-[17px] font-semibold tracking-[-0.02em]">
+                {translate(lang, 'alerts.ruleMatrixTitle')}
+              </span>
               {rulesVersion > 0 && (
                 <StatusBadge variant="neutral">
                   {translate(lang, 'policy.policyVersion')} v{rulesVersion}
@@ -738,265 +838,297 @@ export function AlertsWebhooks({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 disabled={!canMutate}
                 onClick={() => setRules({ ...DEFAULT_ALERT_RULES })}
-                className="inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs font-medium disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                className="apple-pressable inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[14px] font-normal hover:opacity-85 disabled:opacity-50 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-secondary)',
+                }}
               >
-                <RotateCcw className="h-3.5 w-3.5" />
+                <RotateCcw className="h-4 w-4" />
                 <span>{translate(lang, 'alerts.resetDefaults')}</span>
               </button>
               <button
                 type="submit"
                 disabled={!canMutate || savingRules}
-                className="inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
+                className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
               >
-                {savingRules ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                {savingRules ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                 <span>{translate(lang, savingRules ? 'policy.saving' : 'alerts.saveRules')}</span>
               </button>
             </div>
           </div>
 
-          {/* Global Evaluator Controls */}
-          <div
-            className="grid grid-cols-1 gap-3 rounded border p-3 md:grid-cols-3"
-            style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
-          >
-            <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-              <input
-                type="checkbox"
-                disabled={!canMutate}
-                checked={rules.enabled}
-                onChange={(e) => setRules((prev) => ({ ...prev, enabled: e.target.checked }))}
-              />
-              <span>{translate(lang, 'alerts.rulesEnabled')}</span>
-            </label>
-
-            <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-              <input
-                type="checkbox"
-                disabled={!canMutate}
-                checked={rules.notify_on_resolved}
-                onChange={(e) => setRules((prev) => ({ ...prev, notify_on_resolved: e.target.checked }))}
-              />
-              <span>{translate(lang, 'alerts.notifyOnResolved')}</span>
-            </label>
-
-            <div>
-              <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'alerts.cooldownSeconds')}
+          <div className="space-y-6 p-6">
+            {/* Global Evaluator Controls */}
+            <div
+              className="grid grid-cols-1 gap-4 rounded-[18px] border p-5 md:grid-cols-3"
+              style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+            >
+              <label className="flex items-center gap-2.5 text-[14px] font-normal cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!canMutate}
+                  checked={rules.enabled}
+                  onChange={(e) => setRules((prev) => ({ ...prev, enabled: e.target.checked }))}
+                  className="h-4 w-4 accent-[#0066cc]"
+                />
+                <span>{translate(lang, 'alerts.rulesEnabled')}</span>
               </label>
-              <input
-                type="number"
-                min={1}
-                disabled={!canMutate}
-                value={rules.cooldown_seconds}
-                onChange={(e) =>
-                  setRules((prev) => ({ ...prev, cooldown_seconds: Number(e.target.value) || 0 }))
-                }
-                className="w-full rounded border px-2 py-1 text-xs font-mono-tabular disabled:opacity-50"
-                style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-              />
-            </div>
-          </div>
 
-          {/* 8 Built-in Rules Grid */}
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-            {/* 1. peer_offline */}
-            <div className="rounded border p-3 space-y-2" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold">{translate(lang, 'alerts.rulePeerOffline')}</span>
-                <div className="flex items-center gap-1.5">
-                  <code className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>peer_offline</code>
-                  <StatusBadge variant="danger">critical</StatusBadge>
-                </div>
-              </div>
-              <p className="m-0 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'alerts.rulePeerOfflineDesc')}
-              </p>
+              <label className="flex items-center gap-2.5 text-[14px] font-normal cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!canMutate}
+                  checked={rules.notify_on_resolved}
+                  onChange={(e) => setRules((prev) => ({ ...prev, notify_on_resolved: e.target.checked }))}
+                  className="h-4 w-4 accent-[#0066cc]"
+                />
+                <span>{translate(lang, 'alerts.notifyOnResolved')}</span>
+              </label>
+
               <div>
-                <label className="mb-1 block text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  {translate(lang, 'alerts.rulePeerOfflineThreshold')}
+                <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  {translate(lang, 'alerts.cooldownSeconds')}
                 </label>
                 <input
                   type="number"
                   min={1}
                   disabled={!canMutate}
-                  value={rules.peer_offline_seconds}
+                  value={rules.cooldown_seconds}
                   onChange={(e) =>
-                    setRules((prev) => ({ ...prev, peer_offline_seconds: Number(e.target.value) || 0 }))
+                    setRules((prev) => ({ ...prev, cooldown_seconds: Number(e.target.value) || 0 }))
                   }
-                  className="w-full rounded border px-2 py-1 text-xs font-mono-tabular disabled:opacity-50"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className={`${inputClass} disabled:opacity-50`}
+                  style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                 />
               </div>
             </div>
 
-            {/* 2. edge_down */}
-            <div className="rounded border p-3 space-y-2" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold">{translate(lang, 'alerts.ruleEdgeDown')}</span>
-                <div className="flex items-center gap-1.5">
-                  <code className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>edge_down</code>
-                  <StatusBadge variant="danger">critical</StatusBadge>
+            {/* 8 Built-in Rules Grid */}
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              {/* 1. peer_offline */}
+              <div
+                className="rounded-[18px] border p-5 space-y-3"
+                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[15px] font-semibold">{translate(lang, 'alerts.rulePeerOffline')}</span>
+                  <div className="flex items-center gap-2">
+                    <code className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>peer_offline</code>
+                    <StatusBadge variant="danger">critical</StatusBadge>
+                  </div>
+                </div>
+                <p className="m-0 text-[13.5px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
+                  {translate(lang, 'alerts.rulePeerOfflineDesc')}
+                </p>
+                <div>
+                  <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    {translate(lang, 'alerts.rulePeerOfflineThreshold')}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    disabled={!canMutate}
+                    value={rules.peer_offline_seconds}
+                    onChange={(e) =>
+                      setRules((prev) => ({ ...prev, peer_offline_seconds: Number(e.target.value) || 0 }))
+                    }
+                    className={`${inputClass} disabled:opacity-50`}
+                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
+                  />
                 </div>
               </div>
-              <p className="m-0 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'alerts.ruleEdgeDownDesc')}
-              </p>
-            </div>
 
-            {/* 3. unbound_down */}
-            <div className="rounded border p-3 space-y-2" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold">{translate(lang, 'alerts.ruleUnboundDown')}</span>
-                <div className="flex items-center gap-1.5">
-                  <code className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>unbound_down</code>
-                  <StatusBadge variant="danger">critical</StatusBadge>
+              {/* 2. edge_down */}
+              <div
+                className="rounded-[18px] border p-5 space-y-3"
+                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[15px] font-semibold">{translate(lang, 'alerts.ruleEdgeDown')}</span>
+                  <div className="flex items-center gap-2">
+                    <code className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>edge_down</code>
+                    <StatusBadge variant="danger">critical</StatusBadge>
+                  </div>
                 </div>
+                <p className="m-0 text-[13.5px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
+                  {translate(lang, 'alerts.ruleEdgeDownDesc')}
+                </p>
               </div>
-              <p className="m-0 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'alerts.ruleUnboundDownDesc')}
-              </p>
-            </div>
 
-            {/* 4. komdigi_sync_failed */}
-            <div className="rounded border p-3 space-y-2" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold">{translate(lang, 'alerts.ruleKomdigiFailed')}</span>
-                <div className="flex items-center gap-1.5">
-                  <code className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>komdigi_sync_failed</code>
-                  <StatusBadge variant="danger">critical</StatusBadge>
+              {/* 3. unbound_down */}
+              <div
+                className="rounded-[18px] border p-5 space-y-3"
+                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[15px] font-semibold">{translate(lang, 'alerts.ruleUnboundDown')}</span>
+                  <div className="flex items-center gap-2">
+                    <code className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>unbound_down</code>
+                    <StatusBadge variant="danger">critical</StatusBadge>
+                  </div>
                 </div>
+                <p className="m-0 text-[13.5px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
+                  {translate(lang, 'alerts.ruleUnboundDownDesc')}
+                </p>
               </div>
-              <p className="m-0 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'alerts.ruleKomdigiFailedDesc')}
-              </p>
-            </div>
 
-            {/* 5. komdigi_stale */}
-            <div className="rounded border p-3 space-y-2" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold">{translate(lang, 'alerts.ruleKomdigiStale')}</span>
-                <div className="flex items-center gap-1.5">
-                  <code className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>komdigi_stale</code>
-                  <StatusBadge variant="warn">warning</StatusBadge>
+              {/* 4. komdigi_sync_failed */}
+              <div
+                className="rounded-[18px] border p-5 space-y-3"
+                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[15px] font-semibold">{translate(lang, 'alerts.ruleKomdigiFailed')}</span>
+                  <div className="flex items-center gap-2">
+                    <code className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>komdigi_sync_failed</code>
+                    <StatusBadge variant="danger">critical</StatusBadge>
+                  </div>
                 </div>
+                <p className="m-0 text-[13.5px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
+                  {translate(lang, 'alerts.ruleKomdigiFailedDesc')}
+                </p>
               </div>
-              <p className="m-0 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'alerts.ruleKomdigiStaleDesc')}
-              </p>
-              <div>
-                <label className="mb-1 block text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  {translate(lang, 'alerts.ruleKomdigiStaleThreshold')}
-                </label>
-                <input
-                  type="number"
-                  min={60}
-                  disabled={!canMutate}
-                  value={rules.komdigi_stale_seconds}
-                  onChange={(e) =>
-                    setRules((prev) => ({ ...prev, komdigi_stale_seconds: Number(e.target.value) || 0 }))
-                  }
-                  className="w-full rounded border px-2 py-1 text-xs font-mono-tabular disabled:opacity-50"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                />
-              </div>
-            </div>
 
-            {/* 6. servfail_spike */}
-            <div className="rounded border p-3 space-y-2" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold">{translate(lang, 'alerts.ruleServfailSpike')}</span>
-                <div className="flex items-center gap-1.5">
-                  <code className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>servfail_spike</code>
-                  <StatusBadge variant="warn">warning</StatusBadge>
+              {/* 5. komdigi_stale */}
+              <div
+                className="rounded-[18px] border p-5 space-y-3"
+                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[15px] font-semibold">{translate(lang, 'alerts.ruleKomdigiStale')}</span>
+                  <div className="flex items-center gap-2">
+                    <code className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>komdigi_stale</code>
+                    <StatusBadge variant="warn">warning</StatusBadge>
+                  </div>
+                </div>
+                <p className="m-0 text-[13.5px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
+                  {translate(lang, 'alerts.ruleKomdigiStaleDesc')}
+                </p>
+                <div>
+                  <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    {translate(lang, 'alerts.ruleKomdigiStaleThreshold')}
+                  </label>
+                  <input
+                    type="number"
+                    min={60}
+                    disabled={!canMutate}
+                    value={rules.komdigi_stale_seconds}
+                    onChange={(e) =>
+                      setRules((prev) => ({ ...prev, komdigi_stale_seconds: Number(e.target.value) || 0 }))
+                    }
+                    className={`${inputClass} disabled:opacity-50`}
+                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
+                  />
                 </div>
               </div>
-              <p className="m-0 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'alerts.ruleServfailSpikeDesc')}
-              </p>
-              <div>
-                <label className="mb-1 block text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  {translate(lang, 'alerts.ruleServfailThreshold')}
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  disabled={!canMutate}
-                  value={rules.servfail_spike_threshold}
-                  onChange={(e) =>
-                    setRules((prev) => ({ ...prev, servfail_spike_threshold: Number(e.target.value) || 0 }))
-                  }
-                  className="w-full rounded border px-2 py-1 text-xs font-mono-tabular disabled:opacity-50"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                />
-              </div>
-            </div>
 
-            {/* 7. rrl_drop_spike */}
-            <div className="rounded border p-3 space-y-2" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold">{translate(lang, 'alerts.ruleRrlSpike')}</span>
-                <div className="flex items-center gap-1.5">
-                  <code className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>rrl_drop_spike</code>
-                  <StatusBadge variant="warn">warning</StatusBadge>
+              {/* 6. servfail_spike */}
+              <div
+                className="rounded-[18px] border p-5 space-y-3"
+                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[15px] font-semibold">{translate(lang, 'alerts.ruleServfailSpike')}</span>
+                  <div className="flex items-center gap-2">
+                    <code className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>servfail_spike</code>
+                    <StatusBadge variant="warn">warning</StatusBadge>
+                  </div>
+                </div>
+                <p className="m-0 text-[13.5px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
+                  {translate(lang, 'alerts.ruleServfailSpikeDesc')}
+                </p>
+                <div>
+                  <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    {translate(lang, 'alerts.ruleServfailThreshold')}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    disabled={!canMutate}
+                    value={rules.servfail_spike_threshold}
+                    onChange={(e) =>
+                      setRules((prev) => ({ ...prev, servfail_spike_threshold: Number(e.target.value) || 0 }))
+                    }
+                    className={`${inputClass} disabled:opacity-50`}
+                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
+                  />
                 </div>
               </div>
-              <p className="m-0 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'alerts.ruleRrlSpikeDesc')}
-              </p>
-              <div>
-                <label className="mb-1 block text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  {translate(lang, 'alerts.ruleRrlThreshold')}
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  disabled={!canMutate}
-                  value={rules.rrl_drop_spike_threshold}
-                  onChange={(e) =>
-                    setRules((prev) => ({ ...prev, rrl_drop_spike_threshold: Number(e.target.value) || 0 }))
-                  }
-                  className="w-full rounded border px-2 py-1 text-xs font-mono-tabular disabled:opacity-50"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                />
-              </div>
-            </div>
 
-            {/* 8. disk_high */}
-            <div className="rounded border p-3 space-y-2" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold">{translate(lang, 'alerts.ruleDiskHigh')}</span>
-                <div className="flex items-center gap-1.5">
-                  <code className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>disk_high</code>
-                  <StatusBadge variant="danger">critical</StatusBadge>
+              {/* 7. rrl_drop_spike */}
+              <div
+                className="rounded-[18px] border p-5 space-y-3"
+                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[15px] font-semibold">{translate(lang, 'alerts.ruleRrlSpike')}</span>
+                  <div className="flex items-center gap-2">
+                    <code className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>rrl_drop_spike</code>
+                    <StatusBadge variant="warn">warning</StatusBadge>
+                  </div>
+                </div>
+                <p className="m-0 text-[13.5px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
+                  {translate(lang, 'alerts.ruleRrlSpikeDesc')}
+                </p>
+                <div>
+                  <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    {translate(lang, 'alerts.ruleRrlThreshold')}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    disabled={!canMutate}
+                    value={rules.rrl_drop_spike_threshold}
+                    onChange={(e) =>
+                      setRules((prev) => ({ ...prev, rrl_drop_spike_threshold: Number(e.target.value) || 0 }))
+                    }
+                    className={`${inputClass} disabled:opacity-50`}
+                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
+                  />
                 </div>
               </div>
-              <p className="m-0 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'alerts.ruleDiskHighDesc')}
-              </p>
-              <div>
-                <label className="mb-1 block text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  {translate(lang, 'alerts.ruleDiskThreshold')}
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={100}
-                  step="0.5"
-                  disabled={!canMutate}
-                  value={rules.disk_high_pct}
-                  onChange={(e) =>
-                    setRules((prev) => ({ ...prev, disk_high_pct: Number(e.target.value) || 0 }))
-                  }
-                  className="w-full rounded border px-2 py-1 text-xs font-mono-tabular disabled:opacity-50"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                />
+
+              {/* 8. disk_high */}
+              <div
+                className="rounded-[18px] border p-5 space-y-3"
+                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[15px] font-semibold">{translate(lang, 'alerts.ruleDiskHigh')}</span>
+                  <div className="flex items-center gap-2">
+                    <code className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>disk_high</code>
+                    <StatusBadge variant="danger">critical</StatusBadge>
+                  </div>
+                </div>
+                <p className="m-0 text-[13.5px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
+                  {translate(lang, 'alerts.ruleDiskHighDesc')}
+                </p>
+                <div>
+                  <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    {translate(lang, 'alerts.ruleDiskThreshold')}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    step="0.5"
+                    disabled={!canMutate}
+                    value={rules.disk_high_pct}
+                    onChange={(e) =>
+                      setRules((prev) => ({ ...prev, disk_high_pct: Number(e.target.value) || 0 }))
+                    }
+                    className={`${inputClass} disabled:opacity-50`}
+                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
+                  />
+                </div>
               </div>
             </div>
           </div>
@@ -1005,7 +1137,7 @@ export function AlertsWebhooks({
 
       {/* TAB 3: Webhook Targets */}
       {tab === 'webhooks' && (
-        <div className="space-y-3">
+        <div className="space-y-6">
           {/* Test Results Banner */}
           {(testResults || testError) && (() => {
             const allFailed =
@@ -1026,13 +1158,13 @@ export function AlertsWebhooks({
                 : 'var(--ok)';
             return (
               <div
-                className="rounded border p-3 space-y-2 text-xs"
+                className="rounded-[18px] border p-5 space-y-3 text-[14px]"
                 style={{
                   backgroundColor: bannerBg,
-                  borderColor: bannerFg,
+                  borderColor: `color-mix(in srgb, ${bannerFg} 30%, transparent)`,
                 }}
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-3">
                   <span className="font-semibold" style={{ color: bannerFg }}>
                     {translate(lang, 'alerts.testResultsTitle')}
                   </span>
@@ -1043,14 +1175,15 @@ export function AlertsWebhooks({
                       setTestResponseOk(null);
                       setTestError(null);
                     }}
-                    className="cursor-pointer"
+                    className="apple-pressable shrink-0 rounded-full p-1 cursor-pointer"
+                    style={{ color: bannerFg }}
                   >
-                    ✕
+                    <X className="h-4 w-4" />
                   </button>
                 </div>
-                {testError && <div className="font-mono-tabular" style={{ color: 'var(--danger)' }}>{testError}</div>}
+                {testError && <div className="font-mono-tabular text-[13px]" style={{ color: 'var(--danger)' }}>{testError}</div>}
                 {testResults && (
-                  <div className="space-y-1 font-mono-tabular">
+                  <div className="space-y-2 font-mono-tabular text-[13px]">
                     {testResults.map((r, idx) => (
                       <div key={`${r.target_id}-${idx}`} className="flex flex-wrap items-center gap-2">
                         <StatusBadge variant={r.ok ? 'ok' : 'danger'} dot>
@@ -1067,14 +1200,23 @@ export function AlertsWebhooks({
             );
           })()}
 
-          <div className="rounded border" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+          <section
+            className="overflow-hidden rounded-[18px] border"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+          >
             <div
-              className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2"
-              style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+              className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
+              style={{ borderColor: 'var(--divider-soft)' }}
             >
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold">
-                  {translate(lang, 'alerts.webhooksTitle')} ({webhooks.length})
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="text-[17px] font-semibold tracking-[-0.02em]">
+                  {translate(lang, 'alerts.webhooksTitle')}
+                </span>
+                <span
+                  className="rounded-full px-2.5 py-0.5 text-[11.5px] font-mono-tabular leading-none"
+                  style={{ backgroundColor: 'var(--bg-surface-2)', color: 'var(--text-muted)' }}
+                >
+                  {webhooks.length}
                 </span>
                 {webhooksVersion > 0 && (
                   <StatusBadge variant="neutral">
@@ -1084,15 +1226,19 @@ export function AlertsWebhooks({
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
                   disabled={!canMutate || testingTargetId !== null}
                   onClick={() => void handleTestWebhook()}
-                  className="inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11.5px] font-medium disabled:opacity-50 cursor-pointer"
-                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className="apple-pressable inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[14px] font-normal hover:opacity-85 disabled:opacity-50 cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-primary)',
+                  }}
                 >
-                  <Send className="h-3 w-3" />
+                  <Send className="h-4 w-4" style={{ color: 'var(--accent)' }} />
                   <span>{translate(lang, 'alerts.testAllBtn')}</span>
                 </button>
 
@@ -1100,10 +1246,10 @@ export function AlertsWebhooks({
                   type="button"
                   disabled={!canMutate}
                   onClick={openNewWebhookModal}
-                  className="inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11.5px] font-medium disabled:opacity-50 cursor-pointer"
-                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="h-4 w-4" />
                   <span>{translate(lang, 'alerts.addWebhookBtn')}</span>
                 </button>
 
@@ -1111,164 +1257,180 @@ export function AlertsWebhooks({
                   type="button"
                   disabled={!canMutate || savingWebhooks}
                   onClick={() => void handleSaveWebhooks()}
-                  className="inline-flex items-center gap-1.5 rounded px-3 py-1 text-[11.5px] font-semibold disabled:opacity-50 cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
+                  className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
                 >
-                  {savingWebhooks ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                  {savingWebhooks ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                   <span>{translate(lang, savingWebhooks ? 'policy.saving' : 'alerts.saveWebhooks')}</span>
                 </button>
               </div>
             </div>
 
             {webhooks.length === 0 ? (
-              <div className="p-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+              <div className="p-8 text-center text-[14px]" style={{ color: 'var(--text-muted)' }}>
                 {translate(lang, 'alerts.noWebhooks')}
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead>
-                    <tr
-                      className="border-b text-[11px] uppercase"
-                      style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
-                    >
-                      <th className="px-3 py-2 font-semibold">{translate(lang, 'alerts.webhookName')}</th>
-                      <th className="px-3 py-2 font-semibold">{translate(lang, 'alerts.webhookType')}</th>
-                      <th className="px-3 py-2 font-semibold">URL / Chat ID</th>
-                      <th className="px-3 py-2 font-semibold">{translate(lang, 'alerts.webhookMinSeverity')}</th>
-                      <th className="px-3 py-2 font-semibold">{translate(lang, 'alerts.webhookEnabled')}</th>
-                      <th className="px-3 py-2 font-semibold text-right">{translate(lang, 'common.actions')}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--border)' }}>
-                    {webhooks.map((wh) => (
-                      <tr key={wh.id} style={{ borderColor: 'var(--border)' }}>
-                        <td className="px-3 py-2 font-semibold">
-                          <div>{wh.name}</div>
-                          <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                            {wh.id}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2">
-                          <StatusBadge variant="info">{wh.type}</StatusBadge>
-                        </td>
-                        <td className="px-3 py-2 max-w-xs break-all">
-                          <div>{wh.url}</div>
-                          {wh.type === 'telegram' && wh.telegram_chat_id && (
-                            <div className="text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
-                              chat_id: {wh.telegram_chat_id}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-3 py-2">
-                          <StatusBadge variant={variantForStatus(wh.min_severity)}>{wh.min_severity}</StatusBadge>
-                        </td>
-                        <td className="px-3 py-2">
-                          <input
-                            type="checkbox"
-                            aria-label={`Enable ${wh.name}`}
-                            disabled={!canMutate}
-                            checked={wh.enabled}
-                            onChange={(e) =>
-                              setWebhooks((prev) =>
-                                prev.map((item) =>
-                                  item.id === wh.id ? { ...item, enabled: e.target.checked } : item,
-                                ),
-                              )
-                            }
-                          />
-                        </td>
-                        <td className="px-3 py-2 text-right">
-                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              disabled={!canMutate || testingTargetId !== null}
-                              onClick={() => void handleTestWebhook(wh)}
-                              className="inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium disabled:opacity-50 cursor-pointer"
-                              style={{
-                                backgroundColor: 'var(--accent-soft)',
-                                borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)',
-                                color: 'var(--accent)',
-                              }}
-                            >
-                              <Send className="h-3 w-3" />
-                              <span>{translate(lang, testingTargetId === wh.id ? 'alerts.testing' : 'alerts.testBtn')}</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              disabled={!canMutate}
-                              onClick={() => openEditWebhookModal(wh)}
-                              className="inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium disabled:opacity-50 cursor-pointer"
-                              style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                            >
-                              <Edit3 className="h-3 w-3" />
-                              <span>{translate(lang, 'alerts.editWebhook')}</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              disabled={!canMutate}
-                              onClick={() => setWebhooks((prev) => prev.filter((item) => item.id !== wh.id))}
-                              className="inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium disabled:opacity-50 cursor-pointer"
-                              style={{
-                                backgroundColor: 'var(--danger-soft)',
-                                borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
-                                color: 'var(--danger)',
-                              }}
-                            >
-                              <Trash2 className="h-3 w-3" />
-                              <span>{translate(lang, 'common.delete')}</span>
-                            </button>
-                          </div>
-                        </td>
+              <div className="p-6">
+                <div
+                  className="overflow-x-auto rounded-[18px] border"
+                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
+                >
+                  <table className="w-full border-collapse text-left text-[13px]">
+                    <thead>
+                      <tr
+                        className="border-b text-[11.5px] uppercase tracking-[0.04em]"
+                        style={{
+                          backgroundColor: 'var(--bg-surface-2)',
+                          borderColor: 'var(--divider-soft)',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        <th className="px-4 py-3 font-semibold">{translate(lang, 'alerts.webhookName')}</th>
+                        <th className="px-4 py-3 font-semibold">{translate(lang, 'alerts.webhookType')}</th>
+                        <th className="px-4 py-3 font-semibold">URL / Chat ID</th>
+                        <th className="px-4 py-3 font-semibold">{translate(lang, 'alerts.webhookMinSeverity')}</th>
+                        <th className="px-4 py-3 font-semibold">{translate(lang, 'alerts.webhookEnabled')}</th>
+                        <th className="px-4 py-3 font-semibold text-right">{translate(lang, 'common.actions')}</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
+                      {webhooks.map((wh) => (
+                        <tr key={wh.id} style={{ borderColor: 'var(--divider-soft)' }}>
+                          <td className="px-4 py-3 font-semibold">
+                            <div>{wh.name}</div>
+                            <div className="text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                              {wh.id}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <StatusBadge variant="info">{wh.type}</StatusBadge>
+                          </td>
+                          <td className="px-4 py-3 max-w-xs break-all">
+                            <div>{wh.url}</div>
+                            {wh.type === 'telegram' && wh.telegram_chat_id && (
+                              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                                chat_id: {wh.telegram_chat_id}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <StatusBadge variant={variantForStatus(wh.min_severity)}>{wh.min_severity}</StatusBadge>
+                          </td>
+                          <td className="px-4 py-3">
+                            <input
+                              type="checkbox"
+                              aria-label={`Enable ${wh.name}`}
+                              disabled={!canMutate}
+                              checked={wh.enabled}
+                              onChange={(e) =>
+                                setWebhooks((prev) =>
+                                  prev.map((item) =>
+                                    item.id === wh.id ? { ...item, enabled: e.target.checked } : item,
+                                  ),
+                                )
+                              }
+                              className="h-4 w-4 accent-[#0066cc]"
+                            />
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={!canMutate || testingTargetId !== null}
+                                onClick={() => void handleTestWebhook(wh)}
+                                className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[12px] font-normal disabled:opacity-50 cursor-pointer"
+                                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
+                              >
+                                <Send className="h-3.5 w-3.5" />
+                                <span>{translate(lang, testingTargetId === wh.id ? 'alerts.testing' : 'alerts.testBtn')}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={!canMutate}
+                                onClick={() => openEditWebhookModal(wh)}
+                                className="apple-pressable inline-flex items-center gap-1.5 rounded-[11px] border px-3 py-1.5 text-[12px] font-normal hover:opacity-85 disabled:opacity-50 cursor-pointer"
+                                style={{
+                                  backgroundColor: 'var(--bg-surface-2)',
+                                  borderColor: 'var(--divider-soft)',
+                                  color: 'var(--text-secondary)',
+                                }}
+                              >
+                                <Edit3 className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                                <span>{translate(lang, 'alerts.editWebhook')}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={!canMutate}
+                                onClick={() => setWebhooks((prev) => prev.filter((item) => item.id !== wh.id))}
+                                className="apple-pressable inline-flex items-center gap-1.5 rounded-[11px] border px-3 py-1.5 text-[12px] font-normal hover:opacity-85 disabled:opacity-50 cursor-pointer"
+                                style={{
+                                  backgroundColor: 'var(--danger-soft)',
+                                  borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
+                                  color: 'var(--danger)',
+                                }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>{translate(lang, 'common.delete')}</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
-          </div>
+          </section>
         </div>
       )}
 
       {/* Webhook Add / Edit Modal */}
       {editingWebhook && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
           <form
             onSubmit={handleApplyWebhookModal}
-            className="w-full max-w-lg rounded border shadow-xl"
+            className="w-full max-w-lg overflow-hidden rounded-[18px] border"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
           >
             <div
-              className="flex items-center justify-between border-b px-4 py-2.5"
-              style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+              className="flex items-center justify-between border-b px-6 py-4"
+              style={{ borderColor: 'var(--divider-soft)' }}
             >
-              <span className="text-xs font-bold">{translate(lang, 'alerts.webhookModalTitle')}</span>
+              <span className="text-[17px] font-semibold tracking-[-0.02em]">
+                {translate(lang, 'alerts.webhookModalTitle')}
+              </span>
               <button
                 type="button"
                 onClick={() => setEditingWebhook(null)}
-                className="cursor-pointer"
+                className="apple-pressable rounded-full p-1.5 hover:opacity-80 cursor-pointer"
                 style={{ color: 'var(--text-muted)' }}
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="space-y-3 p-4">
+            <div className="space-y-4 p-6">
               {whError && (
                 <div
-                  className="flex items-start gap-2 rounded border px-3 py-2 text-xs font-mono-tabular"
-                  style={{ backgroundColor: 'var(--danger-soft)', borderColor: 'var(--danger)', color: 'var(--danger)' }}
+                  className="flex items-start gap-2.5 rounded-[11px] border px-3.5 py-2.5 text-[13px] font-mono-tabular"
+                  style={{
+                    backgroundColor: 'var(--danger-soft)',
+                    borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
+                    color: 'var(--danger)',
+                  }}
                 >
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
                   <span>{whError}</span>
                 </div>
               )}
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     {translate(lang, 'alerts.webhookName')} *
                   </label>
                   <input
@@ -1277,13 +1439,13 @@ export function AlertsWebhooks({
                     value={editingWebhook.name}
                     onChange={(e) => setEditingWebhook({ ...editingWebhook, name: e.target.value })}
                     placeholder="NOC Alerting"
-                    className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    className={inputClass}
+                    style={inputStyle}
                   />
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     {translate(lang, 'alerts.webhookType')}
                   </label>
                   <select
@@ -1291,8 +1453,8 @@ export function AlertsWebhooks({
                     onChange={(e) =>
                       setEditingWebhook({ ...editingWebhook, type: e.target.value as WebhookType })
                     }
-                    className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    className={inputClass}
+                    style={inputStyle}
                   >
                     <option value="generic_json">generic_json</option>
                     <option value="discord">discord</option>
@@ -1303,7 +1465,7 @@ export function AlertsWebhooks({
               </div>
 
               <div>
-                <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   {translate(lang, 'alerts.webhookUrl')} *
                 </label>
                 <input
@@ -1315,17 +1477,17 @@ export function AlertsWebhooks({
                       ? 'https://api.telegram.org/bot<TOKEN>/sendMessage'
                       : 'https://hooks.example.com/alerts'
                   }
-                  className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className={inputClass}
+                  style={inputStyle}
                 />
-                <p className="mt-1 mb-0 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                <p className="mt-1.5 mb-0 text-[12px]" style={{ color: 'var(--text-muted)' }}>
                   {translate(lang, 'alerts.webhookUrlHint')}
                 </p>
               </div>
 
               {editingWebhook.type === 'telegram' && (
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     {translate(lang, 'alerts.webhookTelegramChatId')} *
                   </label>
                   <input
@@ -1335,15 +1497,15 @@ export function AlertsWebhooks({
                       setEditingWebhook({ ...editingWebhook, telegram_chat_id: e.target.value })
                     }
                     placeholder="-1001234567890"
-                    className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    className={inputClass}
+                    style={inputStyle}
                   />
                 </div>
               )}
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     {translate(lang, 'alerts.webhookMinSeverity')}
                   </label>
                   <select
@@ -1351,8 +1513,8 @@ export function AlertsWebhooks({
                     onChange={(e) =>
                       setEditingWebhook({ ...editingWebhook, min_severity: e.target.value })
                     }
-                    className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    className={inputClass}
+                    style={inputStyle}
                   >
                     <option value="info">info</option>
                     <option value="warning">warning</option>
@@ -1360,14 +1522,15 @@ export function AlertsWebhooks({
                   </select>
                 </div>
 
-                <div className="flex items-end pb-1.5">
-                  <label className="flex items-center gap-2 text-xs cursor-pointer">
+                <div className="flex items-end pb-2">
+                  <label className="flex items-center gap-2.5 text-[14px] font-normal cursor-pointer">
                     <input
                       type="checkbox"
                       checked={editingWebhook.enabled}
                       onChange={(e) =>
                         setEditingWebhook({ ...editingWebhook, enabled: e.target.checked })
                       }
+                      className="h-4 w-4 accent-[#0066cc]"
                     />
                     <span>{translate(lang, 'alerts.webhookEnabled')}</span>
                   </label>
@@ -1375,19 +1538,26 @@ export function AlertsWebhooks({
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t px-4 py-2.5" style={{ borderColor: 'var(--border)' }}>
+            <div
+              className="flex items-center justify-end gap-2.5 border-t px-6 py-4"
+              style={{ borderColor: 'var(--divider-soft)' }}
+            >
               <button
                 type="button"
                 onClick={() => setEditingWebhook(null)}
-                className="rounded border px-3 py-1.5 text-xs font-medium cursor-pointer"
-                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                className="apple-pressable rounded-full border px-5 py-2 text-[14px] font-normal hover:opacity-85 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-secondary)',
+                }}
               >
                 {translate(lang, 'common.cancel')}
               </button>
               <button
                 type="submit"
-                className="rounded px-3 py-1.5 text-xs font-semibold cursor-pointer"
-                style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
+                className="apple-pressable rounded-full px-5 py-2 text-[14px] font-normal cursor-pointer"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
               >
                 {translate(lang, 'common.save')}
               </button>

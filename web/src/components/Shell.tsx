@@ -2,7 +2,6 @@ import { useState, type ReactNode } from 'react';
 import {
   Activity,
   Bell,
-  ChevronRight,
   Globe,
   HardDriveUpload,
   LayoutDashboard,
@@ -10,8 +9,6 @@ import {
   Menu,
   Moon,
   Network,
-  PanelLeftClose,
-  PanelLeftOpen,
   RefreshCw,
   Server,
   ShieldAlert,
@@ -23,26 +20,27 @@ import {
 import { translate, type I18nKey, type Lang, type RouteId } from '../lib/i18n';
 import type { AuthMeResponse, ClusterOverview, Peer } from '../lib/types';
 import { HelpTip } from './HelpTip';
-import { StatusBadge, variantForStatus } from './StatusBadge';
+import { StatusBadge } from './StatusBadge';
 
 export type Theme = 'dark' | 'light';
 
 interface NavItem {
   id: RouteId;
   labelKey: I18nKey;
+  shortLabel: { id: string; en: string };
   icon: typeof LayoutDashboard;
 }
 
 const CLUSTER_NAV_ITEMS: NavItem[] = [
-  { id: 'cluster-overview', labelKey: 'nav.clusterOverview', icon: LayoutDashboard },
-  { id: 'accessed-domains', labelKey: 'nav.accessedDomains', icon: Activity },
-  { id: 'komdigi-rpz', labelKey: 'nav.komdigiRpz', icon: ShieldAlert },
-  { id: 'client-subnets', labelKey: 'nav.clientSubnets', icon: Network },
-  { id: 'reverse-dns', labelKey: 'nav.reverseDns', icon: Globe },
-  { id: 'block-page', labelKey: 'nav.blockPage', icon: ShieldCheck },
-  { id: 'provision-node', labelKey: 'nav.provisionNode', icon: HardDriveUpload },
-  { id: 'users-audit', labelKey: 'nav.usersAudit', icon: Users },
-  { id: 'alert-rules', labelKey: 'nav.alertRules', icon: Bell },
+  { id: 'cluster-overview', labelKey: 'nav.clusterOverview', shortLabel: { id: 'Ringkasan', en: 'Overview' }, icon: LayoutDashboard },
+  { id: 'accessed-domains', labelKey: 'nav.accessedDomains', shortLabel: { id: 'Domain', en: 'Domains' }, icon: Activity },
+  { id: 'komdigi-rpz', labelKey: 'nav.komdigiRpz', shortLabel: { id: 'Komdigi', en: 'Komdigi' }, icon: ShieldAlert },
+  { id: 'client-subnets', labelKey: 'nav.clientSubnets', shortLabel: { id: 'Subnet', en: 'Subnets' }, icon: Network },
+  { id: 'reverse-dns', labelKey: 'nav.reverseDns', shortLabel: { id: 'Reverse DNS', en: 'Reverse DNS' }, icon: Globe },
+  { id: 'block-page', labelKey: 'nav.blockPage', shortLabel: { id: 'Block Page', en: 'Block Page' }, icon: ShieldCheck },
+  { id: 'provision-node', labelKey: 'nav.provisionNode', shortLabel: { id: 'Provision', en: 'Provision' }, icon: HardDriveUpload },
+  { id: 'users-audit', labelKey: 'nav.usersAudit', shortLabel: { id: 'Pengguna', en: 'Users' }, icon: Users },
+  { id: 'alert-rules', labelKey: 'nav.alertRules', shortLabel: { id: 'Alert', en: 'Alerts' }, icon: Bell },
 ];
 
 export interface SidebarNodeItem {
@@ -56,7 +54,11 @@ export interface SidebarNodeItem {
   qps?: number;
 }
 
-export function buildSidebarNodes(overview: ClusterOverview | null, peers: Peer[], nodeQpsMap: Record<string, number>): SidebarNodeItem[] {
+export function buildSidebarNodes(
+  overview: ClusterOverview | null,
+  peers: Peer[],
+  nodeQpsMap: Record<string, number>,
+): SidebarNodeItem[] {
   const byId = new Map<string, SidebarNodeItem>();
 
   for (const p of peers) {
@@ -142,375 +144,330 @@ export function Shell({
   onLogout,
   children,
 }: ShellProps) {
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const sidebarNodes = buildSidebarNodes(overview, peers, nodeQpsMap);
   const onlineCount = overview?.online_nodes ?? sidebarNodes.filter((n) => n.status === 'online').length;
   const totalCount = overview?.total_nodes ?? sidebarNodes.length;
-  const pendingSyncCount = sidebarNodes.filter(
-    (n) => n.policySyncStatus === 'pending_sync',
-  ).length;
+  const pendingSyncCount = sidebarNodes.filter((n) => n.policySyncStatus === 'pending_sync').length;
+
+  const activeNavItem = CLUSTER_NAV_ITEMS.find((i) => i.id === route);
+  const activeNodeItem =
+    route === 'node-detail'
+      ? sidebarNodes.find((n) => n.nodeId === selectedNodeId) ?? sidebarNodes[0]
+      : undefined;
+
+  const subnavTitle =
+    route === 'node-detail' && activeNodeItem
+      ? activeNodeItem.name
+      : activeNavItem
+        ? translate(lang, activeNavItem.labelKey)
+        : translate(lang, 'nav.clusterOverview');
 
   const handleNavClick = (nextRoute: RouteId, nodeId?: string) => {
     onNavigate(nextRoute, nodeId);
     setMobileMenuOpen(false);
   };
 
-  const sidebarContent = (
-    <div className="flex h-full flex-col select-none">
-      {/* DATACENTER / CLUSTER Navigation */}
-      <div className="px-2.5 pt-2.5 pb-1.5">
-        <div className="mb-1.5 flex items-center justify-between px-1.5">
-          <span
-            className="text-[10px] font-bold tracking-wider uppercase"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            {translate(lang, 'shell.datacenter')}
-          </span>
-        </div>
-
-        <nav aria-label="Cluster navigation" className="space-y-0.5">
-          {CLUSTER_NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = route === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleNavClick(item.id)}
-                className="flex w-full items-center gap-2 rounded border px-2 py-1.5 text-left text-[12.5px] font-medium transition-colors cursor-pointer"
-                style={{
-                  backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
-                  borderColor: active ? 'color-mix(in srgb, var(--accent) 45%, transparent)' : 'transparent',
-                  color: active ? 'var(--accent)' : 'var(--text-primary)',
-                }}
-              >
-                <Icon className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate flex-1">{translate(lang, item.labelKey)}</span>
-                {item.id === 'alert-rules' && firingAlertsCount > 0 && (
-                  <span
-                    className="rounded px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular leading-none"
-                    style={{
-                      backgroundColor: 'var(--danger-soft)',
-                      color: 'var(--danger)',
-                    }}
-                  >
-                    {firingAlertsCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-      </div>
-
-      {/* Divider */}
-      <div className="mx-2.5 my-1.5 border-t" style={{ borderColor: 'var(--border)' }} />
-
-      {/* NODES Tree */}
-      <div className="flex-1 overflow-y-auto px-2.5 pb-3">
-        <div className="mb-1.5 flex items-center justify-between px-1.5">
-          <div className="flex items-center gap-1">
-            <span
-              className="text-[10px] font-bold tracking-wider uppercase"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              {translate(lang, 'shell.nodes')} ({sidebarNodes.length})
-            </span>
-            <HelpTip lang={lang} text={translate(lang, 'help.nodeTree')} align="left" />
-          </div>
-        </div>
-
-        {sidebarNodes.length === 0 ? (
-          <div className="px-2 py-2 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-            {translate(lang, 'shell.noNodes')}
-          </div>
-        ) : (
-          <div className="space-y-1">
-            {sidebarNodes.map((node) => {
-              const active = route === 'node-detail' && selectedNodeId === node.nodeId;
-              const isOnline = node.status === 'online';
-              return (
-                <button
-                  key={node.nodeId}
-                  type="button"
-                  onClick={() => handleNavClick('node-detail', node.nodeId)}
-                  className="w-full rounded border px-2 py-1.5 text-left transition-colors cursor-pointer"
-                  style={{
-                    backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-surface-2)',
-                    borderColor: active
-                      ? 'color-mix(in srgb, var(--accent) 45%, transparent)'
-                      : 'var(--border)',
-                  }}
-                >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className="h-2 w-2 rounded-full shrink-0"
-                        style={{
-                          backgroundColor: isOnline ? 'var(--ok)' : 'var(--danger)',
-                        }}
-                      />
-                      <Server className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-secondary)' }} />
-                      <span
-                        className="truncate text-[12px] font-semibold font-mono-tabular"
-                        style={{ color: active ? 'var(--accent)' : 'var(--text-primary)' }}
-                      >
-                        {node.name}
-                      </span>
-                    </div>
-                    <ChevronRight className="h-3 w-3 shrink-0" style={{ color: 'var(--text-muted)' }} />
-                  </div>
-
-                  <div className="mt-1 flex items-center justify-between gap-1 pl-3.5 text-[10.5px]">
-                    <span className="truncate font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
-                      {node.role}
-                      {node.qps !== undefined ? ` · ${node.qps.toFixed(0)} qps` : ''}
-                    </span>
-                    {node.policySyncStatus === 'pending_sync' ? (
-                      <StatusBadge variant="warn" className="text-[9.5px] px-1 py-0">
-                        Pending Sync
-                      </StatusBadge>
-                    ) : node.policySyncStatus === 'in_sync' ? (
-                      <StatusBadge variant="ok" className="text-[9.5px] px-1 py-0">
-                        In Sync
-                      </StatusBadge>
-                    ) : (
-                      <StatusBadge variant={variantForStatus(node.status)} className="text-[9.5px] px-1 py-0">
-                        {translate(lang, node.status === 'online' ? 'status.online' : 'status.offline')}
-                      </StatusBadge>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-
   return (
     <div
-      className="flex h-screen flex-col overflow-hidden"
+      className="flex min-h-screen flex-col"
       style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}
     >
-      {/* Top Bar */}
+      {/* Row 1: Pure Black Persistent Global Nav (44px) */}
       <header
-        className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-3"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+        className="sticky top-0 z-40 h-11 shrink-0"
+        style={{ backgroundColor: 'var(--nav-bg)', color: 'var(--nav-ink)' }}
       >
-        {/* Left: Brand & Cluster Summary */}
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen((v) => !v)}
-            aria-label="Toggle menu"
-            className="inline-flex md:hidden items-center justify-center rounded border p-1 cursor-pointer"
-            style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-          >
-            {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSidebarCollapsed((v) => !v)}
-            title={translate(lang, sidebarCollapsed ? 'shell.expandSidebar' : 'shell.collapseSidebar')}
-            className="hidden md:inline-flex items-center justify-center rounded border p-1 transition-colors hover:opacity-80 cursor-pointer"
-            style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-          >
-            {sidebarCollapsed ? (
-              <PanelLeftOpen className="h-3.5 w-3.5" />
-            ) : (
-              <PanelLeftClose className="h-3.5 w-3.5" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleNavClick('cluster-overview')}
-            className="flex items-center gap-2 rounded px-1.5 py-0.5 text-left cursor-pointer"
-          >
-            <span
-              className="inline-flex items-center rounded px-1.5 py-0.5 text-[11.5px] font-bold tracking-tight font-mono-tabular"
-              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+        <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-6">
+          {/* Left: Brand & Mobile Drawer Trigger */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label="Toggle navigation"
+              className="apple-pressable inline-flex lg:hidden items-center justify-center rounded-[8px] p-1.5 text-white/85 hover:text-white cursor-pointer"
             >
-              [Deka-DNS]
-            </span>
-            <span className="hidden sm:inline truncate text-[12px] font-mono-tabular" style={{ color: 'var(--text-secondary)' }}>
-              {overview?.cluster_id || 'cluster'}
-            </span>
-          </button>
+              {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+            </button>
 
-          <StatusBadge variant={onlineCount === totalCount && totalCount > 0 ? 'ok' : totalCount > 0 ? 'warn' : 'neutral'} dot>
-            {onlineCount}/{totalCount} {translate(lang, 'shell.online')}
-          </StatusBadge>
-          <span className="hidden lg:inline-flex">
-            <HelpTip lang={lang} text={translate(lang, 'help.clusterIdentity')} />
-          </span>
-        </div>
-
-        {/* Right: Alerts, Pending Sync, Lang, Theme, Refresh, User & Logout */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* Pending Sync Pill */}
-          <div className="hidden sm:flex items-center gap-0.5">
             <button
               type="button"
               onClick={() => handleNavClick('cluster-overview')}
-              className="cursor-pointer"
-              title={translate(lang, 'shell.pendingSync')}
+              className="apple-pressable flex items-center gap-2 text-left cursor-pointer"
+              title={overview?.cluster_id || 'Deka-DNS'}
             >
-              <StatusBadge variant={pendingSyncCount > 0 ? 'warn' : 'ok'} dot>
-                {pendingSyncCount > 0
-                  ? `${pendingSyncCount} ${translate(lang, 'shell.pendingSync')}`
-                  : translate(lang, 'shell.inSync')}
-              </StatusBadge>
+              <span className="font-display whitespace-nowrap text-[14px] font-semibold tracking-[-0.02em] text-white">
+                Deka-DNS
+              </span>
             </button>
-            <span className="hidden xl:inline-flex">
-              <HelpTip lang={lang} text={translate(lang, 'help.pendingSync')} align="right" />
-            </span>
           </div>
 
-          {/* Alerts Count Badge */}
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => handleNavClick('alert-rules')}
-              className="cursor-pointer"
-              title={translate(lang, 'shell.alerts')}
-            >
-              <StatusBadge variant={firingAlertsCount > 0 ? 'danger' : 'neutral'} dot pulse={firingAlertsCount > 0}>
-                <Bell className="h-3 w-3" />
-                <span>{firingAlertsCount}</span>
-                <span className="hidden md:inline">{translate(lang, 'shell.alerts')}</span>
-              </StatusBadge>
-            </button>
-            <span className="hidden xl:inline-flex">
-              <HelpTip lang={lang} text={translate(lang, 'help.alertsBadge')} align="right" />
-            </span>
-          </div>
-
-          {/* Refresh */}
-          <button
-            type="button"
-            onClick={onRefresh}
-            title={translate(lang, 'shell.refresh')}
-            className="inline-flex items-center justify-center rounded border p-1.5 transition-colors hover:opacity-80 cursor-pointer"
-            style={{
-              backgroundColor: 'var(--bg-surface-2)',
-              borderColor: 'var(--border)',
-              color: 'var(--text-secondary)',
-            }}
+          {/* Center: Single-row quiet global navigation (12px / 400 / -0.12px tracking) */}
+          <nav
+            aria-label="Cluster navigation"
+            className="hidden lg:flex items-center gap-3.5 xl:gap-5"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-          </button>
-
-          {/* [ID | EN] Switcher */}
-          <div
-            className="inline-flex items-center rounded border p-0.5 text-[11px] font-semibold font-mono-tabular"
-            style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
-            role="group"
-            aria-label="Language switcher"
-          >
-            {(['id', 'en'] as const).map((code) => {
-              const active = lang === code;
+            {CLUSTER_NAV_ITEMS.map((item) => {
+              const active = route === item.id;
               return (
                 <button
-                  key={code}
+                  key={item.id}
                   type="button"
-                  onClick={() => onLangChange(code)}
-                  className="rounded px-1.5 py-0.5 uppercase transition-colors cursor-pointer"
+                  onClick={() => handleNavClick(item.id)}
+                  title={translate(lang, item.labelKey)}
+                  className="apple-pressable inline-flex items-center gap-1 whitespace-nowrap py-1 text-[12px] tracking-[-0.01em] transition-opacity cursor-pointer"
                   style={{
-                    backgroundColor: active ? 'var(--accent)' : 'transparent',
-                    color: active ? '#04111a' : 'var(--text-muted)',
+                    color: active ? '#ffffff' : 'rgba(255, 255, 255, 0.74)',
+                    fontWeight: active ? 600 : 400,
+                    borderBottom: active ? '1.5px solid #2997ff' : '1.5px solid transparent',
                   }}
                 >
-                  {code}
+                  <span>{item.shortLabel[lang]}</span>
+                  {item.id === 'alert-rules' && firingAlertsCount > 0 && (
+                    <span
+                      className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none font-mono-tabular"
+                      style={{ backgroundColor: '#ff453a', color: '#ffffff' }}
+                    >
+                      {firingAlertsCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
-          </div>
+          </nav>
 
-          {/* Theme Toggle */}
-          <button
-            type="button"
-            onClick={onThemeToggle}
-            title={translate(lang, theme === 'dark' ? 'shell.themeLight' : 'shell.themeDark')}
-            aria-label={translate(lang, theme === 'dark' ? 'shell.themeLight' : 'shell.themeDark')}
-            className="inline-flex items-center justify-center rounded border p-1.5 transition-colors hover:opacity-80 cursor-pointer"
-            style={{
-              backgroundColor: 'var(--bg-surface-2)',
-              borderColor: 'var(--border)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-          </button>
+          {/* Right: Quiet Utility Cluster */}
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Refresh */}
+            <button
+              type="button"
+              onClick={onRefresh}
+              title={translate(lang, 'shell.refresh')}
+              aria-label={translate(lang, 'shell.refresh')}
+              className="apple-pressable inline-flex items-center justify-center rounded-[8px] px-2 py-1.5 text-[12px] text-white/80 hover:text-white cursor-pointer"
+              style={{ backgroundColor: '#1d1d1f' }}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            </button>
 
-          {/* Active User & Logout */}
-          <div
-            className="hidden md:flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11.5px] font-mono-tabular"
-            style={{
-              backgroundColor: 'var(--bg-surface-2)',
-              borderColor: 'var(--border)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+            {/* [ID | EN] Switcher */}
+            <div
+              className="inline-flex items-center rounded-[8px] p-0.5 text-[11px] font-mono-tabular"
+              style={{ backgroundColor: '#1d1d1f' }}
+              role="group"
+              aria-label="Language switcher"
+            >
+              {(['id', 'en'] as const).map((code) => {
+                const active = lang === code;
+                return (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => onLangChange(code)}
+                    className="apple-pressable rounded-[6px] px-2 py-0.5 uppercase cursor-pointer"
+                    style={{
+                      backgroundColor: active ? '#0066cc' : 'transparent',
+                      color: active ? '#ffffff' : 'rgba(255, 255, 255, 0.65)',
+                      fontWeight: active ? 600 : 400,
+                    }}
+                  >
+                    {code}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Theme Toggle */}
+            <button
+              type="button"
+              onClick={onThemeToggle}
+              title={translate(lang, theme === 'dark' ? 'shell.themeLight' : 'shell.themeDark')}
+              aria-label={translate(lang, theme === 'dark' ? 'shell.themeLight' : 'shell.themeDark')}
+              className="apple-pressable inline-flex items-center justify-center rounded-[8px] px-2 py-1.5 text-white/85 hover:text-white cursor-pointer"
+              style={{ backgroundColor: '#1d1d1f' }}
+            >
+              {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            </button>
+
+            {/* User & Logout */}
+            <span className="hidden md:inline text-[12px] font-mono-tabular text-white/75">
               {user.username}
+              <span className="text-white/45"> ({user.role})</span>
             </span>
-            <span style={{ color: 'var(--text-muted)' }}>({user.role})</span>
-          </div>
 
-          <button
-            type="button"
-            onClick={onLogout}
-            title={translate(lang, 'shell.logout')}
-            className="inline-flex items-center gap-1 rounded border px-2 py-1 text-[11.5px] font-medium transition-colors hover:opacity-85 cursor-pointer"
-            style={{
-              backgroundColor: 'var(--bg-surface-2)',
-              borderColor: 'var(--border)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">{translate(lang, 'shell.logout')}</span>
-          </button>
+            <button
+              type="button"
+              onClick={onLogout}
+              title={translate(lang, 'shell.logout')}
+              className="apple-pressable inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1 text-[12px] tracking-[-0.01em] text-white cursor-pointer"
+              style={{ backgroundColor: '#1d1d1f' }}
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{translate(lang, 'shell.logout')}</span>
+            </button>
+          </div>
         </div>
       </header>
 
-      {/* Body: Left Tree Sidebar + Main Content */}
-      <div className="relative flex flex-1 overflow-hidden">
-        {/* Desktop Sidebar */}
-        {!sidebarCollapsed && (
-          <aside
-            className="hidden md:block w-64 shrink-0 border-r overflow-hidden"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+      {/* Mobile Navigation Drawer (< lg) */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-x-0 top-11 bottom-0 z-50 lg:hidden">
+          <div
+            className="fixed inset-x-0 top-11 bottom-0 bg-black/50 backdrop-blur-sm"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <nav
+            aria-label="Mobile cluster navigation"
+            className="relative z-10 max-h-[80vh] overflow-y-auto border-b px-4 py-4"
+            style={{ backgroundColor: '#000000', borderColor: 'rgba(255,255,255,0.14)' }}
           >
-            {sidebarContent}
-          </aside>
-        )}
+            <div className="mx-auto grid max-w-2xl grid-cols-1 sm:grid-cols-2 gap-1.5">
+              {CLUSTER_NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = route === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleNavClick(item.id)}
+                    className="apple-pressable flex items-center justify-between rounded-[11px] px-3.5 py-2.5 text-left text-[14px] cursor-pointer"
+                    style={{
+                      backgroundColor: active ? '#1d1d1f' : 'transparent',
+                      color: active ? '#2997ff' : '#ffffff',
+                      fontWeight: active ? 600 : 400,
+                    }}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span>{translate(lang, item.labelKey)}</span>
+                    </span>
+                    {item.id === 'alert-rules' && firingAlertsCount > 0 && (
+                      <span
+                        className="rounded-full px-2 py-0.5 text-[11px] font-semibold font-mono-tabular"
+                        style={{ backgroundColor: '#ff453a', color: '#ffffff' }}
+                      >
+                        {firingAlertsCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        </div>
+      )}
 
-        {/* Mobile Drawer Overlay */}
-        {mobileMenuOpen && (
-          <div className="fixed inset-0 z-40 flex md:hidden">
-            <div
-              className="fixed inset-0 bg-black/50"
-              onClick={() => setMobileMenuOpen(false)}
-            />
-            <aside
-              className="relative z-50 w-68 max-w-[85vw] border-r overflow-hidden"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+      {/* Row 2: Frosted Glass Sub-Nav (min-h 52px) with Active Context, Cluster Node Switcher Pills & Primary CTA */}
+      <div
+        className="apple-subnav sticky top-11 z-30 border-b"
+        style={{ borderColor: 'var(--border)' }}
+      >
+        <div className="mx-auto flex min-h-[52px] max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-2 sm:px-6">
+          {/* Left: Product/Section Headline (21px / 600) + Cluster Online Pill */}
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="font-display truncate text-[21px] font-semibold leading-[1.19] tracking-[-0.015em]">
+              {subnavTitle}
+            </span>
+            <StatusBadge
+              variant={onlineCount === totalCount && totalCount > 0 ? 'ok' : totalCount > 0 ? 'warn' : 'neutral'}
+              dot
             >
-              {sidebarContent}
-            </aside>
+              {onlineCount}/{totalCount} {translate(lang, 'shell.online')}
+            </StatusBadge>
+            <span className="hidden lg:inline-flex">
+              <HelpTip lang={lang} text={translate(lang, 'help.clusterIdentity')} />
+            </span>
           </div>
-        )}
 
-        {/* Main Workspace */}
-        <main className="flex-1 overflow-y-auto p-3 sm:p-4">{children}</main>
+          {/* Right: Node Switcher Pills + Persistent Action Blue Sync / Overview CTA */}
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 overflow-x-auto py-0.5">
+              {sidebarNodes.map((node) => {
+                const active = route === 'node-detail' && selectedNodeId === node.nodeId;
+                const isOnline = node.status === 'online';
+                return (
+                  <button
+                    key={node.nodeId}
+                    type="button"
+                    onClick={() => handleNavClick('node-detail', node.nodeId)}
+                    title={`${node.name} (${node.role})${node.qps !== undefined ? ` · ${node.qps.toFixed(0)} qps` : ''}`}
+                    className="apple-pressable appearance-none inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-mono-tabular whitespace-nowrap cursor-pointer"
+                    style={{
+                      backgroundColor: theme === 'dark' ? '#2a2a2c' : '#ffffff',
+                      borderColor: active
+                        ? 'var(--accent-focus)'
+                        : theme === 'dark'
+                          ? 'rgba(255, 255, 255, 0.22)'
+                          : '#d2d2d7',
+                      borderWidth: active ? '2px' : '1px',
+                      color: active
+                        ? theme === 'dark'
+                          ? '#2997ff'
+                          : '#0066cc'
+                        : theme === 'dark'
+                          ? '#ffffff'
+                          : '#1d1d1f',
+                      fontWeight: active ? 600 : 400,
+                    }}
+                  >
+                    <span
+                      className="h-2 w-2 rounded-full shrink-0"
+                      style={{ backgroundColor: isOnline ? 'var(--ok)' : 'var(--danger)' }}
+                    />
+                    <Server className="h-3 w-3 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                    <span>{node.name}</span>
+                    {node.policySyncStatus === 'pending_sync' && (
+                      <span
+                        className="h-1.5 w-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: 'var(--warn)' }}
+                        title={translate(lang, 'shell.pendingSync')}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {pendingSyncCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => handleNavClick('cluster-overview')}
+                className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[12.5px] font-normal cursor-pointer"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
+              >
+                <span>
+                  {pendingSyncCount} {translate(lang, 'shell.pendingSync')}
+                </span>
+              </button>
+            ) : (
+              <StatusBadge variant="ok" dot>
+                {translate(lang, 'shell.inSync')}
+              </StatusBadge>
+            )}
+          </div>
+        </div>
       </div>
+
+      {/* Main Content Workspace */}
+      <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6 sm:py-8">
+        {children}
+      </main>
+
+      {/* Restrained Parchment Footer */}
+      <footer
+        className="border-t px-4 py-5 sm:px-6"
+        style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+      >
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 text-[12px]">
+          <div className="font-mono-tabular">
+            Deka-DNS · {overview?.cluster_id || 'cluster'} · {onlineCount}/{totalCount} {translate(lang, 'shell.online')}
+          </div>
+          <div>
+            Rust Data Plane + Unbound Recursive + Go Control Plane
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

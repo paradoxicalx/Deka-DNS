@@ -8,6 +8,7 @@ import {
   Save,
   ShieldCheck,
   Trash2,
+  X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang, type RouteId } from '../lib/i18n';
@@ -325,54 +326,68 @@ export function ClientSubnets({
     await savePolicy('rrl', payload);
   };
 
+  const inputClass =
+    'w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none transition-colors';
+  const inputStyle = {
+    backgroundColor: 'var(--bg-inset)',
+    borderColor: 'var(--border)',
+    color: 'var(--text-primary)',
+  };
+
   return (
-    <div className="space-y-3">
-      {/* Header */}
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 rounded border px-3.5 py-2.5"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        <div className="flex items-center gap-2">
-          <Network className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
-          <h1 className="m-0 text-sm font-bold">{translate(lang, 'subnets.title')}</h1>
-          <HelpTip lang={lang} text={translate(lang, 'subnets.helpZeroOpenResolver')} />
+    <div className="space-y-6">
+      {/* Editorial Header on Canvas */}
+      <header className="flex flex-wrap items-end justify-between gap-4 pt-1">
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex items-center gap-2.5">
+            <Network className="h-5 w-5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <h1 className="font-display m-0 text-[28px] sm:text-[34px] font-semibold tracking-[-0.022em] leading-[1.12]">
+              {translate(lang, 'subnets.title')}
+            </h1>
+            <HelpTip lang={lang} text={translate(lang, 'subnets.helpZeroOpenResolver')} />
+          </div>
+          <p className="m-0 max-w-2xl text-[14px] leading-[1.47]" style={{ color: 'var(--text-muted)' }}>
+            {lang === 'id'
+              ? 'Daftar ACL subnet PPPoE, kebijakan filtering per-prefix, dan proteksi ingress RRL.'
+              : 'PPPoE & client subnet ACL rules, per-prefix filtering policies, and ingress RRL protection.'}
+          </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           {!canMutate && (
             <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>
           )}
           <button
             type="button"
             onClick={() => void loadPolicies()}
-            className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs hover:opacity-85 cursor-pointer"
+            className="apple-pressable inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[14px] font-normal hover:opacity-85 cursor-pointer"
             style={{
-              backgroundColor: 'var(--bg-surface-2)',
+              backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border)',
-              color: 'var(--text-secondary)',
+              color: 'var(--text-primary)',
             }}
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} style={{ color: 'var(--accent)' }} />
             <span>{translate(lang, 'shell.refresh')}</span>
           </button>
         </div>
-      </div>
+      </header>
 
       {/* Zero Open Resolver Security Notice */}
       <div
-        className="flex items-start gap-2.5 rounded border px-3.5 py-2.5 text-xs"
+        className="flex items-start gap-3 rounded-[18px] border px-6 py-4 text-[14px]"
         style={{
           backgroundColor: 'var(--info-soft)',
-          borderColor: 'color-mix(in srgb, var(--info) 35%, transparent)',
+          borderColor: 'color-mix(in srgb, var(--info) 28%, transparent)',
           color: 'var(--text-primary)',
         }}
       >
-        <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5" style={{ color: 'var(--info)' }} />
-        <div>
-          <div className="font-semibold" style={{ color: 'var(--info)' }}>
+        <ShieldCheck className="h-5 w-5 shrink-0 mt-0.5" style={{ color: 'var(--info)' }} />
+        <div className="space-y-0.5">
+          <div className="font-semibold tracking-[-0.015em]" style={{ color: 'var(--info)' }}>
             {translate(lang, 'subnets.securityNoticeTitle')}
           </div>
-          <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+          <div className="text-[13px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
             {translate(lang, 'subnets.securityNoticeDesc')}
           </div>
         </div>
@@ -380,9 +395,9 @@ export function ClientSubnets({
 
       {!canMutate && (
         <div
-          className="rounded border px-3.5 py-2 text-xs"
+          className="rounded-[18px] border px-6 py-4 text-[14px]"
           style={{
-            backgroundColor: 'var(--bg-surface-2)',
+            backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border)',
             color: 'var(--text-secondary)',
           }}
@@ -404,10 +419,10 @@ export function ClientSubnets({
 
       {loadError && (
         <div
-          className="flex items-center gap-2 rounded border px-3.5 py-2 text-xs font-mono-tabular"
+          className="flex items-center gap-2.5 rounded-[18px] border px-6 py-4 text-[14px] font-mono-tabular"
           style={{
             backgroundColor: 'var(--danger-soft)',
-            borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
+            borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
             color: 'var(--danger)',
           }}
         >
@@ -418,43 +433,49 @@ export function ClientSubnets({
 
       {feedback && (
         <div
-          className="flex items-center justify-between gap-2 rounded border px-3.5 py-2 text-xs font-mono-tabular"
+          className="flex items-center justify-between gap-3 rounded-[18px] border px-6 py-4 text-[14px] font-mono-tabular"
           style={{
             backgroundColor: feedback.kind === 'ok' ? 'var(--ok-soft)' : 'var(--danger-soft)',
             borderColor:
               feedback.kind === 'ok'
-                ? 'color-mix(in srgb, var(--ok) 35%, transparent)'
-                : 'color-mix(in srgb, var(--danger) 35%, transparent)',
+                ? 'color-mix(in srgb, var(--ok) 30%, transparent)'
+                : 'color-mix(in srgb, var(--danger) 30%, transparent)',
             color: feedback.kind === 'ok' ? 'var(--ok)' : 'var(--danger)',
           }}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             {feedback.kind === 'ok' ? (
               <CheckCircle2 className="h-4 w-4 shrink-0" />
             ) : (
               <AlertTriangle className="h-4 w-4 shrink-0" />
             )}
-            <span>{feedback.text}</span>
+            <span className="break-words">{feedback.text}</span>
           </div>
-          <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
-            ✕
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="apple-pressable shrink-0 rounded-full p-1 cursor-pointer"
+          >
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
       {/* Subnet ACL Card */}
       <div
-        className="rounded border"
+        className="overflow-hidden rounded-[18px] border"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
       >
         <div
-          className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2"
-          style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+          className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
+          style={{ borderColor: 'var(--divider-soft)' }}
         >
-          <div className="flex items-center gap-2 text-xs font-semibold">
-            <span>{translate(lang, 'subnets.listTitle')} ({subnets.length})</span>
+          <div className="flex items-center gap-2.5">
+            <span className="text-[17px] font-semibold tracking-[-0.02em]">
+              {translate(lang, 'subnets.listTitle')} ({subnets.length})
+            </span>
             {policyMeta('subnet_policies') && (
-              <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              <span className="font-mono-tabular text-[12px]" style={{ color: 'var(--text-muted)' }}>
                 v{policyMeta('subnet_policies')?.version}
               </span>
             )}
@@ -464,10 +485,10 @@ export function ClientSubnets({
               type="button"
               disabled={savingKey !== null}
               onClick={() => void savePolicy('subnet_policies', subnets)}
-              className="inline-flex items-center gap-1.5 rounded px-3 py-1 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-              style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
+              className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+              style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
             >
-              <Save className="h-3.5 w-3.5" />
+              <Save className="h-4 w-4" />
               <span>
                 {savingKey === 'subnet_policies'
                   ? translate(lang, 'policy.saving')
@@ -477,16 +498,16 @@ export function ClientSubnets({
           )}
         </div>
 
-        <div className="p-3.5 space-y-3">
+        <div className="p-6 space-y-6">
           {canMutate && (
             <form
               onSubmit={handleSaveSubnetItem}
-              className="rounded border p-3 space-y-2.5"
-              style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+              className="rounded-[18px] border p-5 space-y-4"
+              style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
             >
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                 <div>
-                  <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     {translate(lang, 'subnets.cidr')}
                   </label>
                   <input
@@ -494,16 +515,12 @@ export function ClientSubnets({
                     value={cidr}
                     onChange={(e) => setCidr(e.target.value)}
                     placeholder="10.10.0.0/16"
-                    className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                    style={{
-                      backgroundColor: 'var(--bg-inset)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-primary)',
-                    }}
+                    className={inputClass}
+                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                   />
                 </div>
                 <div>
-                  <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     {translate(lang, 'subnets.groupName')}
                   </label>
                   <input
@@ -511,16 +528,12 @@ export function ClientSubnets({
                     value={groupName}
                     onChange={(e) => setGroupName(e.target.value)}
                     placeholder="PPPoE-Residential"
-                    className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                    style={{
-                      backgroundColor: 'var(--bg-inset)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-primary)',
-                    }}
+                    className={inputClass}
+                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                   />
                 </div>
                 <div>
-                  <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     {translate(lang, 'subnets.policyProfile')}
                   </label>
                   <input
@@ -529,48 +542,42 @@ export function ClientSubnets({
                     max={65535}
                     value={policyProfile}
                     onChange={(e) => setPolicyProfile(e.target.value)}
-                    className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                    style={{
-                      backgroundColor: 'var(--bg-inset)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-primary)',
-                    }}
+                    className={inputClass}
+                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                   />
                 </div>
-                <div className="flex flex-col justify-end gap-1.5 pb-1">
-                  <label className="flex items-center gap-2 text-xs cursor-pointer">
+                <div className="flex flex-col justify-end gap-2 pb-1">
+                  <label className="inline-flex items-center gap-2.5 text-[14px] font-normal cursor-pointer">
                     <input
                       type="checkbox"
                       checked={allowRecursion}
                       onChange={(e) => setAllowRecursion(e.target.checked)}
+                      className="h-4 w-4 accent-[#0066cc] cursor-pointer"
                     />
                     <span>{translate(lang, 'subnets.allowRecursion')}</span>
                   </label>
-                  <label className="flex items-center gap-2 text-xs cursor-pointer">
+                  <label className="inline-flex items-center gap-2.5 text-[14px] font-normal cursor-pointer">
                     <input
                       type="checkbox"
                       checked={filteringEnabled}
                       onChange={(e) => setFilteringEnabled(e.target.checked)}
+                      className="h-4 w-4 accent-[#0066cc] cursor-pointer"
                     />
                     <span>{translate(lang, 'subnets.filteringEnabled')}</span>
                   </label>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                 <div>
-                  <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     {translate(lang, 'subnets.blockAction')}
                   </label>
                   <select
                     value={blockKind}
                     onChange={(e) => setBlockKind(e.target.value as ActionKind)}
-                    className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                    style={{
-                      backgroundColor: 'var(--bg-inset)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-primary)',
-                    }}
+                    className={inputClass}
+                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                   >
                     <option value="block_page_redirect">block_page_redirect</option>
                     <option value="nx_domain">nx_domain</option>
@@ -581,7 +588,7 @@ export function ClientSubnets({
 
                 {blockKind === 'cname' && (
                   <div>
-                    <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                       {translate(lang, 'komdigi.cnameTarget')}
                     </label>
                     <input
@@ -589,18 +596,14 @@ export function ClientSubnets({
                       value={blockCname}
                       onChange={(e) => setBlockCname(e.target.value)}
                       placeholder="safe.isp.net.id"
-                      className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                      style={{
-                        backgroundColor: 'var(--bg-inset)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--text-primary)',
-                      }}
+                      className={inputClass}
+                      style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                     />
                   </div>
                 )}
 
                 <div>
-                  <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     {translate(lang, 'subnets.blockIpv4')}
                   </label>
                   <input
@@ -608,17 +611,13 @@ export function ClientSubnets({
                     value={blockIpv4}
                     onChange={(e) => setBlockIpv4(e.target.value)}
                     placeholder="103.180.196.10"
-                    className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                    style={{
-                      backgroundColor: 'var(--bg-inset)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-primary)',
-                    }}
+                    className={inputClass}
+                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                   />
                 </div>
 
                 <div>
-                  <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     {translate(lang, 'subnets.blockIpv6')}
                   </label>
                   <input
@@ -626,18 +625,14 @@ export function ClientSubnets({
                     value={blockIpv6}
                     onChange={(e) => setBlockIpv6(e.target.value)}
                     placeholder="(blank = AAAA/HTTPS NODATA)"
-                    className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                    style={{
-                      backgroundColor: 'var(--bg-inset)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-primary)',
-                    }}
+                    className={inputClass}
+                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   {translate(lang, 'subnets.whitelistDomains')}
                 </label>
                 <input
@@ -645,36 +640,36 @@ export function ClientSubnets({
                   value={whitelistText}
                   onChange={(e) => setWhitelistText(e.target.value)}
                   placeholder="portal.isp.net.id, *.billing.local"
-                  className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                  style={{
-                    backgroundColor: 'var(--bg-inset)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text-primary)',
-                  }}
+                  className={inputClass}
+                  style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2">
+              <div className="flex items-center justify-end gap-2.5 pt-1">
                 {editingIndex !== null && (
                   <button
                     type="button"
                     onClick={resetForm}
-                    className="rounded border px-2.5 py-1 text-xs cursor-pointer"
-                    style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                    className="apple-pressable rounded-[11px] border px-3.5 py-2 text-[14px] font-normal cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--divider-soft)',
+                      color: 'var(--text-secondary)',
+                    }}
                   >
                     {translate(lang, 'common.cancel')}
                   </button>
                 )}
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 rounded border px-3 py-1 text-xs font-semibold cursor-pointer"
+                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-5 py-2 text-[14px] font-normal cursor-pointer"
                   style={{
-                    backgroundColor: 'var(--accent-soft)',
-                    borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)',
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--accent)',
                     color: 'var(--accent)',
                   }}
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="h-4 w-4" />
                   <span>
                     {editingIndex !== null ? translate(lang, 'common.save') : translate(lang, 'subnets.addBtn')}
                   </span>
@@ -683,70 +678,83 @@ export function ClientSubnets({
             </form>
           )}
 
-          <div className="overflow-x-auto rounded border" style={{ borderColor: 'var(--border)' }}>
-            <table className="w-full border-collapse text-left text-xs">
+          <div
+            className="overflow-x-auto rounded-[18px] border"
+            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
+          >
+            <table className="w-full border-collapse text-left text-[13px]">
               <thead>
                 <tr
-                  className="border-b text-[11px] uppercase"
+                  className="border-b text-[11.5px] uppercase tracking-[0.04em]"
                   style={{
                     backgroundColor: 'var(--bg-surface-2)',
-                    borderColor: 'var(--border)',
+                    borderColor: 'var(--divider-soft)',
                     color: 'var(--text-muted)',
                   }}
                 >
-                  <th className="px-3 py-2 font-semibold">{translate(lang, 'subnets.colCidr')}</th>
-                  <th className="px-3 py-2 font-semibold">{translate(lang, 'subnets.colGroup')}</th>
-                  <th className="px-3 py-2 font-semibold">{translate(lang, 'subnets.colRecursion')}</th>
-                  <th className="px-3 py-2 font-semibold">{translate(lang, 'subnets.colFiltering')}</th>
-                  <th className="px-3 py-2 font-semibold">{translate(lang, 'subnets.colAction')}</th>
-                  <th className="px-3 py-2 font-semibold">{translate(lang, 'subnets.colRedirectIp')}</th>
-                  <th className="px-3 py-2 font-semibold">{translate(lang, 'subnets.colWhitelist')}</th>
-                  {canMutate && <th className="px-3 py-2 text-right font-semibold">{translate(lang, 'common.actions')}</th>}
+                  <th className="px-4 py-3 font-semibold">{translate(lang, 'subnets.colCidr')}</th>
+                  <th className="px-4 py-3 font-semibold">{translate(lang, 'subnets.colGroup')}</th>
+                  <th className="px-4 py-3 font-semibold">{translate(lang, 'subnets.colRecursion')}</th>
+                  <th className="px-4 py-3 font-semibold">{translate(lang, 'subnets.colFiltering')}</th>
+                  <th className="px-4 py-3 font-semibold">{translate(lang, 'subnets.colAction')}</th>
+                  <th className="px-4 py-3 font-semibold">{translate(lang, 'subnets.colRedirectIp')}</th>
+                  <th className="px-4 py-3 font-semibold">{translate(lang, 'subnets.colWhitelist')}</th>
+                  {canMutate && (
+                    <th className="px-4 py-3 text-right font-semibold">{translate(lang, 'common.actions')}</th>
+                  )}
                 </tr>
               </thead>
-              <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--border)' }}>
+              <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
                 {subnets.length === 0 ? (
                   <tr>
-                    <td colSpan={canMutate ? 8 : 7} className="px-3 py-4 text-center" style={{ color: 'var(--text-muted)' }}>
+                    <td
+                      colSpan={canMutate ? 8 : 7}
+                      className="px-4 py-8 text-center text-[14px]"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
                       {translate(lang, 'common.noData')}
                     </td>
                   </tr>
                 ) : (
                   subnets.map((s, idx) => (
-                    <tr key={s.cidr} style={{ borderColor: 'var(--border)' }}>
-                      <td className="px-3 py-2 font-semibold">{s.cidr}</td>
-                      <td className="px-3 py-2">
+                    <tr key={s.cidr} style={{ borderColor: 'var(--divider-soft)' }}>
+                      <td className="px-4 py-3 font-semibold">{s.cidr}</td>
+                      <td className="px-4 py-3">
                         {s.group_name}{' '}
-                        <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                           #{s.policy_profile}
                         </span>
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="px-4 py-3">
                         <StatusBadge variant={s.allow_recursion ? 'ok' : 'danger'} dot>
                           {translate(lang, s.allow_recursion ? 'subnets.allowed' : 'subnets.refused')}
                         </StatusBadge>
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="px-4 py-3">
                         <StatusBadge variant={s.filtering_enabled ? 'info' : 'neutral'}>
                           {translate(lang, s.filtering_enabled ? 'subnets.active' : 'subnets.bypassed')}
                         </StatusBadge>
                       </td>
-                      <td className="px-3 py-2">{formatBlockAction(s.block_action, 'block_page_redirect')}</td>
-                      <td className="px-3 py-2 text-[11px]">
+                      <td className="px-4 py-3">{formatBlockAction(s.block_action, 'block_page_redirect')}</td>
+                      <td className="px-4 py-3 text-[12px]">
                         {s.block_ipv4 || s.block_ipv6
                           ? [s.block_ipv4, s.block_ipv6].filter(Boolean).join(' / ')
                           : '-'}
                       </td>
-                      <td className="px-3 py-2 text-[11px]">
+                      <td className="px-4 py-3 text-[12px]">
                         {s.whitelist_domains?.length ? `${s.whitelist_domains.length} domain(s)` : '-'}
                       </td>
                       {canMutate && (
-                        <td className="px-3 py-2 text-right space-x-1.5 whitespace-nowrap">
+                        <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() => handleEditSubnet(idx)}
-                            className="rounded border px-2 py-0.5 text-[11px] cursor-pointer"
-                            style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
+                            className="apple-pressable rounded-full border px-3 py-1 text-[12px] font-normal cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--accent)',
+                              color: 'var(--accent)',
+                            }}
                           >
                             {translate(lang, 'subnets.editBtn')}
                           </button>
@@ -760,10 +768,14 @@ export function ClientSubnets({
                               }
                               setSubnets((prev) => prev.filter((_, i) => i !== idx));
                             }}
-                            className="rounded border px-2 py-0.5 text-[11px] cursor-pointer"
-                            style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
+                            className="apple-pressable rounded-[11px] border px-2.5 py-1.5 text-[12px] cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--bg-surface-2)',
+                              borderColor: 'var(--divider-soft)',
+                              color: 'var(--danger)',
+                            }}
                           >
-                            <Trash2 className="h-3 w-3 inline" />
+                            <Trash2 className="h-3.5 w-3.5 inline" />
                           </button>
                         </td>
                       )}
@@ -779,18 +791,20 @@ export function ClientSubnets({
       {/* Ingress RRL Policy Card */}
       <form
         onSubmit={(e) => void handleSaveRrl(e)}
-        className="rounded border"
+        className="overflow-hidden rounded-[18px] border"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
       >
         <div
-          className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2"
-          style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+          className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
+          style={{ borderColor: 'var(--divider-soft)' }}
         >
-          <div className="flex items-center gap-2 text-xs font-semibold">
-            <span>{translate(lang, 'subnets.rrlTitle')}</span>
+          <div className="flex items-center gap-2.5">
+            <span className="text-[17px] font-semibold tracking-[-0.02em]">
+              {translate(lang, 'subnets.rrlTitle')}
+            </span>
             <HelpTip lang={lang} text={translate(lang, 'subnets.rrlHelp')} />
             {policyMeta('rrl') && (
-              <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              <span className="font-mono-tabular text-[12px]" style={{ color: 'var(--text-muted)' }}>
                 v{policyMeta('rrl')?.version}
               </span>
             )}
@@ -799,10 +813,10 @@ export function ClientSubnets({
             <button
               type="submit"
               disabled={savingKey !== null}
-              className="inline-flex items-center gap-1.5 rounded px-3 py-1 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-              style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
+              className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+              style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
             >
-              <Save className="h-3.5 w-3.5" />
+              <Save className="h-4 w-4" />
               <span>
                 {savingKey === 'rrl'
                   ? translate(lang, 'policy.saving')
@@ -812,20 +826,21 @@ export function ClientSubnets({
           )}
         </div>
 
-        <div className="p-3.5 space-y-3">
-          <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+        <div className="p-6 space-y-6">
+          <label className="inline-flex items-center gap-2.5 text-[14px] font-normal cursor-pointer">
             <input
               type="checkbox"
               disabled={!canMutate}
               checked={rrlEnabled}
               onChange={(e) => setRrlEnabled(e.target.checked)}
+              className="h-4 w-4 accent-[#0066cc] cursor-pointer"
             />
             <span>{translate(lang, 'subnets.rrlEnabled')}</span>
           </label>
 
-          <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5">
+          <div className="grid grid-cols-2 md:grid-cols-6 gap-4">
             <div>
-              <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                 {translate(lang, 'subnets.rrlPerIpQps')}
               </label>
               <input
@@ -834,12 +849,12 @@ export function ClientSubnets({
                 disabled={!canMutate}
                 value={rrlPerIpText}
                 onChange={(e) => setRrlPerIpText(e.target.value)}
-                className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular"
-                style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                className={inputClass}
+                style={inputStyle}
               />
             </div>
             <div>
-              <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                 {translate(lang, 'subnets.rrlPerPrefixQps')}
               </label>
               <input
@@ -848,12 +863,12 @@ export function ClientSubnets({
                 disabled={!canMutate}
                 value={rrlPerPrefixText}
                 onChange={(e) => setRrlPerPrefixText(e.target.value)}
-                className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular"
-                style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                className={inputClass}
+                style={inputStyle}
               />
             </div>
             <div>
-              <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                 {translate(lang, 'subnets.rrlBurst')}
               </label>
               <input
@@ -862,12 +877,12 @@ export function ClientSubnets({
                 disabled={!canMutate}
                 value={rrlBurstText}
                 onChange={(e) => setRrlBurstText(e.target.value)}
-                className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular"
-                style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                className={inputClass}
+                style={inputStyle}
               />
             </div>
             <div>
-              <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                 {translate(lang, 'subnets.rrlSlipRatio')}
               </label>
               <input
@@ -876,12 +891,12 @@ export function ClientSubnets({
                 disabled={!canMutate}
                 value={rrlSlipText}
                 onChange={(e) => setRrlSlipText(e.target.value)}
-                className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular"
-                style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                className={inputClass}
+                style={inputStyle}
               />
             </div>
             <div>
-              <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                 {translate(lang, 'subnets.rrlV4Prefix')}
               </label>
               <input
@@ -891,12 +906,12 @@ export function ClientSubnets({
                 disabled={!canMutate}
                 value={rrlV4PrefixText}
                 onChange={(e) => setRrlV4PrefixText(e.target.value)}
-                className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular"
-                style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                className={inputClass}
+                style={inputStyle}
               />
             </div>
             <div>
-              <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                 {translate(lang, 'subnets.rrlV6Prefix')}
               </label>
               <input
@@ -906,8 +921,8 @@ export function ClientSubnets({
                 disabled={!canMutate}
                 value={rrlV6PrefixText}
                 onChange={(e) => setRrlV6PrefixText(e.target.value)}
-                className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular"
-                style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                className={inputClass}
+                style={inputStyle}
               />
             </div>
           </div>

@@ -211,14 +211,14 @@ export function ClusterOverview({
           : [
               {
                 name: 'Cluster QPS',
-                color: '#06b6d4',
+                color: '#0066cc',
                 area: true,
                 yAxisIndex: 0,
                 data: sorted.map(([ts, v]) => [ts, v.qps] as [number, number]),
               },
               {
                 name: 'Avg Latency (ms)',
-                color: '#f59e0b',
+                color: '#a66200',
                 yAxisIndex: 1,
                 data: sorted.map(([ts, v]) => [ts, v.nodeCount > 0 ? v.latSum / v.nodeCount : 0] as [number, number]),
               },
@@ -229,13 +229,13 @@ export function ClusterOverview({
           : [
               {
                 name: 'L1 Edge Hit %',
-                color: '#10b981',
+                color: '#1b7f4b',
                 area: true,
                 data: sorted.map(([ts, v]) => [ts, v.nodeCount > 0 ? v.l1Sum / v.nodeCount : 0] as [number, number]),
               },
               {
                 name: 'Unbound Hit %',
-                color: '#38bdf8',
+                color: '#2997ff',
                 dashed: true,
                 data: sorted.map(([ts, v]) => [ts, v.nodeCount > 0 ? v.ubSum / v.nodeCount : 0] as [number, number]),
               },
@@ -337,59 +337,167 @@ export function ClusterOverview({
   };
 
   return (
-    <div className="space-y-3">
-      {/* Page Header */}
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 rounded border px-3.5 py-2.5"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+    <div className="space-y-6">
+      {/* Hero KPI Surface — Apple Near-Black Tile */}
+      <section
+        className="rounded-[18px] p-6 sm:p-8"
+        style={{ backgroundColor: 'var(--tile-dark)', color: 'var(--on-dark)' }}
       >
-        <div className="flex items-center gap-2">
-          <h1 className="m-0 text-sm font-bold">{translate(lang, 'overview.title')}</h1>
-          <span className="text-xs font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
-            {overview?.cluster_id ?? '-'}
-          </span>
-          <HelpTip lang={lang} text={translate(lang, 'help.clusterIdentity')} />
-        </div>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2">
+              <span
+                className="text-[12px] font-normal font-mono-tabular tracking-[-0.01em]"
+                style={{ color: 'var(--on-dark-muted)' }}
+              >
+                {overview?.cluster_id ?? '-'}
+              </span>
+              <HelpTip lang={lang} text={translate(lang, 'help.clusterIdentity')} />
+            </div>
+            <h1 className="m-0 font-display text-[34px] sm:text-[40px] font-semibold tracking-[-0.025em] leading-[1.1] text-white">
+              {translate(lang, 'overview.title')}
+            </h1>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {canMutate ? (
+          <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
-              disabled={syncAllBusy || kpis.pendingCount === 0}
-              onClick={() => void handleSyncAllPending()}
-              className="inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-semibold transition-opacity disabled:opacity-45 cursor-pointer"
-              style={{
-                backgroundColor: kpis.pendingCount > 0 ? 'var(--warn)' : 'var(--bg-surface-2)',
-                color: kpis.pendingCount > 0 ? '#04111a' : 'var(--text-secondary)',
-                border: kpis.pendingCount > 0 ? 'none' : '1px solid var(--border)',
-              }}
+              onClick={() => onNavigate('accessed-domains')}
+              className="apple-pressable text-[14px] font-normal hover:underline cursor-pointer"
+              style={{ color: 'var(--link-on-dark)' }}
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${syncAllBusy ? 'animate-spin' : ''}`} />
-              <span>{translate(lang, 'shell.syncAllPending')}</span>
+              {translate(lang, 'nav.accessedDomains')} ›
             </button>
-          ) : (
-            <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>
-          )}
+
+            {canMutate ? (
+              <button
+                type="button"
+                disabled={syncAllBusy || kpis.pendingCount === 0}
+                onClick={() => void handleSyncAllPending()}
+                className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-45 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--accent)',
+                  color: 'var(--on-accent)',
+                }}
+              >
+                <RefreshCw className={`h-4 w-4 ${syncAllBusy ? 'animate-spin' : ''}`} />
+                <span>{translate(lang, 'shell.syncAllPending')}</span>
+              </button>
+            ) : (
+              <span
+                className="inline-flex items-center rounded-full border px-3 py-1 text-[12px] font-semibold font-mono-tabular"
+                style={{
+                  borderColor: 'rgba(255, 255, 255, 0.2)',
+                  backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                  color: 'var(--on-dark-muted)',
+                }}
+              >
+                {translate(lang, 'common.viewerReadOnly')}
+              </span>
+            )}
+          </div>
         </div>
-      </div>
+
+        {/* 4 Tabular KPI Metrics */}
+        <div
+          className="mt-7 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6 border-t pt-6"
+          style={{ borderColor: 'rgba(255, 255, 255, 0.12)' }}
+        >
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
+                {translate(lang, 'overview.kpiQps')}
+              </span>
+              <Activity className="h-4 w-4 shrink-0" style={{ color: 'var(--link-on-dark)' }} />
+            </div>
+            <div className="text-[28px] sm:text-[34px] font-semibold leading-[1.15] tracking-[-0.02em] font-mono-tabular text-white">
+              {kpis.totalQps.toFixed(1)}
+            </div>
+            <div className="text-[12px] font-normal font-mono-tabular" style={{ color: 'var(--on-dark-muted)' }}>
+              {translate(lang, 'overview.kpiQpsSub')} · {kpis.avgLatencyMs.toFixed(2)} ms
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
+                {translate(lang, 'overview.kpiCacheHit')}
+              </span>
+              <CheckCircle2 className="h-4 w-4 shrink-0" style={{ color: '#30d158' }} />
+            </div>
+            <div className="flex flex-wrap items-baseline gap-2">
+              <span className="text-[28px] sm:text-[34px] font-semibold leading-[1.15] tracking-[-0.02em] font-mono-tabular text-white">
+                {kpis.avgL1Pct.toFixed(1)}%
+              </span>
+              <span className="text-[13px] font-normal font-mono-tabular" style={{ color: 'var(--on-dark-muted)' }}>
+                L1 / {kpis.avgUbPct.toFixed(1)}% Unbound
+              </span>
+            </div>
+            <div className="text-[12px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
+              {translate(lang, 'overview.kpiCacheHitSub')}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
+                {translate(lang, 'overview.kpiBlocked')}
+              </span>
+              <ShieldAlert className="h-4 w-4 shrink-0" style={{ color: '#ff453a' }} />
+            </div>
+            <div className="text-[28px] sm:text-[34px] font-semibold leading-[1.15] tracking-[-0.02em] font-mono-tabular text-white">
+              {kpis.blockedTotal.toLocaleString()}
+            </div>
+            <div className="text-[12px] font-normal font-mono-tabular" style={{ color: 'var(--on-dark-muted)' }}>
+              {translate(lang, 'overview.kpiBlockedSub')} · {kpis.maxRpzDomains.toLocaleString()} RPZ
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
+                {translate(lang, 'overview.kpiNodes')}
+              </span>
+              <Server className="h-4 w-4 shrink-0" style={{ color: 'var(--link-on-dark)' }} />
+            </div>
+            <div className="text-[28px] sm:text-[34px] font-semibold leading-[1.15] tracking-[-0.02em] font-mono-tabular text-white">
+              {overview ? `${overview.online_nodes} / ${overview.total_nodes}` : '-'}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[12px] font-normal font-mono-tabular">
+              <span style={{ color: kpis.pendingCount > 0 ? '#ff9f0a' : '#30d158' }}>
+                {kpis.pendingCount} {translate(lang, 'shell.pendingSync')}
+              </span>
+              <span style={{ color: 'var(--on-dark-muted)' }}>·</span>
+              <button
+                type="button"
+                onClick={() => onNavigate('alert-rules')}
+                className="hover:underline cursor-pointer"
+                style={{ color: firingAlertsCount > 0 ? '#ff453a' : 'var(--link-on-dark)' }}
+              >
+                {firingAlertsCount} {translate(lang, 'shell.alerts')}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* Pending Sync Warning Banner */}
       {kpis.pendingCount > 0 && (
         <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded border px-3.5 py-2 text-xs"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[18px] border px-6 py-4 text-[13px]"
           style={{
-            backgroundColor: 'var(--warn-soft)',
-            borderColor: 'color-mix(in srgb, var(--warn) 40%, transparent)',
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'color-mix(in srgb, var(--warn) 38%, transparent)',
             color: 'var(--warn)',
           }}
         >
-          <div className="flex items-start gap-2">
+          <div className="flex items-start gap-3">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <div>
+            <div className="space-y-0.5">
               <div className="font-semibold">
                 {translate(lang, 'overview.pendingBannerTitle')} ({kpis.pendingCount})
               </div>
-              <div className="text-[11.5px]" style={{ color: 'var(--text-primary)' }}>
+              <div className="text-[13px] font-normal" style={{ color: 'var(--text-secondary)' }}>
                 {translate(lang, 'overview.pendingBannerDesc')}
               </div>
             </div>
@@ -405,11 +513,11 @@ export function ClusterOverview({
         const hasFailures = failedSynced.length > 0;
         return (
           <div
-            className="flex flex-wrap items-start justify-between gap-2 rounded border px-3 py-2 text-xs font-mono-tabular"
+            className="flex flex-wrap items-start justify-between gap-3 rounded-[18px] border px-6 py-4 text-[13px] font-mono-tabular"
             style={{
-              backgroundColor: hasFailures ? 'var(--warn-soft)' : 'var(--ok-soft)',
+              backgroundColor: 'var(--bg-surface)',
               borderColor: hasFailures
-                ? 'color-mix(in srgb, var(--warn) 35%, transparent)'
+                ? 'color-mix(in srgb, var(--warn) 38%, transparent)'
                 : 'color-mix(in srgb, var(--ok) 35%, transparent)',
               color: hasFailures ? 'var(--warn)' : 'var(--ok)',
             }}
@@ -423,13 +531,19 @@ export function ClusterOverview({
                 {translate(lang, 'overview.unreachableLabel')}={syncAllRes.unreachable.length}
               </div>
               {failedSynced.length > 0 && (
-                <div className="text-[11px]" style={{ color: 'var(--danger)' }}>
+                <div className="text-[12px]" style={{ color: 'var(--danger)' }}>
                   {failedSynced.map((f) => `${f.node_id}: ${f.error || 'failed'}`).join(' · ')}
                 </div>
               )}
             </div>
-            <button type="button" onClick={() => setSyncAllRes(null)} className="cursor-pointer">
-              <X className="h-3.5 w-3.5" />
+            <button
+              type="button"
+              onClick={() => setSyncAllRes(null)}
+              aria-label={translate(lang, 'common.close')}
+              className="apple-pressable rounded-full p-1 cursor-pointer"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <X className="h-4 w-4" />
             </button>
           </div>
         );
@@ -437,9 +551,9 @@ export function ClusterOverview({
 
       {nodeSyncMsg && (
         <div
-          className="flex items-center justify-between gap-2 rounded border px-3 py-2 text-xs font-mono-tabular"
+          className="flex items-center justify-between gap-3 rounded-[18px] border px-6 py-4 text-[13px] font-mono-tabular"
           style={{
-            backgroundColor: 'var(--ok-soft)',
+            backgroundColor: 'var(--bg-surface)',
             borderColor: 'color-mix(in srgb, var(--ok) 35%, transparent)',
             color: 'var(--ok)',
           }}
@@ -448,17 +562,23 @@ export function ClusterOverview({
             {nodeSyncMsg.node_id}: {nodeSyncMsg.status} → v{nodeSyncMsg.applied_version} (RPZ{' '}
             {nodeSyncMsg.rpz_domain_count.toLocaleString()} domains, {nodeSyncMsg.reload_ms} ms)
           </span>
-          <button type="button" onClick={() => setNodeSyncMsg(null)} className="cursor-pointer">
-            <X className="h-3.5 w-3.5" />
+          <button
+            type="button"
+            onClick={() => setNodeSyncMsg(null)}
+            aria-label={translate(lang, 'common.close')}
+            className="apple-pressable rounded-full p-1 cursor-pointer"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
       {(syncAllErr || nodeSyncErr) && (
         <div
-          className="flex items-center justify-between gap-2 rounded border px-3 py-2 text-xs font-mono-tabular"
+          className="flex items-center justify-between gap-3 rounded-[18px] border px-6 py-4 text-[13px] font-mono-tabular"
           style={{
-            backgroundColor: 'var(--danger-soft)',
+            backgroundColor: 'var(--bg-surface)',
             borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
             color: 'var(--danger)',
           }}
@@ -470,102 +590,17 @@ export function ClusterOverview({
               setSyncAllErr(null);
               setNodeSyncErr(null);
             }}
-            className="cursor-pointer"
+            aria-label={translate(lang, 'common.close')}
+            className="apple-pressable rounded-full p-1 cursor-pointer"
+            style={{ color: 'var(--text-muted)' }}
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
-      {/* 4 KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-        <div
-          className="rounded border p-3"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase" style={{ color: 'var(--text-muted)' }}>
-              {translate(lang, 'overview.kpiQps')}
-            </span>
-            <Activity className="h-4 w-4" style={{ color: 'var(--accent)' }} />
-          </div>
-          <div className="mt-1 text-xl font-bold font-mono-tabular">{kpis.totalQps.toFixed(1)}</div>
-          <div className="mt-1 text-[11px] font-mono-tabular" style={{ color: 'var(--text-secondary)' }}>
-            {translate(lang, 'overview.kpiQpsSub')} · {kpis.avgLatencyMs.toFixed(2)} ms
-          </div>
-        </div>
-
-        <div
-          className="rounded border p-3"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase" style={{ color: 'var(--text-muted)' }}>
-              {translate(lang, 'overview.kpiCacheHit')}
-            </span>
-            <CheckCircle2 className="h-4 w-4" style={{ color: 'var(--ok)' }} />
-          </div>
-          <div className="mt-1 text-xl font-bold font-mono-tabular" style={{ color: 'var(--ok)' }}>
-            {kpis.avgL1Pct.toFixed(1)}%
-            <span className="ml-1.5 text-xs font-normal" style={{ color: 'var(--text-secondary)' }}>
-              L1 / {kpis.avgUbPct.toFixed(1)}% Unbound
-            </span>
-          </div>
-          <div className="mt-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-            {translate(lang, 'overview.kpiCacheHitSub')}
-          </div>
-        </div>
-
-        <div
-          className="rounded border p-3"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase" style={{ color: 'var(--text-muted)' }}>
-              {translate(lang, 'overview.kpiBlocked')}
-            </span>
-            <ShieldAlert className="h-4 w-4" style={{ color: 'var(--danger)' }} />
-          </div>
-          <div className="mt-1 text-xl font-bold font-mono-tabular" style={{ color: 'var(--danger)' }}>
-            {kpis.blockedTotal.toLocaleString()}
-          </div>
-          <div className="mt-1 text-[11px] font-mono-tabular" style={{ color: 'var(--text-secondary)' }}>
-            {translate(lang, 'overview.kpiBlockedSub')} · {kpis.maxRpzDomains.toLocaleString()} RPZ
-          </div>
-        </div>
-
-        <div
-          className="rounded border p-3"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase" style={{ color: 'var(--text-muted)' }}>
-              {translate(lang, 'overview.kpiNodes')}
-            </span>
-            <Server className="h-4 w-4" style={{ color: 'var(--accent)' }} />
-          </div>
-          <div className="mt-1 text-xl font-bold font-mono-tabular">
-            {overview ? `${overview.online_nodes} / ${overview.total_nodes}` : '-'}
-          </div>
-          <div className="mt-1 flex items-center gap-2 text-[11px] font-mono-tabular">
-            <span style={{ color: kpis.pendingCount > 0 ? 'var(--warn)' : 'var(--ok)' }}>
-              {kpis.pendingCount} {translate(lang, 'shell.pendingSync')}
-            </span>
-            <span style={{ color: 'var(--text-muted)' }}>·</span>
-            <button
-              type="button"
-              onClick={() => onNavigate('alert-rules')}
-              className="hover:underline cursor-pointer"
-              style={{ color: firingAlertsCount > 0 ? 'var(--danger)' : 'var(--text-secondary)' }}
-            >
-              {firingAlertsCount} {translate(lang, 'shell.alerts')}
-            </button>
-          </div>
-        </div>
-      </div>
-
       {/* ECharts Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <MetricsChart
           lang={lang}
           theme={theme}
@@ -585,16 +620,18 @@ export function ClusterOverview({
       </div>
 
       {/* Cluster Nodes Table */}
-      <div
-        className="rounded border"
+      <section
+        className="overflow-hidden rounded-[18px] border"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
       >
         <div
-          className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2"
-          style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+          className="flex flex-wrap items-center justify-between gap-2 border-b px-6 py-4"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
         >
-          <span className="text-xs font-semibold">{translate(lang, 'overview.nodesTableTitle')}</span>
-          <span className="text-[11px] font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
+          <span className="text-[17px] font-semibold tracking-[-0.02em]">
+            {translate(lang, 'overview.nodesTableTitle')}
+          </span>
+          <span className="text-[12px] font-normal font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
             {overview
               ? `${overview.online_nodes}/${overview.total_nodes} ${translate(lang, 'shell.online')}`
               : translate(lang, 'common.loading')}
@@ -602,29 +639,29 @@ export function ClusterOverview({
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
+          <table className="w-full border-collapse text-left text-[13px]">
             <thead>
               <tr
-                className="border-b text-[10.5px] uppercase"
+                className="border-b text-[11px] uppercase tracking-[0.02em]"
                 style={{
                   backgroundColor: 'var(--bg-surface-2)',
-                  borderColor: 'var(--border)',
+                  borderColor: 'var(--divider-soft)',
                   color: 'var(--text-muted)',
                 }}
               >
-                <th className="px-3 py-2 font-semibold">{translate(lang, 'overview.colNode')}</th>
-                <th className="px-3 py-2 font-semibold">{translate(lang, 'overview.colRole')}</th>
-                <th className="px-3 py-2 font-semibold">{translate(lang, 'overview.colAddr')}</th>
-                <th className="px-3 py-2 font-semibold">{translate(lang, 'overview.colStatus')}</th>
-                <th className="px-3 py-2 font-semibold text-right">{translate(lang, 'overview.colQps')}</th>
-                <th className="px-3 py-2 font-semibold text-right">{translate(lang, 'overview.colL1Hit')}</th>
-                <th className="px-3 py-2 font-semibold text-right">{translate(lang, 'overview.colBlocked')}</th>
-                <th className="px-3 py-2 font-semibold">{translate(lang, 'overview.colPolicyVer')}</th>
-                <th className="px-3 py-2 font-semibold">{translate(lang, 'overview.colSyncStatus')}</th>
-                <th className="px-3 py-2 font-semibold text-right">{translate(lang, 'common.actions')}</th>
+                <th className="px-4 py-3 font-semibold">{translate(lang, 'overview.colNode')}</th>
+                <th className="px-3 py-3 font-semibold">{translate(lang, 'overview.colRole')}</th>
+                <th className="px-3 py-3 font-semibold">{translate(lang, 'overview.colAddr')}</th>
+                <th className="px-3 py-3 font-semibold">{translate(lang, 'overview.colStatus')}</th>
+                <th className="px-3 py-3 font-semibold text-right">{translate(lang, 'overview.colQps')}</th>
+                <th className="px-3 py-3 font-semibold text-right">{translate(lang, 'overview.colL1Hit')}</th>
+                <th className="px-3 py-3 font-semibold text-right">{translate(lang, 'overview.colBlocked')}</th>
+                <th className="px-3 py-3 font-semibold whitespace-nowrap">{translate(lang, 'overview.colPolicyVer')}</th>
+                <th className="px-3 py-3 font-semibold">{translate(lang, 'overview.colSyncStatus')}</th>
+                <th className="px-4 py-3 font-semibold text-right">{translate(lang, 'common.actions')}</th>
               </tr>
             </thead>
-            <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--border)' }}>
+            <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
               {(overview?.nodes ?? []).map((node) => {
                 const m = metricsByNode[node.node_id];
                 const latest = m?.latest?.metrics ?? (m?.raw.length ? m.raw[m.raw.length - 1] : undefined);
@@ -632,65 +669,66 @@ export function ClusterOverview({
                 const blocked = estats
                   ? estats.counters.blocked_komdigi + estats.counters.blocked_custom
                   : undefined;
+                const isPending = node.policy_sync_status === 'pending_sync';
 
                 return (
                   <tr
                     key={node.node_id}
                     className="transition-colors hover:bg-[var(--bg-surface-hover)]"
-                    style={{ borderColor: 'var(--border)' }}
+                    style={{ borderColor: 'var(--divider-soft)' }}
                   >
-                    <td className="px-3 py-2 font-semibold">
+                    <td className="px-4 py-3.5 font-semibold whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => onNavigate('node-detail', node.node_id)}
-                        className="inline-flex items-center gap-1.5 text-left hover:underline cursor-pointer"
+                        className="apple-pressable inline-flex items-center gap-2 text-left hover:underline cursor-pointer"
                         style={{ color: 'var(--accent)' }}
                       >
                         <Server className="h-3.5 w-3.5 shrink-0" />
                         <span>{node.name || node.node_id}</span>
                       </button>
                     </td>
-                    <td className="px-3 py-2">{node.role}</td>
-                    <td className="px-3 py-2" style={{ color: 'var(--text-secondary)' }}>
+                    <td className="px-3 py-3.5 font-normal whitespace-nowrap">{node.role}</td>
+                    <td className="px-3 py-3.5 font-normal whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
                       {node.advertise_addr}
                     </td>
-                    <td className="px-3 py-2">
+                    <td className="px-3 py-3.5 whitespace-nowrap">
                       <StatusBadge variant="ok" dot>
                         {translate(lang, 'status.online')}
                       </StatusBadge>
                     </td>
-                    <td className="px-3 py-2 text-right">
+                    <td className="px-3 py-3.5 text-right font-normal whitespace-nowrap">
                       {latest ? latest.qps.toFixed(1) : '-'}
                     </td>
-                    <td className="px-3 py-2 text-right">
+                    <td className="px-3 py-3.5 text-right font-normal whitespace-nowrap">
                       {latest ? `${(latest.l1_hit_ratio * 100).toFixed(1)}%` : '-'}
                     </td>
-                    <td className="px-3 py-2 text-right">
+                    <td className="px-3 py-3.5 text-right font-normal whitespace-nowrap">
                       {blocked !== undefined ? blocked.toLocaleString() : '-'}
                     </td>
-                    <td className="px-3 py-2">
+                    <td className="px-3 py-3.5 font-normal whitespace-nowrap">
                       v{node.applied_policy_version} / v{node.target_policy_version}
                     </td>
-                    <td className="px-3 py-2">
+                    <td className="px-3 py-3.5 whitespace-nowrap">
                       <StatusBadge variant={variantForStatus(node.policy_sync_status)} dot>
-                        {node.policy_sync_status === 'pending_sync'
+                        {isPending
                           ? translate(lang, 'status.pending_sync')
                           : translate(lang, 'status.in_sync')}
                       </StatusBadge>
                     </td>
-                    <td className="px-3 py-2 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
+                    <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() => void openDiffModal(node.node_id)}
-                          className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] hover:opacity-85 cursor-pointer"
+                          className="apple-pressable inline-flex items-center gap-1.5 rounded-[11px] border px-3 py-1.5 text-[12px] font-normal cursor-pointer"
                           style={{
                             backgroundColor: 'var(--bg-surface-2)',
                             borderColor: 'var(--border)',
-                            color: 'var(--text-primary)',
+                            color: 'var(--text-secondary)',
                           }}
                         >
-                          <Eye className="h-3 w-3" />
+                          <Eye className="h-3.5 w-3.5" />
                           <span>{translate(lang, 'overview.viewDiff')}</span>
                         </button>
                         {canMutate && (
@@ -698,14 +736,19 @@ export function ClusterOverview({
                             type="button"
                             disabled={syncingNodeId !== null}
                             onClick={() => void handleSyncNode(node.node_id)}
-                            className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
-                            style={{
-                              backgroundColor:
-                                node.policy_sync_status === 'pending_sync'
-                                  ? 'var(--warn)'
-                                  : 'var(--accent)',
-                              color: '#04111a',
-                            }}
+                            className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-normal disabled:opacity-50 cursor-pointer"
+                            style={
+                              isPending
+                                ? {
+                                    backgroundColor: 'var(--accent)',
+                                    color: 'var(--on-accent)',
+                                  }
+                                : {
+                                    backgroundColor: 'var(--bg-surface)',
+                                    border: '1px solid var(--accent)',
+                                    color: 'var(--accent)',
+                                  }
+                            }
                           >
                             <Play className="h-3 w-3" />
                             <span>{translate(lang, 'shell.syncNow')}</span>
@@ -718,32 +761,32 @@ export function ClusterOverview({
               })}
 
               {offlineNodes.map((u) => (
-                <tr key={u.node_id} style={{ borderColor: 'var(--border)' }}>
-                  <td className="px-3 py-2 font-semibold">
+                <tr key={u.node_id} style={{ borderColor: 'var(--divider-soft)' }}>
+                  <td className="px-5 py-3.5 font-semibold">
                     <button
                       type="button"
                       onClick={() => onNavigate('node-detail', u.node_id)}
-                      className="inline-flex items-center gap-1.5 text-left hover:underline cursor-pointer"
+                      className="apple-pressable inline-flex items-center gap-2 text-left hover:underline cursor-pointer"
                       style={{ color: 'var(--text-secondary)' }}
                     >
                       <Server className="h-3.5 w-3.5 shrink-0" />
                       <span>{u.name}</span>
                     </button>
                   </td>
-                  <td className="px-3 py-2">{u.role}</td>
-                  <td className="px-3 py-2" style={{ color: 'var(--text-secondary)' }}>
+                  <td className="px-4 py-3.5 font-normal">{u.role}</td>
+                  <td className="px-4 py-3.5 font-normal" style={{ color: 'var(--text-secondary)' }}>
                     {u.advertise_addr}
                   </td>
-                  <td className="px-3 py-2">
+                  <td className="px-4 py-3.5">
                     <StatusBadge variant="danger" dot>
                       {translate(lang, 'status.offline')}
                     </StatusBadge>
                   </td>
-                  <td className="px-3 py-2 text-right">-</td>
-                  <td className="px-3 py-2 text-right">-</td>
-                  <td className="px-3 py-2 text-right">-</td>
-                  <td className="px-3 py-2">-</td>
-                  <td className="px-3 py-2 text-[11px]" style={{ color: 'var(--danger)' }} colSpan={2}>
+                  <td className="px-4 py-3.5 text-right">-</td>
+                  <td className="px-4 py-3.5 text-right">-</td>
+                  <td className="px-4 py-3.5 text-right">-</td>
+                  <td className="px-4 py-3.5">-</td>
+                  <td className="px-5 py-3.5 text-[12px] font-normal" style={{ color: 'var(--danger)' }} colSpan={2}>
                     {u.error}
                   </td>
                 </tr>
@@ -751,10 +794,10 @@ export function ClusterOverview({
             </tbody>
           </table>
         </div>
-      </div>
+      </section>
 
       {/* 4-Node Dig & Recent Audit */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         <div className="xl:col-span-2">
           <DigPanel
             lang={lang}
@@ -764,67 +807,77 @@ export function ClusterOverview({
           />
         </div>
 
-        <div
-          className="rounded border flex flex-col"
+        <section
+          className="overflow-hidden rounded-[18px] border flex flex-col"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         >
           <div
-            className="flex items-center justify-between border-b px-3 py-2"
-            style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+            className="flex items-center justify-between border-b px-6 py-4"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
           >
-            <span className="text-xs font-semibold">{translate(lang, 'overview.auditTitle')}</span>
+            <span className="text-[15px] font-semibold tracking-[-0.015em]">
+              {translate(lang, 'overview.auditTitle')}
+            </span>
             <button
               type="button"
               onClick={() => onNavigate('users-audit')}
-              className="text-[11px] hover:underline cursor-pointer"
+              className="apple-pressable text-[13px] font-normal hover:underline cursor-pointer"
               style={{ color: 'var(--accent)' }}
             >
               {translate(lang, 'nav.usersAudit')}
             </button>
           </div>
-          <div className="flex-1 overflow-y-auto divide-y p-2 text-[11.5px] font-mono-tabular" style={{ borderColor: 'var(--border)' }}>
+          <div
+            className="flex-1 overflow-y-auto divide-y p-6 text-[12px] font-mono-tabular"
+            style={{ borderColor: 'var(--divider-soft)' }}
+          >
             {auditLogs.length === 0 ? (
-              <div className="py-6 text-center" style={{ color: 'var(--text-muted)' }}>
+              <div className="py-8 text-center font-normal" style={{ color: 'var(--text-muted)' }}>
                 {translate(lang, 'common.noData')}
               </div>
             ) : (
               auditLogs.map((log) => (
-                <div key={log.id} className="py-1.5 space-y-0.5" style={{ borderColor: 'var(--border)' }}>
+                <div key={log.id} className="py-3 first:pt-0 last:pb-0 space-y-1" style={{ borderColor: 'var(--divider-soft)' }}>
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold truncate" style={{ color: 'var(--accent)' }}>
                       {log.action}
                     </span>
-                    <span className="text-[10.5px] shrink-0" style={{ color: 'var(--text-muted)' }}>
+                    <span className="text-[11px] font-normal shrink-0" style={{ color: 'var(--text-muted)' }}>
                       {new Date(log.ts * 1000).toLocaleTimeString([], { hour12: false })}
                     </span>
                   </div>
-                  <div className="truncate text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
+                  <div className="truncate text-[11px] font-normal" style={{ color: 'var(--text-secondary)' }}>
                     {log.actor} · {log.node_id} · {log.target || '-'}
                   </div>
                 </div>
               ))
             )}
           </div>
-        </div>
+        </section>
       </div>
 
       {/* Policy Diff Modal */}
       {diffModalNodeId && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="fixed inset-0 bg-black/60" onClick={() => setDiffModalNodeId(null)} />
+          <div
+            className="fixed inset-0 bg-black/40 backdrop-blur-sm"
+            onClick={() => setDiffModalNodeId(null)}
+          />
           <div
             role="dialog"
             aria-label={translate(lang, 'overview.diffModalTitle')}
-            className="relative z-10 flex max-h-[85vh] w-full max-w-2xl flex-col rounded border shadow-2xl"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
+            className="relative z-10 flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-[18px] border"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
           >
             <div
-              className="flex items-center justify-between border-b px-4 py-2.5"
-              style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+              className="flex items-center justify-between border-b px-6 py-4"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
             >
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold">{translate(lang, 'overview.diffModalTitle')}</span>
-                <span className="text-xs font-mono-tabular" style={{ color: 'var(--accent)' }}>
+              <div className="flex items-center gap-2.5">
+                <span className="text-[17px] font-semibold tracking-[-0.02em]">
+                  {translate(lang, 'overview.diffModalTitle')}
+                </span>
+                <span className="text-[13px] font-normal font-mono-tabular" style={{ color: 'var(--accent)' }}>
                   {diffModalNodeId}
                 </span>
               </div>
@@ -832,23 +885,23 @@ export function ClusterOverview({
                 type="button"
                 onClick={() => setDiffModalNodeId(null)}
                 aria-label={translate(lang, 'common.close')}
-                className="rounded p-1 hover:opacity-80 cursor-pointer"
+                className="apple-pressable rounded-full p-1.5 hover:opacity-80 cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+            <div className="flex-1 overflow-y-auto p-6 space-y-5">
               {diffLoading && (
-                <div className="text-xs font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
+                <div className="text-[13px] font-normal font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
                   {translate(lang, 'common.loading')}
                 </div>
               )}
 
               {diffErr && (
                 <div
-                  className="rounded border px-3 py-2 text-xs font-mono-tabular"
+                  className="rounded-[11px] border px-4 py-3 text-[13px] font-normal font-mono-tabular"
                   style={{
                     backgroundColor: 'var(--danger-soft)',
                     borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
@@ -861,33 +914,37 @@ export function ClusterOverview({
 
               {diffData && (
                 <>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div
-                      className="rounded border p-2.5"
+                      className="rounded-[11px] border p-3.5"
                       style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
                     >
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                      <div className="text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
                         {translate(lang, 'overview.appliedVer')}
                       </div>
-                      <div className="text-sm font-bold font-mono-tabular">v{diffData.applied_version}</div>
+                      <div className="mt-1 text-[17px] font-semibold font-mono-tabular">
+                        v{diffData.applied_version}
+                      </div>
                     </div>
                     <div
-                      className="rounded border p-2.5"
+                      className="rounded-[11px] border p-3.5"
                       style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
                     >
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                      <div className="text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
                         {translate(lang, 'overview.targetVer')}
                       </div>
-                      <div className="text-sm font-bold font-mono-tabular">v{diffData.target_version}</div>
+                      <div className="mt-1 text-[17px] font-semibold font-mono-tabular">
+                        v{diffData.target_version}
+                      </div>
                     </div>
                     <div
-                      className="rounded border p-2.5"
+                      className="rounded-[11px] border p-3.5"
                       style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
                     >
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                      <div className="text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
                         {translate(lang, 'overview.colSyncStatus')}
                       </div>
-                      <div className="mt-0.5">
+                      <div className="mt-1.5">
                         <StatusBadge variant={variantForStatus(diffData.sync_status)} dot>
                           {diffData.sync_status === 'pending_sync'
                             ? translate(lang, 'status.pending_sync')
@@ -897,8 +954,8 @@ export function ClusterOverview({
                     </div>
                   </div>
 
-                  <div className="space-y-1.5">
-                    <div className="text-xs font-semibold">
+                  <div className="space-y-2.5">
+                    <div className="text-[14px] font-semibold">
                       {translate(lang, 'overview.policiesCount')} ({diffData.policies.length})
                     </div>
                     {diffData.policies.map((pol) => {
@@ -907,33 +964,32 @@ export function ClusterOverview({
                       return (
                         <div
                           key={pol.key}
-                          className="rounded border"
+                          className="overflow-hidden rounded-[11px] border"
                           style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
                         >
                           <button
                             type="button"
                             onClick={() => setExpandedPolicyKey(isExpanded ? null : pol.key)}
-                            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-mono-tabular cursor-pointer"
+                            className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-[13px] font-mono-tabular cursor-pointer"
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="font-semibold truncate">{pol.key}</span>
-                              {isNewerThanApplied && (
+                              {isNewerThanApplied ? (
                                 <StatusBadge variant="warn">v{pol.version}</StatusBadge>
-                              )}
-                              {!isNewerThanApplied && (
+                              ) : (
                                 <StatusBadge variant="neutral">v{pol.version}</StatusBadge>
                               )}
                             </div>
-                            <span className="text-[10.5px] shrink-0" style={{ color: 'var(--text-muted)' }}>
+                            <span className="text-[11px] font-normal shrink-0" style={{ color: 'var(--text-muted)' }}>
                               {pol.updated_by || '-'}
                             </span>
                           </button>
                           {isExpanded && (
                             <pre
-                              className="m-0 max-h-56 overflow-auto border-t p-2.5 text-[11px] font-mono-tabular"
+                              className="m-0 max-h-56 overflow-auto border-t p-3.5 text-[12px] font-mono-tabular"
                               style={{
                                 backgroundColor: 'var(--bg-inset)',
-                                borderColor: 'var(--border)',
+                                borderColor: 'var(--divider-soft)',
                                 color: 'var(--text-secondary)',
                               }}
                             >
@@ -949,14 +1005,18 @@ export function ClusterOverview({
             </div>
 
             <div
-              className="flex items-center justify-end gap-2 border-t px-4 py-2.5"
-              style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+              className="flex items-center justify-end gap-3 border-t px-6 py-4"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
             >
               <button
                 type="button"
                 onClick={() => setDiffModalNodeId(null)}
-                className="rounded border px-3 py-1 text-xs cursor-pointer"
-                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                className="apple-pressable rounded-[11px] border px-4 py-2 text-[14px] font-normal cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-surface-2)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-secondary)',
+                }}
               >
                 {translate(lang, 'common.close')}
               </button>
@@ -965,8 +1025,8 @@ export function ClusterOverview({
                   type="button"
                   disabled={syncingNodeId !== null}
                   onClick={() => void handleSyncNode(diffModalNodeId)}
-                  className="inline-flex items-center gap-1.5 rounded px-3 py-1 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
+                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
                 >
                   <Play className="h-3.5 w-3.5" />
                   <span>{translate(lang, 'shell.syncNow')}</span>

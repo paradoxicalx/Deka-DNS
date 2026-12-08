@@ -48,23 +48,23 @@ function readThemePalette(theme: Theme) {
         textSecondary: textSecondary || textPrimary,
         textMuted: textMuted || textSecondary || textPrimary,
         border,
-        tooltipBg: surface2 || (theme === 'dark' ? '#161f30' : '#f8fafc'),
+        tooltipBg: surface2 || (theme === 'dark' ? '#2a2a2c' : '#fafafc'),
       };
     }
   }
   return theme === 'dark'
     ? {
-        textPrimary: '#e5e7eb',
-        textSecondary: '#9ca3af',
-        textMuted: '#6b7280',
-        border: '#1f2a3c',
-        tooltipBg: '#161f30',
+        textPrimary: '#ffffff',
+        textSecondary: '#cccccc',
+        textMuted: '#9a9aa0',
+        border: 'rgba(255, 255, 255, 0.12)',
+        tooltipBg: '#2a2a2c',
       }
     : {
-        textPrimary: '#0f172a',
-        textSecondary: '#334155',
-        textMuted: '#64748b',
-        border: '#cbd5e1',
+        textPrimary: '#1d1d1f',
+        textSecondary: '#333333',
+        textMuted: '#7a7a7a',
+        border: '#e0e0e0',
         tooltipBg: '#ffffff',
       };
 }
@@ -124,8 +124,8 @@ export function MetricsChart({
         borderWidth: 1,
         textStyle: {
           color: palette.textPrimary,
-          fontSize: 11,
-          fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+          fontSize: 12,
+          fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
         },
         axisPointer: {
           type: 'line',
@@ -149,8 +149,8 @@ export function MetricsChart({
         axisTick: { show: false },
         axisLabel: {
           color: palette.textMuted,
-          fontSize: 10,
-          fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+          fontSize: 11,
+          fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
         },
         splitLine: { show: false },
       },
@@ -166,8 +166,8 @@ export function MetricsChart({
         },
         axisLabel: {
           color: palette.textMuted,
-          fontSize: 10,
-          fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+          fontSize: 11,
+          fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
           formatter: ax.unit ? `{value}${ax.unit}` : '{value}',
         },
         splitLine: {
@@ -228,28 +228,28 @@ export function MetricsChart({
 
   return (
     <div
-      className="rounded border"
+      className="overflow-hidden rounded-[18px] border"
       style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
     >
       <div
-        className="flex items-center justify-between gap-2 border-b px-3 py-1.5"
-        style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+        className="flex items-center justify-between gap-2 border-b px-5 py-3.5"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
       >
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="truncate text-xs font-semibold">{title}</span>
+          <span className="truncate text-[15px] font-semibold tracking-[-0.015em]">{title}</span>
           {helpTip && <HelpTip lang={lang} text={helpTip} />}
         </div>
         {subtitle && (
-          <span className="truncate text-[10.5px] font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
+          <span className="truncate text-[12px] font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
             {subtitle}
           </span>
         )}
       </div>
 
-      <div className="relative p-2" style={{ height }}>
+      <div className="relative p-4" style={{ height }}>
         {!hasData ? (
           <div
-            className="flex h-full items-center justify-center text-xs font-mono-tabular"
+            className="flex h-full items-center justify-center text-[13px] font-mono-tabular"
             style={{ color: 'var(--text-muted)' }}
           >
             {loading ? translate(lang, 'common.loading') : emptyText ?? translate(lang, 'common.noData')}

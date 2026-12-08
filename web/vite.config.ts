@@ -13,7 +13,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'https://127.0.0.1:8443',
+        target: process.env.VITE_API_TARGET || 'https://127.0.0.1:8443',
         changeOrigin: false,
         secure: false,
         ws: true,

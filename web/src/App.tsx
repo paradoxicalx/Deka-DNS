@@ -36,7 +36,7 @@ function getInitialTheme(): Theme {
   } catch {
     // ignore storage errors
   }
-  return 'dark';
+  return 'light';
 }
 
 function persistTheme(theme: Theme): void {
@@ -213,30 +213,30 @@ export function App() {
   if (authPhase === 'loading') {
     return (
       <div
-        className="flex min-h-screen flex-col items-center justify-center gap-3 p-4"
+        className="flex min-h-screen flex-col items-center justify-center p-6"
         style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}
       >
         {authBootError ? (
           <div
-            className="max-w-md rounded border p-4 text-center"
+            className="w-full max-w-md rounded-[18px] border p-8 text-center"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
           >
-            <AlertTriangle className="mx-auto mb-2 h-6 w-6" style={{ color: 'var(--danger)' }} />
-            <div className="mb-2 text-xs font-mono-tabular" style={{ color: 'var(--danger)' }}>
+            <AlertTriangle className="mx-auto mb-3 h-7 w-7" style={{ color: 'var(--danger)' }} />
+            <div className="mb-4 text-[14px] font-mono-tabular" style={{ color: 'var(--danger)' }}>
               {authBootError}
             </div>
             <button
               type="button"
               onClick={() => void checkSession()}
-              className="inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
+              className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-[14px] font-normal cursor-pointer"
+              style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              <RefreshCw className="h-4 w-4" />
               {translate(lang, 'common.retry')}
             </button>
           </div>
         ) : (
-          <div className="flex items-center gap-2 text-xs font-mono-tabular" style={{ color: 'var(--text-secondary)' }}>
+          <div className="flex items-center gap-2.5 text-[14px]" style={{ color: 'var(--text-secondary)' }}>
             <RefreshCw className="h-4 w-4 animate-spin" style={{ color: 'var(--accent)' }} />
             <span>{translate(lang, 'auth.checking')}</span>
           </div>

@@ -6,6 +6,7 @@ import {
   RefreshCw,
   Save,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang, type RouteId } from '../lib/i18n';
@@ -50,6 +51,15 @@ const DEFAULT_BLOCKPAGE_CONFIG: BlockPageConfig = {
   default_block_ipv6: null,
   block_ttl: 60,
 };
+
+const HTTPS_MODE_OPTIONS: Array<{
+  value: BlockPageHTTPSMode;
+  labelKey: 'blockpage.httpsDisabled' | 'blockpage.httpsFastClose' | 'blockpage.httpsLocalTls';
+}> = [
+  { value: 'disabled', labelKey: 'blockpage.httpsDisabled' },
+  { value: 'fast_close', labelKey: 'blockpage.httpsFastClose' },
+  { value: 'local_tls', labelKey: 'blockpage.httpsLocalTls' },
+];
 
 export function BlockPageEditor({
   lang,
@@ -233,27 +243,44 @@ export function BlockPageEditor({
     }
   };
 
+  const inputStyle = {
+    backgroundColor: 'var(--bg-inset)',
+    borderColor: 'var(--border)',
+    color: 'var(--text-primary)',
+  };
+
+  const labelStyle = {
+    color: 'var(--text-secondary)',
+  };
+
   return (
-    <div className="space-y-3">
-      {/* Header */}
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 rounded border px-3.5 py-2.5"
+    <div className="space-y-6">
+      {/* Editorial Header */}
+      <section
+        className="flex flex-wrap items-start justify-between gap-4 rounded-[18px] border p-6"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
       >
-        <div className="flex items-center gap-2">
-          <ShieldCheck className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
-          <h1 className="m-0 text-sm font-bold">{translate(lang, 'blockpage.title')}</h1>
-          <HelpTip lang={lang} text={translate(lang, 'blockpage.helpAntiLeak')} />
+        <div className="min-w-0 max-w-3xl space-y-1.5">
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="h-5 w-5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <h1 className="font-display m-0 text-[28px] sm:text-[34px] font-semibold tracking-[-0.022em] leading-[1.12]">
+              {translate(lang, 'blockpage.title')}
+            </h1>
+            <HelpTip lang={lang} text={translate(lang, 'blockpage.helpAntiLeak')} />
+          </div>
+          <p className="m-0 text-[14px] font-normal" style={{ color: 'var(--text-muted)' }}>
+            {translate(lang, 'blockpage.helpAntiLeak')}
+          </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           {!canMutate && (
             <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>
           )}
           <button
             type="button"
             onClick={() => void loadPolicies()}
-            className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs hover:opacity-85 cursor-pointer"
+            className="apple-pressable inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[13px] font-normal hover:opacity-85 cursor-pointer"
             style={{
               backgroundColor: 'var(--bg-surface-2)',
               borderColor: 'var(--border)',
@@ -264,13 +291,13 @@ export function BlockPageEditor({
             <span>{translate(lang, 'shell.refresh')}</span>
           </button>
         </div>
-      </div>
+      </section>
 
       {!canMutate && (
         <div
-          className="rounded border px-3.5 py-2 text-xs"
+          className="rounded-[18px] border px-6 py-4 text-[13px] font-normal"
           style={{
-            backgroundColor: 'var(--bg-surface-2)',
+            backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border)',
             color: 'var(--text-secondary)',
           }}
@@ -292,7 +319,7 @@ export function BlockPageEditor({
 
       {loadError && (
         <div
-          className="flex items-center gap-2 rounded border px-3.5 py-2 text-xs font-mono-tabular"
+          className="flex items-center gap-2.5 rounded-[18px] border px-6 py-4 text-[13px] font-normal font-mono-tabular"
           style={{
             backgroundColor: 'var(--danger-soft)',
             borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
@@ -306,7 +333,7 @@ export function BlockPageEditor({
 
       {feedback && (
         <div
-          className="flex items-center justify-between gap-2 rounded border px-3.5 py-2 text-xs font-mono-tabular"
+          className="flex items-center justify-between gap-3 rounded-[18px] border px-6 py-4 text-[13px] font-normal font-mono-tabular"
           style={{
             backgroundColor: feedback.kind === 'ok' ? 'var(--ok-soft)' : 'var(--danger-soft)',
             borderColor:
@@ -316,7 +343,7 @@ export function BlockPageEditor({
             color: feedback.kind === 'ok' ? 'var(--ok)' : 'var(--danger)',
           }}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5">
             {feedback.kind === 'ok' ? (
               <CheckCircle2 className="h-4 w-4 shrink-0" />
             ) : (
@@ -324,27 +351,34 @@ export function BlockPageEditor({
             )}
             <span>{feedback.text}</span>
           </div>
-          <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
-            ✕
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label={translate(lang, 'common.close')}
+            className="apple-pressable rounded-full p-1 cursor-pointer hover:opacity-80"
+          >
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-start">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Left: Config Form */}
         <form
           onSubmit={(e) => void handleSave(e)}
-          className="xl:col-span-6 rounded border"
+          className="xl:col-span-6 overflow-hidden rounded-[18px] border"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         >
           <div
-            className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2"
-            style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+            className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
           >
-            <div className="flex items-center gap-2 text-xs font-semibold">
-              <span>{translate(lang, 'blockpage.configTitle')}</span>
+            <div className="flex items-center gap-2.5">
+              <h2 className="m-0 text-[17px] font-semibold tracking-[-0.015em]">
+                {translate(lang, 'blockpage.configTitle')}
+              </h2>
               {bpPolicy && (
-                <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                <span className="font-mono-tabular text-[13px] font-normal" style={{ color: 'var(--text-muted)' }}>
                   v{bpPolicy.version}
                 </span>
               )}
@@ -353,8 +387,8 @@ export function BlockPageEditor({
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center gap-1.5 rounded px-3 py-1 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
+                className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
               >
                 <Save className="h-3.5 w-3.5" />
                 <span>
@@ -366,20 +400,21 @@ export function BlockPageEditor({
             )}
           </div>
 
-          <div className="p-3.5 space-y-3">
-            <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+          <div className="p-6 space-y-5">
+            <label className="flex items-center gap-2.5 text-[14px] font-normal cursor-pointer">
               <input
                 type="checkbox"
                 disabled={!canMutate}
                 checked={cfg.enabled}
                 onChange={(e) => setCfg((p) => ({ ...p, enabled: e.target.checked }))}
+                className="h-4 w-4 accent-[#0066cc] cursor-pointer"
               />
               <span>{translate(lang, 'blockpage.enabled')}</span>
             </label>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
                   {translate(lang, 'blockpage.brandName')}
                 </label>
                 <input
@@ -387,13 +422,13 @@ export function BlockPageEditor({
                   disabled={!canMutate}
                   value={cfg.brand_name}
                   onChange={(e) => setCfg((p) => ({ ...p, brand_name: e.target.value }))}
-                  className="w-full rounded border px-2.5 py-1.5 text-xs"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px]"
+                  style={inputStyle}
                 />
               </div>
 
               <div>
-                <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
                   {translate(lang, 'blockpage.logoUrl')}
                 </label>
                 <input
@@ -402,14 +437,14 @@ export function BlockPageEditor({
                   value={cfg.logo_url}
                   onChange={(e) => setCfg((p) => ({ ...p, logo_url: e.target.value }))}
                   placeholder="https://isp.net.id/logo.png"
-                  className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
+                  style={inputStyle}
                 />
               </div>
             </div>
 
             <div>
-              <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
                 {translate(lang, 'blockpage.pageTitle')}
               </label>
               <input
@@ -417,13 +452,13 @@ export function BlockPageEditor({
                 disabled={!canMutate}
                 value={cfg.title}
                 onChange={(e) => setCfg((p) => ({ ...p, title: e.target.value }))}
-                className="w-full rounded border px-2.5 py-1.5 text-xs"
-                style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                className="w-full rounded-[11px] border px-3.5 py-2 text-[14px]"
+                style={inputStyle}
               />
             </div>
 
             <div>
-              <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
                 {translate(lang, 'blockpage.message')}
               </label>
               <textarea
@@ -431,13 +466,13 @@ export function BlockPageEditor({
                 disabled={!canMutate}
                 value={cfg.message}
                 onChange={(e) => setCfg((p) => ({ ...p, message: e.target.value }))}
-                className="w-full rounded border px-2.5 py-1.5 text-xs"
-                style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                className="w-full rounded-[11px] border px-3.5 py-2 text-[14px]"
+                style={inputStyle}
               />
             </div>
 
             <div>
-              <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+              <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
                 {translate(lang, 'blockpage.regulationText')}
               </label>
               <textarea
@@ -445,14 +480,17 @@ export function BlockPageEditor({
                 disabled={!canMutate}
                 value={cfg.regulation_text}
                 onChange={(e) => setCfg((p) => ({ ...p, regulation_text: e.target.value }))}
-                className="w-full rounded border px-2.5 py-1.5 text-xs"
-                style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                className="w-full rounded-[11px] border px-3.5 py-2 text-[14px]"
+                style={inputStyle}
               />
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            <div
+              className="border-t pt-5 grid grid-cols-1 md:grid-cols-3 gap-4"
+              style={{ borderColor: 'var(--divider-soft)' }}
+            >
               <div>
-                <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
                   {translate(lang, 'blockpage.whatsapp')}
                 </label>
                 <input
@@ -461,13 +499,13 @@ export function BlockPageEditor({
                   value={cfg.helpdesk_whatsapp}
                   onChange={(e) => setCfg((p) => ({ ...p, helpdesk_whatsapp: e.target.value }))}
                   placeholder="+6281234567890"
-                  className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
+                  style={inputStyle}
                 />
               </div>
 
               <div>
-                <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
                   {translate(lang, 'blockpage.email')}
                 </label>
                 <input
@@ -476,13 +514,13 @@ export function BlockPageEditor({
                   value={cfg.helpdesk_email}
                   onChange={(e) => setCfg((p) => ({ ...p, helpdesk_email: e.target.value }))}
                   placeholder="noc@isp.net.id"
-                  className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
+                  style={inputStyle}
                 />
               </div>
 
               <div>
-                <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
                   {translate(lang, 'blockpage.website')}
                 </label>
                 <input
@@ -491,128 +529,144 @@ export function BlockPageEditor({
                   value={cfg.helpdesk_website}
                   onChange={(e) => setCfg((p) => ({ ...p, helpdesk_website: e.target.value }))}
                   placeholder="https://helpdesk.isp.net.id"
-                  className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
+                  style={inputStyle}
                 />
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            <div className="border-t pt-5 space-y-4" style={{ borderColor: 'var(--divider-soft)' }}>
               <div>
-                <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                <label className="block mb-2 text-[12px] font-semibold" style={labelStyle}>
                   {translate(lang, 'blockpage.httpsMode')}
                 </label>
-                <select
-                  disabled={!canMutate}
-                  value={cfg.https_mode}
-                  onChange={(e) =>
-                    setCfg((p) => ({ ...p, https_mode: e.target.value as BlockPageHTTPSMode }))
-                  }
-                  className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                >
-                  <option value="disabled">{translate(lang, 'blockpage.httpsDisabled')}</option>
-                  <option value="fast_close">{translate(lang, 'blockpage.httpsFastClose')}</option>
-                  <option value="local_tls">{translate(lang, 'blockpage.httpsLocalTls')}</option>
-                </select>
+                <div className="flex flex-wrap gap-2.5" role="radiogroup" aria-label={translate(lang, 'blockpage.httpsMode')}>
+                  {HTTPS_MODE_OPTIONS.map((opt) => {
+                    const selected = cfg.https_mode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={!canMutate}
+                        onClick={() => setCfg((p) => ({ ...p, https_mode: opt.value }))}
+                        className="apple-pressable rounded-full px-4 py-2 text-[13px] font-normal font-mono-tabular disabled:opacity-50 cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--bg-surface-2)',
+                          color: 'var(--text-primary)',
+                          borderStyle: 'solid',
+                          borderWidth: selected ? '2px' : '1px',
+                          borderColor: selected ? 'var(--accent-focus)' : 'var(--border)',
+                        }}
+                      >
+                        {translate(lang, opt.labelKey)}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                  <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
+                    {translate(lang, 'blockpage.defaultIpv4')}
+                  </label>
+                  <input
+                    type="text"
+                    disabled={!canMutate}
+                    value={ipv4Text}
+                    onChange={(e) => setIpv4Text(e.target.value)}
+                    placeholder="103.180.196.10"
+                    className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
+                    style={inputStyle}
+                  />
+                </div>
+
+                <div>
+                  <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
+                    {translate(lang, 'blockpage.defaultIpv6')}
+                  </label>
+                  <input
+                    type="text"
+                    disabled={!canMutate}
+                    value={ipv6Text}
+                    onChange={(e) => setIpv6Text(e.target.value)}
+                    placeholder="(blank = anti-leak NODATA)"
+                    className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
+                    style={inputStyle}
+                  />
+                </div>
+
+                <div>
+                  <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
+                    {translate(lang, 'blockpage.blockTtl')}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    disabled={!canMutate}
+                    value={blockTtlText}
+                    onChange={(e) => setBlockTtlText(e.target.value)}
+                    className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
+                    style={inputStyle}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="border-t pt-5 space-y-4" style={{ borderColor: 'var(--divider-soft)' }}>
               <div>
-                <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'blockpage.defaultIpv4')}
+                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
+                  {translate(lang, 'blockpage.customCss')}
                 </label>
-                <input
-                  type="text"
+                <textarea
+                  rows={4}
                   disabled={!canMutate}
-                  value={ipv4Text}
-                  onChange={(e) => setIpv4Text(e.target.value)}
-                  placeholder="103.180.196.10"
-                  className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  value={cfg.custom_css}
+                  onChange={(e) => setCfg((p) => ({ ...p, custom_css: e.target.value }))}
+                  placeholder=".card { border-color: #0066cc; }"
+                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
+                  style={inputStyle}
                 />
               </div>
 
               <div>
-                <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'blockpage.defaultIpv6')}
+                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
+                  {translate(lang, 'blockpage.customHtml')}
                 </label>
-                <input
-                  type="text"
+                <textarea
+                  rows={5}
                   disabled={!canMutate}
-                  value={ipv6Text}
-                  onChange={(e) => setIpv6Text(e.target.value)}
-                  placeholder="(blank = anti-leak NODATA)"
-                  className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  value={cfg.custom_html}
+                  onChange={(e) => setCfg((p) => ({ ...p, custom_html: e.target.value }))}
+                  placeholder="<!DOCTYPE html>..."
+                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
+                  style={inputStyle}
                 />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-              <div>
-                <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'blockpage.blockTtl')}
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  disabled={!canMutate}
-                  value={blockTtlText}
-                  onChange={(e) => setBlockTtlText(e.target.value)}
-                  className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'blockpage.customCss')}
-              </label>
-              <textarea
-                rows={4}
-                disabled={!canMutate}
-                value={cfg.custom_css}
-                onChange={(e) => setCfg((p) => ({ ...p, custom_css: e.target.value }))}
-                placeholder=".card { border-color: #06b6d4; }"
-                className="w-full rounded border p-2 text-xs font-mono-tabular"
-                style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-              />
-            </div>
-
-            <div>
-              <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'blockpage.customHtml')}
-              </label>
-              <textarea
-                rows={5}
-                disabled={!canMutate}
-                value={cfg.custom_html}
-                onChange={(e) => setCfg((p) => ({ ...p, custom_html: e.target.value }))}
-                placeholder="<!DOCTYPE html>..."
-                className="w-full rounded border p-2 text-xs font-mono-tabular"
-                style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-              />
-              <div className="mt-1 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                {translate(lang, 'blockpage.customHtmlHint')}
+                <div className="mt-1.5 text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                  {translate(lang, 'blockpage.customHtmlHint')}
+                </div>
               </div>
             </div>
           </div>
         </form>
 
         {/* Right: Sandboxed Live Preview */}
-        <div
-          className="xl:col-span-6 rounded border flex flex-col"
+        <section
+          className="xl:col-span-6 overflow-hidden rounded-[18px] border flex flex-col"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         >
           <div
-            className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2"
-            style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+            className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
           >
-            <div className="flex items-center gap-2 text-xs font-semibold">
-              <Eye className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-              <span>{translate(lang, 'blockpage.previewTitle')}</span>
-              <StatusBadge variant="info" className="text-[10px]">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Eye className="h-4 w-4" style={{ color: 'var(--accent)' }} />
+              <h2 className="m-0 text-[17px] font-semibold tracking-[-0.015em]">
+                {translate(lang, 'blockpage.previewTitle')}
+              </h2>
+              <StatusBadge variant="info" className="text-[11px]">
                 {translate(lang, 'blockpage.sandboxBadge')}
               </StatusBadge>
             </div>
@@ -621,9 +675,9 @@ export function BlockPageEditor({
                 type="button"
                 disabled={previewLoading}
                 onClick={() => void runPreview(cfg, sampleDomain, sampleClientIp)}
-                className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-semibold hover:opacity-85 disabled:opacity-50 cursor-pointer"
+                className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-[13px] font-normal hover:opacity-85 disabled:opacity-50 cursor-pointer"
                 style={{
-                  backgroundColor: 'var(--bg-surface)',
+                  backgroundColor: 'var(--bg-surface-2)',
                   borderColor: 'var(--border)',
                   color: 'var(--text-primary)',
                 }}
@@ -634,10 +688,10 @@ export function BlockPageEditor({
             )}
           </div>
 
-          <div className="p-3.5 space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="p-6 space-y-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
                   {translate(lang, 'blockpage.sampleDomain')}
                 </label>
                 <input
@@ -645,12 +699,12 @@ export function BlockPageEditor({
                   disabled={!canMutate}
                   value={sampleDomain}
                   onChange={(e) => setSampleDomain(e.target.value)}
-                  className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
+                  style={inputStyle}
                 />
               </div>
               <div>
-                <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
                   {translate(lang, 'blockpage.sampleClientIp')}
                 </label>
                 <input
@@ -658,15 +712,15 @@ export function BlockPageEditor({
                   disabled={!canMutate}
                   value={sampleClientIp}
                   onChange={(e) => setSampleClientIp(e.target.value)}
-                  className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
+                  style={inputStyle}
                 />
               </div>
             </div>
 
             {previewError && (
               <div
-                className="rounded border px-3 py-2 text-xs font-mono-tabular"
+                className="rounded-[11px] border px-4 py-3 text-[13px] font-normal font-mono-tabular"
                 style={{
                   backgroundColor: 'var(--danger-soft)',
                   borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
@@ -679,7 +733,7 @@ export function BlockPageEditor({
 
             {!canMutate ? (
               <div
-                className="flex h-[540px] items-center justify-center rounded border p-6 text-center text-xs"
+                className="flex h-[540px] items-center justify-center rounded-[11px] border p-6 text-center text-[14px] font-normal"
                 style={{
                   backgroundColor: 'var(--bg-inset)',
                   borderColor: 'var(--border)',
@@ -690,8 +744,8 @@ export function BlockPageEditor({
               </div>
             ) : (
               <div
-                className="overflow-hidden rounded border"
-                style={{ borderColor: 'var(--border-strong)', backgroundColor: '#0f172a' }}
+                className="overflow-hidden rounded-[11px] border"
+                style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-inset)' }}
               >
                 <iframe
                   title="Block Page Sandboxed Preview"
@@ -702,7 +756,7 @@ export function BlockPageEditor({
               </div>
             )}
           </div>
-        </div>
+        </section>
       </div>
     </div>
   );

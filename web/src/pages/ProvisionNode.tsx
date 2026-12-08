@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Terminal,
   Trash2,
+  X,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { translate, type Lang } from '../lib/i18n';
@@ -49,7 +50,14 @@ function formatUnixTime(ts: number): string {
 function getTokenStatus(
   tok: JoinTokenMeta,
   nowSec: number,
-): { labelKey: 'provision.tokenActive' | 'provision.tokenRevoked' | 'provision.tokenExpired' | 'provision.tokenExhausted'; variant: 'ok' | 'danger' | 'warn' | 'neutral' } {
+): {
+  labelKey:
+    | 'provision.tokenActive'
+    | 'provision.tokenRevoked'
+    | 'provision.tokenExpired'
+    | 'provision.tokenExhausted';
+  variant: 'ok' | 'danger' | 'warn' | 'neutral';
+} {
   if (tok.revoked) {
     return { labelKey: 'provision.tokenRevoked', variant: 'danger' };
   }
@@ -557,234 +565,276 @@ export function ProvisionNode({
 
   const nowSec = Math.floor(Date.now() / 1000);
 
+  const inputClass =
+    'w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none transition-colors disabled:opacity-50';
+  const inputStyle = {
+    backgroundColor: 'var(--bg-inset)',
+    borderColor: 'var(--border)',
+    color: 'var(--text-primary)',
+  };
+  const labelClass = 'mb-1.5 block text-[13px] font-semibold';
+
   return (
-    <div className="space-y-3">
-      {/* Header */}
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 rounded border px-3.5 py-2.5"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        <div className="flex items-center gap-2">
-          <HardDriveUpload className="h-4 w-4" style={{ color: 'var(--accent)' }} />
-          <h1 className="m-0 text-sm font-bold">{translate(lang, 'provision.title')}</h1>
-          <HelpTip lang={lang} text={translate(lang, 'provision.help')} />
+    <div className="space-y-6">
+      {/* Editorial Header */}
+      <header className="flex flex-wrap items-end justify-between gap-4 pt-1">
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex items-center gap-2.5">
+            <HardDriveUpload className="h-5 w-5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <h1 className="font-display m-0 text-[28px] sm:text-[34px] font-semibold tracking-[-0.022em] leading-[1.12]">
+              {translate(lang, 'provision.title')}
+            </h1>
+            <HelpTip lang={lang} text={translate(lang, 'provision.help')} />
+          </div>
+          <p className="m-0 max-w-2xl text-[14px] leading-[1.47]" style={{ color: 'var(--text-muted)' }}>
+            {lang === 'id'
+              ? 'Terbitkan token bootstrap cluster atau jalankan zero-touch SSH provisioner untuk node Linux baru.'
+              : 'Issue bootstrap join tokens or run the zero-touch SSH provisioner to onboard new Linux cluster nodes.'}
+          </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
-          <StatusBadge variant="info">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {!isAdmin && (
+            <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>
+          )}
+          <StatusBadge variant="info" dot>
             {overview ? `${overview.online_nodes}/${overview.total_nodes} ${translate(lang, 'shell.online')}` : '-'}
           </StatusBadge>
         </div>
-      </div>
+      </header>
 
       {/* Admin-only RBAC Banner */}
       {!isAdmin && (
         <div
-          className="flex items-start gap-2.5 rounded border px-3.5 py-3 text-xs"
+          className="flex items-start gap-3 rounded-[18px] border px-6 py-4 text-[14px]"
           style={{
             backgroundColor: 'var(--warn-soft)',
-            borderColor: 'color-mix(in srgb, var(--warn) 35%, transparent)',
+            borderColor: 'color-mix(in srgb, var(--warn) 32%, transparent)',
             color: 'var(--warn)',
           }}
         >
-          <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
-          <div>
-            <div className="font-semibold">{translate(lang, 'provision.adminOnlyTitle')}</div>
-            <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+          <ShieldAlert className="h-5 w-5 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <div className="font-semibold tracking-[-0.015em]">{translate(lang, 'provision.adminOnlyTitle')}</div>
+            <div className="text-[13px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
               {translate(lang, 'provision.adminOnlyDesc')} ({user.username}: {user.role})
             </div>
           </div>
         </div>
       )}
 
-      {/* Tabs */}
-      <div
-        className="flex flex-wrap items-center gap-1 rounded border p-1"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        <button
-          type="button"
-          onClick={() => setTab('token')}
-          className="inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
-          style={{
-            backgroundColor: tab === 'token' ? 'var(--accent-soft)' : 'transparent',
-            color: tab === 'token' ? 'var(--accent)' : 'var(--text-secondary)',
-          }}
+      {/* Apple Pill Segmented Tabs */}
+      <div className="flex flex-wrap items-center">
+        <div
+          className="inline-flex flex-wrap items-center gap-1 rounded-full border p-1"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         >
-          <KeyRound className="h-3.5 w-3.5" />
-          <span>{translate(lang, 'provision.tabToken')}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('ssh')}
-          className="inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
-          style={{
-            backgroundColor: tab === 'ssh' ? 'var(--accent-soft)' : 'transparent',
-            color: tab === 'ssh' ? 'var(--accent)' : 'var(--text-secondary)',
-          }}
-        >
-          <Terminal className="h-3.5 w-3.5" />
-          <span>{translate(lang, 'provision.tabSsh')}</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setTab('token')}
+            className="apple-pressable inline-flex items-center gap-2 rounded-full px-4 py-2 text-[14px] cursor-pointer"
+            style={{
+              backgroundColor: tab === 'token' ? 'var(--accent)' : 'transparent',
+              color: tab === 'token' ? 'var(--on-accent)' : 'var(--text-secondary)',
+              fontWeight: tab === 'token' ? 600 : 400,
+            }}
+          >
+            <KeyRound className="h-4 w-4 shrink-0" />
+            <span>{translate(lang, 'provision.tabToken')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('ssh')}
+            className="apple-pressable inline-flex items-center gap-2 rounded-full px-4 py-2 text-[14px] cursor-pointer"
+            style={{
+              backgroundColor: tab === 'ssh' ? 'var(--accent)' : 'transparent',
+              color: tab === 'ssh' ? 'var(--on-accent)' : 'var(--text-secondary)',
+              fontWeight: tab === 'ssh' ? 600 : 400,
+            }}
+          >
+            <Terminal className="h-4 w-4 shrink-0" />
+            <span>{translate(lang, 'provision.tabSsh')}</span>
+          </button>
+        </div>
       </div>
 
       {/* TAB 1: Join via Token */}
       {tab === 'token' && (
-        <div className="space-y-3">
+        <div className="space-y-6">
           {/* Generator Form */}
           <form
             onSubmit={(e) => void handleGenerateToken(e)}
-            className="rounded border p-3.5 space-y-3"
+            className="overflow-hidden rounded-[18px] border"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
           >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold">{translate(lang, 'provision.tokenGenTitle')}</span>
+            <div
+              className="flex items-center justify-between gap-3 border-b px-6 py-4"
+              style={{ borderColor: 'var(--divider-soft)' }}
+            >
+              <span className="text-[17px] font-semibold tracking-[-0.02em]">
+                {translate(lang, 'provision.tokenGenTitle')}
+              </span>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-              <div>
-                <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'provision.tokenTtl')}
-                </label>
-                <div className="flex gap-1">
+            <div className="p-6 space-y-6">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+                <div>
+                  <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                    {translate(lang, 'provision.tokenTtl')}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="number"
+                      min={60}
+                      max={2592000}
+                      disabled={!isAdmin}
+                      value={ttlSeconds}
+                      onChange={(e) => setTtlSeconds(e.target.value)}
+                      className={inputClass}
+                      style={inputStyle}
+                    />
+                    <select
+                      aria-label="TTL preset"
+                      disabled={!isAdmin}
+                      value={['900', '3600', '86400', '604800'].includes(ttlSeconds) ? ttlSeconds : ''}
+                      onChange={(e) => {
+                        if (e.target.value) setTtlSeconds(e.target.value);
+                      }}
+                      className="shrink-0 rounded-[11px] border px-3 py-2 text-[14px] font-mono-tabular outline-none transition-colors disabled:opacity-50"
+                      style={{
+                        backgroundColor: 'var(--bg-surface-2)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <option value="">custom</option>
+                      <option value="900">15m</option>
+                      <option value="3600">1h</option>
+                      <option value="86400">24h</option>
+                      <option value="604800">7d</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                    {translate(lang, 'provision.tokenMaxUses')}
+                  </label>
                   <input
                     type="number"
-                    min={60}
-                    max={2592000}
+                    min={1}
+                    max={1000}
                     disabled={!isAdmin}
-                    value={ttlSeconds}
-                    onChange={(e) => setTtlSeconds(e.target.value)}
-                    className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    value={maxUses}
+                    onChange={(e) => setMaxUses(e.target.value)}
+                    className={inputClass}
+                    style={inputStyle}
                   />
-                  <select
-                    aria-label="TTL preset"
+                </div>
+
+                <div>
+                  <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                    {translate(lang, 'provision.tokenSnippetName')}
+                  </label>
+                  <input
+                    type="text"
                     disabled={!isAdmin}
-                    value={['900', '3600', '86400', '604800'].includes(ttlSeconds) ? ttlSeconds : ''}
-                    onChange={(e) => {
-                      if (e.target.value) setTtlSeconds(e.target.value);
-                    }}
-                    className="rounded border px-1.5 py-1.5 text-[11px] font-mono-tabular disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                    value={snippetNodeName}
+                    onChange={(e) => setSnippetNodeName(e.target.value)}
+                    placeholder="ns2"
+                    className={inputClass}
+                    style={inputStyle}
+                  />
+                </div>
+
+                <div>
+                  <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                    {translate(lang, 'provision.tokenSnippetAddr')}
+                  </label>
+                  <input
+                    type="text"
+                    disabled={!isAdmin}
+                    value={snippetAdvAddr}
+                    onChange={(e) => setSnippetAdvAddr(e.target.value)}
+                    placeholder="10.10.0.12:8443"
+                    className={inputClass}
+                    style={inputStyle}
+                  />
+                </div>
+
+                <div>
+                  <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                    {translate(lang, 'provision.tokenSnippetRole')}
+                  </label>
+                  <select
+                    disabled={!isAdmin}
+                    value={snippetRole}
+                    onChange={(e) => setSnippetRole(e.target.value as NodeRole)}
+                    className={inputClass}
+                    style={inputStyle}
                   >
-                    <option value="">custom</option>
-                    <option value="900">15m</option>
-                    <option value="3600">1h</option>
-                    <option value="86400">24h</option>
-                    <option value="604800">7d</option>
+                    <option value="resolver">resolver</option>
+                    <option value="rpz_mirror">rpz_mirror</option>
+                    <option value="rpz_puller">rpz_puller</option>
                   </select>
                 </div>
               </div>
 
-              <div>
-                <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'provision.tokenMaxUses')}
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={1000}
-                  disabled={!isAdmin}
-                  value={maxUses}
-                  onChange={(e) => setMaxUses(e.target.value)}
-                  className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'provision.tokenSnippetName')}
-                </label>
-                <input
-                  type="text"
-                  disabled={!isAdmin}
-                  value={snippetNodeName}
-                  onChange={(e) => setSnippetNodeName(e.target.value)}
-                  placeholder="ns2"
-                  className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'provision.tokenSnippetAddr')}
-                </label>
-                <input
-                  type="text"
-                  disabled={!isAdmin}
-                  value={snippetAdvAddr}
-                  onChange={(e) => setSnippetAdvAddr(e.target.value)}
-                  placeholder="10.10.0.12:8443"
-                  className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'provision.tokenSnippetRole')}
-                </label>
-                <select
-                  disabled={!isAdmin}
-                  value={snippetRole}
-                  onChange={(e) => setSnippetRole(e.target.value as NodeRole)}
-                  className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              <div className="flex items-center justify-end gap-3">
+                <button
+                  type="submit"
+                  disabled={!isAdmin || creatingToken}
+                  className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
                 >
-                  <option value="resolver">resolver</option>
-                  <option value="rpz_mirror">rpz_mirror</option>
-                  <option value="rpz_puller">rpz_puller</option>
-                </select>
+                  {creatingToken ? (
+                    <RefreshCw className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <KeyRound className="h-4 w-4" />
+                  )}
+                  <span>
+                    {translate(lang, creatingToken ? 'provision.generatingToken' : 'provision.generateTokenBtn')}
+                  </span>
+                </button>
               </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="submit"
-                disabled={!isAdmin || creatingToken}
-                className="inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
-              >
-                {creatingToken ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
-                <span>{translate(lang, creatingToken ? 'provision.generatingToken' : 'provision.generateTokenBtn')}</span>
-              </button>
             </div>
           </form>
 
           {/* One-Time Generated Token Banner */}
           {createdToken && (
             <div
-              className="rounded border p-3.5 space-y-2.5"
+              className="rounded-[18px] border p-6 space-y-4"
               style={{
                 backgroundColor: 'var(--ok-soft)',
-                borderColor: 'color-mix(in srgb, var(--ok) 40%, transparent)',
+                borderColor: 'color-mix(in srgb, var(--ok) 35%, transparent)',
               }}
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold" style={{ color: 'var(--ok)' }}>
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 text-[15px] font-semibold tracking-[-0.015em]" style={{ color: 'var(--ok)' }}>
+                  <CheckCircle2 className="h-5 w-5 shrink-0" />
                   <span>{translate(lang, 'provision.tokenCreatedTitle')}</span>
-                  <span className="font-mono-tabular text-[11px] opacity-80">({createdToken.meta.id})</span>
+                  <span className="font-mono-tabular text-[12px] font-normal opacity-80">
+                    ({createdToken.meta.id})
+                  </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setCreatedToken(null)}
-                  className="rounded px-1.5 py-0.5 text-xs hover:opacity-80 cursor-pointer"
+                  aria-label={translate(lang, 'common.close')}
+                  className="apple-pressable rounded-full p-1 hover:opacity-80 cursor-pointer"
                   style={{ color: 'var(--text-secondary)' }}
                 >
-                  ✕
+                  <X className="h-4 w-4" />
                 </button>
               </div>
 
-              <p className="m-0 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+              <p className="m-0 text-[13px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
                 {translate(lang, 'provision.tokenCreatedWarn')}
               </p>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-3">
                 <code
-                  className="flex-1 min-w-[240px] break-all rounded border px-2.5 py-1.5 text-[11.5px]"
+                  className="flex-1 min-w-[240px] break-all rounded-[11px] border px-3.5 py-2 text-[13px] font-mono-tabular"
                   style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                 >
                   {createdToken.token}
@@ -796,21 +846,25 @@ export function ProvisionNode({
                       if (ok) setCopiedTarget('token');
                     });
                   }}
-                  className="inline-flex items-center gap-1 rounded border px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
-                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[14px] font-normal cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
                 >
-                  {copiedTarget === 'token' ? <Check className="h-3.5 w-3.5" style={{ color: 'var(--ok)' }} /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedTarget === 'token' ? (
+                    <Check className="h-4 w-4" />
+                  ) : (
+                    <Copy className="h-4 w-4" />
+                  )}
                   <span>{translate(lang, copiedTarget === 'token' ? 'provision.copied' : 'provision.copyToken')}</span>
                 </button>
               </div>
 
-              <div className="space-y-1">
-                <div className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+              <div className="space-y-2">
+                <div className="text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   {translate(lang, 'provision.cliSnippetLabel')}
                 </div>
-                <div className="flex flex-wrap items-start gap-2">
+                <div className="flex flex-wrap items-start gap-3">
                   <pre
-                    className="m-0 flex-1 min-w-[260px] overflow-x-auto rounded border p-2.5 text-[11.5px] leading-relaxed"
+                    className="m-0 flex-1 min-w-[260px] overflow-x-auto rounded-[11px] border p-3.5 text-[13px] leading-[1.5] font-mono-tabular"
                     style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                   >
                     {cliSnippet}
@@ -822,10 +876,18 @@ export function ProvisionNode({
                         if (ok) setCopiedTarget('cli');
                       });
                     }}
-                    className="inline-flex items-center gap-1 rounded border px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
-                    style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    className="apple-pressable inline-flex items-center gap-1.5 rounded-[11px] border px-4 py-2 text-[14px] font-normal cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text-primary)',
+                    }}
                   >
-                    {copiedTarget === 'cli' ? <Check className="h-3.5 w-3.5" style={{ color: 'var(--ok)' }} /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedTarget === 'cli' ? (
+                      <Check className="h-4 w-4" style={{ color: 'var(--ok)' }} />
+                    ) : (
+                      <Copy className="h-4 w-4" />
+                    )}
                     <span>{translate(lang, copiedTarget === 'cli' ? 'provision.copied' : 'provision.copyCli')}</span>
                   </button>
                 </div>
@@ -836,54 +898,70 @@ export function ProvisionNode({
           {/* Error Banner */}
           {tokensError && (
             <div
-              className="rounded border px-3.5 py-2 text-xs font-mono-tabular"
-              style={{ backgroundColor: 'var(--danger-soft)', borderColor: 'var(--danger)', color: 'var(--danger)' }}
+              className="flex items-center gap-2.5 rounded-[18px] border px-6 py-4 text-[14px] font-mono-tabular"
+              style={{
+                backgroundColor: 'var(--danger-soft)',
+                borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
+                color: 'var(--danger)',
+              }}
             >
-              {tokensError}
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{tokensError}</span>
             </div>
           )}
 
           {/* Existing Join Tokens Table */}
-          <div className="rounded border" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+          <div
+            className="overflow-hidden rounded-[18px] border"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+          >
             <div
-              className="flex items-center justify-between border-b px-3.5 py-2"
-              style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+              className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
+              style={{ borderColor: 'var(--divider-soft)' }}
             >
-              <span className="text-xs font-semibold">
+              <span className="text-[17px] font-semibold tracking-[-0.02em]">
                 {translate(lang, 'provision.tokensListTitle')} ({tokens.length})
               </span>
               <button
                 type="button"
                 disabled={!isAdmin || tokensLoading}
                 onClick={() => void loadTokens()}
-                className="inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-[13px] font-normal disabled:opacity-50 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-primary)',
+                }}
               >
-                <RefreshCw className={`h-3 w-3 ${tokensLoading ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`h-3.5 w-3.5 ${tokensLoading ? 'animate-spin' : ''}`} style={{ color: 'var(--accent)' }} />
                 <span>{translate(lang, 'shell.refresh')}</span>
               </button>
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
+              <table className="w-full border-collapse text-left text-[13px]">
                 <thead>
                   <tr
-                    className="border-b text-[11px] uppercase"
-                    style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                    className="border-b text-[11px] font-semibold uppercase tracking-[0.04em]"
+                    style={{
+                      backgroundColor: 'var(--bg-surface-2)',
+                      borderColor: 'var(--divider-soft)',
+                      color: 'var(--text-muted)',
+                    }}
                   >
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'provision.colTokenId')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'provision.colCreatedBy')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'provision.colCreatedAt')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'provision.colExpiresAt')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'provision.colUses')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'provision.colStatus')}</th>
-                    <th className="px-3 py-2 font-semibold text-right">{translate(lang, 'common.actions')}</th>
+                    <th className="px-6 py-3 font-semibold">{translate(lang, 'provision.colTokenId')}</th>
+                    <th className="px-6 py-3 font-semibold">{translate(lang, 'provision.colCreatedBy')}</th>
+                    <th className="px-6 py-3 font-semibold">{translate(lang, 'provision.colCreatedAt')}</th>
+                    <th className="px-6 py-3 font-semibold">{translate(lang, 'provision.colExpiresAt')}</th>
+                    <th className="px-6 py-3 font-semibold">{translate(lang, 'provision.colUses')}</th>
+                    <th className="px-6 py-3 font-semibold">{translate(lang, 'provision.colStatus')}</th>
+                    <th className="px-6 py-3 font-semibold text-right">{translate(lang, 'common.actions')}</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--border)' }}>
+                <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
                   {tokens.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="px-3 py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                      <td colSpan={7} className="px-6 py-8 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
                         {tokensLoading ? translate(lang, 'common.loading') : translate(lang, 'common.noData')}
                       </td>
                     </tr>
@@ -892,36 +970,36 @@ export function ProvisionNode({
                       const st = getTokenStatus(tok, nowSec);
                       const canRevoke = isAdmin && !tok.revoked;
                       return (
-                        <tr key={tok.id} style={{ borderColor: 'var(--border)' }}>
-                          <td className="px-3 py-2 font-semibold">{tok.id}</td>
-                          <td className="px-3 py-2">{tok.created_by}</td>
-                          <td className="px-3 py-2" style={{ color: 'var(--text-secondary)' }}>
+                        <tr key={tok.id} style={{ borderColor: 'var(--divider-soft)' }}>
+                          <td className="px-6 py-3.5 font-semibold">{tok.id}</td>
+                          <td className="px-6 py-3.5">{tok.created_by}</td>
+                          <td className="px-6 py-3.5" style={{ color: 'var(--text-secondary)' }}>
                             {formatUnixTime(tok.created_at)}
                           </td>
-                          <td className="px-3 py-2" style={{ color: 'var(--text-secondary)' }}>
+                          <td className="px-6 py-3.5" style={{ color: 'var(--text-secondary)' }}>
                             {formatUnixTime(tok.expires_at)}
                           </td>
-                          <td className="px-3 py-2">
+                          <td className="px-6 py-3.5">
                             {tok.used_count} / {tok.max_uses}
                           </td>
-                          <td className="px-3 py-2">
+                          <td className="px-6 py-3.5">
                             <StatusBadge variant={st.variant} dot>
                               {translate(lang, st.labelKey)}
                             </StatusBadge>
                           </td>
-                          <td className="px-3 py-2 text-right">
+                          <td className="px-6 py-3.5 text-right">
                             <button
                               type="button"
                               disabled={!canRevoke || revokingId === tok.id}
                               onClick={() => void handleRevokeToken(tok.id)}
-                              className="inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium disabled:opacity-40 cursor-pointer"
+                              className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12px] font-normal disabled:opacity-40 cursor-pointer"
                               style={{
                                 backgroundColor: 'var(--danger-soft)',
-                                borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
+                                borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
                                 color: 'var(--danger)',
                               }}
                             >
-                              <Trash2 className="h-3 w-3" />
+                              <Trash2 className="h-3.5 w-3.5" />
                               <span>{translate(lang, 'provision.revokeToken')}</span>
                             </button>
                           </td>
@@ -938,22 +1016,22 @@ export function ProvisionNode({
 
       {/* TAB 2: Zero-Touch SSH Provisioner */}
       {tab === 'ssh' && (
-        <div className="space-y-3">
+        <div className="space-y-6">
           {/* RAM-only Credentials Security Notice */}
           <div
-            className="flex flex-wrap items-center justify-between gap-2 rounded border px-3.5 py-2.5 text-xs"
+            className="flex flex-wrap items-center justify-between gap-4 rounded-[18px] border px-6 py-4"
             style={{
-              backgroundColor: 'var(--accent-soft)',
-              borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)',
+              backgroundColor: 'var(--info-soft)',
+              borderColor: 'color-mix(in srgb, var(--info) 28%, transparent)',
             }}
           >
-            <div className="flex items-start gap-2 min-w-0 flex-1">
-              <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5" style={{ color: 'var(--accent)' }} />
-              <div>
-                <div className="font-semibold" style={{ color: 'var(--accent)' }}>
+            <div className="flex items-start gap-3 min-w-0 flex-1">
+              <ShieldCheck className="h-5 w-5 shrink-0 mt-0.5" style={{ color: 'var(--info)' }} />
+              <div className="space-y-0.5">
+                <div className="text-[14px] font-semibold tracking-[-0.015em]" style={{ color: 'var(--info)' }}>
                   {translate(lang, 'provision.ramNoticeTitle')}
                 </div>
-                <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                <div className="text-[13px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
                   {translate(lang, 'provision.ramNoticeDesc')}
                 </div>
               </div>
@@ -961,344 +1039,380 @@ export function ProvisionNode({
             <button
               type="button"
               onClick={clearSecretsFromRam}
-              className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11.5px] font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              className="apple-pressable inline-flex items-center gap-2 rounded-[11px] border px-4 py-2 text-[13px] font-normal cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
             >
-              <Eraser className="h-3.5 w-3.5" />
+              <Eraser className="h-4 w-4" />
               <span>{translate(lang, 'provision.clearSecrets')}</span>
             </button>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
             {/* Left: Target VPS & Node Form */}
             <form
               onSubmit={(e) => void handleStartProvision(e)}
-              className="xl:col-span-5 rounded border p-3.5 space-y-3"
+              className="xl:col-span-5 overflow-hidden rounded-[18px] border"
               style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
             >
-              <div className="flex items-center justify-between border-b pb-2" style={{ borderColor: 'var(--border)' }}>
-                <span className="text-xs font-semibold">{translate(lang, 'provision.targetFormTitle')}</span>
+              <div
+                className="flex items-center justify-between border-b px-6 py-4"
+                style={{ borderColor: 'var(--divider-soft)' }}
+              >
+                <span className="text-[17px] font-semibold tracking-[-0.02em]">
+                  {translate(lang, 'provision.targetFormTitle')}
+                </span>
               </div>
 
-              {sshError && (
-                <div
-                  className="flex items-start gap-2 rounded border px-3 py-2 text-xs font-mono-tabular"
-                  style={{ backgroundColor: 'var(--danger-soft)', borderColor: 'var(--danger)', color: 'var(--danger)' }}
-                >
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                  <span>{sshError}</span>
-                </div>
-              )}
-
-              {/* SSH Connection */}
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-                <div className="sm:col-span-6">
-                  <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'provision.host')} *
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!isAdmin}
-                    value={host}
-                    onChange={(e) => setHost(e.target.value)}
-                    placeholder="103.180.196.10"
-                    className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                  />
-                </div>
-
-                <div className="sm:col-span-2">
-                  <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'provision.port')}
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={65535}
-                    disabled={!isAdmin}
-                    value={port}
-                    onChange={(e) => setPort(e.target.value)}
-                    className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                  />
-                </div>
-
-                <div className="sm:col-span-4">
-                  <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'provision.username')}
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!isAdmin}
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="root"
-                    className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                  />
-                </div>
-              </div>
-
-              {/* Auth Method */}
-              <div className="space-y-2">
-                <label className="block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'provision.authMethod')}
-                </label>
-                <div className="flex flex-wrap gap-1">
-                  {(['password', 'key', 'both'] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      disabled={!isAdmin}
-                      onClick={() => setAuthMethod(m)}
-                      className="rounded border px-2.5 py-1 text-[11px] font-medium disabled:opacity-50 cursor-pointer"
-                      style={{
-                        backgroundColor: authMethod === m ? 'var(--accent-soft)' : 'var(--bg-surface-2)',
-                        borderColor: authMethod === m ? 'var(--accent)' : 'var(--border)',
-                        color: authMethod === m ? 'var(--accent)' : 'var(--text-secondary)',
-                      }}
-                    >
-                      {translate(
-                        lang,
-                        m === 'password'
-                          ? 'provision.authPassword'
-                          : m === 'key'
-                            ? 'provision.authKey'
-                            : 'provision.authBoth',
-                      )}
-                    </button>
-                  ))}
-                </div>
-
-                {(authMethod === 'password' || authMethod === 'both') && (
-                  <div>
-                    <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                      {translate(lang, 'provision.password')}
-                    </label>
-                    <input
-                      type="password"
-                      autoComplete="new-password"
-                      disabled={!isAdmin}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                      style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                    />
+              <div className="p-6 space-y-5">
+                {sshError && (
+                  <div
+                    className="flex items-start gap-2.5 rounded-[11px] border px-4 py-3 text-[13px] font-mono-tabular"
+                    style={{
+                      backgroundColor: 'var(--danger-soft)',
+                      borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
+                      color: 'var(--danger)',
+                    }}
+                  >
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span className="break-words">{sshError}</span>
                   </div>
                 )}
 
-                {(authMethod === 'key' || authMethod === 'both') && (
-                  <div className="space-y-2">
+                {/* SSH Connection */}
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
+                  <div className="sm:col-span-6">
+                    <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                      {translate(lang, 'provision.host')} *
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!isAdmin}
+                      value={host}
+                      onChange={(e) => setHost(e.target.value)}
+                      placeholder="103.180.196.10"
+                      className={inputClass}
+                      style={inputStyle}
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                      {translate(lang, 'provision.port')}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={65535}
+                      disabled={!isAdmin}
+                      value={port}
+                      onChange={(e) => setPort(e.target.value)}
+                      className={inputClass}
+                      style={inputStyle}
+                    />
+                  </div>
+
+                  <div className="sm:col-span-4">
+                    <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                      {translate(lang, 'provision.username')}
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!isAdmin}
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="root"
+                      className={inputClass}
+                      style={inputStyle}
+                    />
+                  </div>
+                </div>
+
+                {/* Auth Method */}
+                <div className="space-y-3">
+                  <label className="block text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    {translate(lang, 'provision.authMethod')}
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {(['password', 'key', 'both'] as const).map((m) => {
+                      const active = authMethod === m;
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          disabled={!isAdmin}
+                          onClick={() => setAuthMethod(m)}
+                          className="apple-pressable rounded-full border px-3.5 py-1.5 text-[13px] disabled:opacity-50 cursor-pointer"
+                          style={{
+                            backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-surface-2)',
+                            borderColor: active ? 'var(--accent)' : 'var(--border)',
+                            color: active ? 'var(--accent)' : 'var(--text-secondary)',
+                            fontWeight: active ? 600 : 400,
+                          }}
+                        >
+                          {translate(
+                            lang,
+                            m === 'password'
+                              ? 'provision.authPassword'
+                              : m === 'key'
+                                ? 'provision.authKey'
+                                : 'provision.authBoth',
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {(authMethod === 'password' || authMethod === 'both') && (
                     <div>
-                      <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                        {translate(lang, 'provision.privateKeyPem')}
-                      </label>
-                      <textarea
-                        rows={3}
-                        spellCheck={false}
-                        disabled={!isAdmin}
-                        value={privateKeyPem}
-                        onChange={(e) => setPrivateKeyPem(e.target.value)}
-                        placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                        className="w-full rounded border px-2 py-1.5 text-[11px] font-mono-tabular disabled:opacity-50"
-                        style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                        {translate(lang, 'provision.passphrase')}
+                      <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                        {translate(lang, 'provision.password')}
                       </label>
                       <input
                         type="password"
                         autoComplete="new-password"
                         disabled={!isAdmin}
-                        value={passphrase}
-                        onChange={(e) => setPassphrase(e.target.value)}
-                        className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                        style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        className={inputClass}
+                        style={inputStyle}
                       />
                     </div>
+                  )}
+
+                  {(authMethod === 'key' || authMethod === 'both') && (
+                    <div className="space-y-3">
+                      <div>
+                        <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                          {translate(lang, 'provision.privateKeyPem')}
+                        </label>
+                        <textarea
+                          rows={3}
+                          spellCheck={false}
+                          disabled={!isAdmin}
+                          value={privateKeyPem}
+                          onChange={(e) => setPrivateKeyPem(e.target.value)}
+                          placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                          className="w-full rounded-[11px] border px-3.5 py-2 text-[13px] font-mono-tabular outline-none transition-colors disabled:opacity-50"
+                          style={inputStyle}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                          {translate(lang, 'provision.passphrase')}
+                        </label>
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          disabled={!isAdmin}
+                          value={passphrase}
+                          onChange={(e) => setPassphrase(e.target.value)}
+                          className={inputClass}
+                          style={inputStyle}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Host Key Verification */}
+                <div
+                  className="space-y-3 rounded-[14px] border p-4"
+                  style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+                >
+                  <div>
+                    <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                      {translate(lang, 'provision.hostKeyFingerprint')}
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!isAdmin}
+                      value={hostKeyFingerprint}
+                      onChange={(e) => setHostKeyFingerprint(e.target.value)}
+                      placeholder="SHA256:..."
+                      className={inputClass}
+                      style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
+                    />
                   </div>
-                )}
-              </div>
-
-              {/* Host Key Verification */}
-              <div className="space-y-2 rounded border p-2.5" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'provision.hostKeyFingerprint')}
+                  <label className="flex items-center gap-2.5 text-[13px] cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+                    <input
+                      type="checkbox"
+                      disabled={!isAdmin}
+                      checked={trustHostKey}
+                      onChange={(e) => setTrustHostKey(e.target.checked)}
+                      className="h-4 w-4 accent-[#0066cc] cursor-pointer"
+                    />
+                    <span>{translate(lang, 'provision.trustHostKey')}</span>
                   </label>
-                  <input
-                    type="text"
-                    disabled={!isAdmin}
-                    value={hostKeyFingerprint}
-                    onChange={(e) => setHostKeyFingerprint(e.target.value)}
-                    placeholder="SHA256:..."
-                    className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                  />
-                </div>
-                <label className="flex items-center gap-2 text-[11.5px] cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
-                  <input
-                    type="checkbox"
-                    disabled={!isAdmin}
-                    checked={trustHostKey}
-                    onChange={(e) => setTrustHostKey(e.target.checked)}
-                  />
-                  <span>{translate(lang, 'provision.trustHostKey')}</span>
-                </label>
-              </div>
-
-              {/* Node Identity */}
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'provision.nodeName')}
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!isAdmin}
-                    value={nodeName}
-                    onChange={(e) => setNodeName(e.target.value)}
-                    placeholder="ns2-jkt"
-                    className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                  />
                 </div>
 
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'provision.advertiseAddr')}
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!isAdmin}
-                    value={advertiseAddr}
-                    onChange={(e) => setAdvertiseAddr(e.target.value)}
-                    placeholder="10.10.0.12:8443"
-                    className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                  />
+                {/* Node Identity */}
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                      {translate(lang, 'provision.nodeName')}
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!isAdmin}
+                      value={nodeName}
+                      onChange={(e) => setNodeName(e.target.value)}
+                      placeholder="ns2-jkt"
+                      className={inputClass}
+                      style={inputStyle}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                      {translate(lang, 'provision.advertiseAddr')}
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!isAdmin}
+                      value={advertiseAddr}
+                      onChange={(e) => setAdvertiseAddr(e.target.value)}
+                      placeholder="10.10.0.12:8443"
+                      className={inputClass}
+                      style={inputStyle}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                      {translate(lang, 'provision.nodeRole')}
+                    </label>
+                    <select
+                      disabled={!isAdmin}
+                      value={nodeRole}
+                      onChange={(e) => setNodeRole(e.target.value as NodeRole)}
+                      className={inputClass}
+                      style={inputStyle}
+                    >
+                      <option value="resolver">resolver</option>
+                      <option value="rpz_mirror">rpz_mirror</option>
+                      <option value="rpz_puller">rpz_puller</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                      {translate(lang, 'provision.binaryArch')}
+                    </label>
+                    <select
+                      disabled={!isAdmin}
+                      value={binaryArch}
+                      onChange={(e) => setBinaryArch(e.target.value)}
+                      className={inputClass}
+                      style={inputStyle}
+                    >
+                      <option value="">{translate(lang, 'provision.archAuto')}</option>
+                      <option value="amd64">amd64 (x86_64)</option>
+                      <option value="arm64">arm64 (aarch64)</option>
+                    </select>
+                  </div>
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'provision.nodeRole')}
+                  <label className={labelClass} style={{ color: 'var(--text-secondary)' }}>
+                    {translate(lang, 'provision.joinTokenOptional')}
                   </label>
-                  <select
+                  <input
+                    type="password"
+                    autoComplete="off"
                     disabled={!isAdmin}
-                    value={nodeRole}
-                    onChange={(e) => setNodeRole(e.target.value as NodeRole)}
-                    className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    value={joinToken}
+                    onChange={(e) => setJoinToken(e.target.value)}
+                    placeholder="deka_join_..."
+                    className={inputClass}
+                    style={inputStyle}
+                  />
+                </div>
+
+                <div className="space-y-2.5 text-[13px]" style={{ color: 'var(--text-secondary)' }}>
+                  <label className="flex items-center gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={!isAdmin}
+                      checked={enableFirewall}
+                      onChange={(e) => setEnableFirewall(e.target.checked)}
+                      className="h-4 w-4 accent-[#0066cc] cursor-pointer"
+                    />
+                    <span>{translate(lang, 'provision.enableFirewall')}</span>
+                  </label>
+                  <label className="flex items-center gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={!isAdmin}
+                      checked={rollbackOnFailure}
+                      onChange={(e) => setRollbackOnFailure(e.target.checked)}
+                      className="h-4 w-4 accent-[#0066cc] cursor-pointer"
+                    />
+                    <span>{translate(lang, 'provision.rollbackOnFailure')}</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={!isAdmin || submittingKind !== null}
+                    onClick={() => void handleRunPreflight()}
+                    className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+                    style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
                   >
-                    <option value="resolver">resolver</option>
-                    <option value="rpz_mirror">rpz_mirror</option>
-                    <option value="rpz_puller">rpz_puller</option>
-                  </select>
-                </div>
+                    {submittingKind === 'preflight' ? (
+                      <RefreshCw className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Server className="h-4 w-4" />
+                    )}
+                    <span>
+                      {translate(
+                        lang,
+                        submittingKind === 'preflight' ? 'provision.submittingPreflight' : 'provision.runPreflight',
+                      )}
+                    </span>
+                  </button>
 
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'provision.binaryArch')}
-                  </label>
-                  <select
-                    disabled={!isAdmin}
-                    value={binaryArch}
-                    onChange={(e) => setBinaryArch(e.target.value)}
-                    className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  <button
+                    type="submit"
+                    disabled={!isAdmin || submittingKind !== null}
+                    className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+                    style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
                   >
-                    <option value="">{translate(lang, 'provision.archAuto')}</option>
-                    <option value="amd64">amd64 (x86_64)</option>
-                    <option value="arm64">arm64 (aarch64)</option>
-                  </select>
+                    {submittingKind === 'provision' ? (
+                      <RefreshCw className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Play className="h-4 w-4" />
+                    )}
+                    <span>
+                      {translate(
+                        lang,
+                        submittingKind === 'provision' ? 'provision.submittingProvision' : 'provision.startProvision',
+                      )}
+                    </span>
+                  </button>
                 </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'provision.joinTokenOptional')}
-                </label>
-                <input
-                  type="password"
-                  autoComplete="off"
-                  disabled={!isAdmin}
-                  value={joinToken}
-                  onChange={(e) => setJoinToken(e.target.value)}
-                  placeholder="deka_join_..."
-                  className="w-full rounded border px-2 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                />
-              </div>
-
-              <div className="space-y-1.5 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    disabled={!isAdmin}
-                    checked={enableFirewall}
-                    onChange={(e) => setEnableFirewall(e.target.checked)}
-                  />
-                  <span>{translate(lang, 'provision.enableFirewall')}</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    disabled={!isAdmin}
-                    checked={rollbackOnFailure}
-                    onChange={(e) => setRollbackOnFailure(e.target.checked)}
-                  />
-                  <span>{translate(lang, 'provision.rollbackOnFailure')}</span>
-                </label>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  disabled={!isAdmin || submittingKind !== null}
-                  onClick={() => void handleRunPreflight()}
-                  className="inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                  style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                >
-                  {submittingKind === 'preflight' ? (
-                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Server className="h-3.5 w-3.5" />
-                  )}
-                  <span>
-                    {translate(lang, submittingKind === 'preflight' ? 'provision.submittingPreflight' : 'provision.runPreflight')}
-                  </span>
-                </button>
-
-                <button
-                  type="submit"
-                  disabled={!isAdmin || submittingKind !== null}
-                  className="inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
-                >
-                  {submittingKind === 'provision' ? (
-                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Play className="h-3.5 w-3.5" />
-                  )}
-                  <span>
-                    {translate(lang, submittingKind === 'provision' ? 'provision.submittingProvision' : 'provision.startProvision')}
-                  </span>
-                </button>
               </div>
             </form>
 
             {/* Right: Live WebSocket Terminal + Preflight / Provision Report */}
-            <div className="xl:col-span-7 space-y-3">
-              <div className="rounded border overflow-hidden" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+            <div className="xl:col-span-7 space-y-6">
+              <div
+                className="overflow-hidden rounded-[18px] border"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+              >
                 <div
-                  className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2"
-                  style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+                  className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
+                  style={{ borderColor: 'var(--divider-soft)' }}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Terminal className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                    <span className="text-xs font-semibold truncate">{translate(lang, 'provision.activeJobTitle')}</span>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Terminal className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
+                    <span className="text-[17px] font-semibold tracking-[-0.02em] truncate">
+                      {translate(lang, 'provision.activeJobTitle')}
+                    </span>
                     {activeJob && (
                       <StatusBadge variant={variantForStatus(activeJob.status)} dot pulse={activeJob.status === 'running'}>
                         {activeJob.kind} · {activeJob.status}
@@ -1306,7 +1420,7 @@ export function ProvisionNode({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     {activeJob && (
                       <StatusBadge
                         variant={
@@ -1327,11 +1441,12 @@ export function ProvisionNode({
                       </StatusBadge>
                     )}
 
-                    <label className="inline-flex items-center gap-1 text-[11px] cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+                    <label className="inline-flex items-center gap-1.5 text-[12px] cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
                       <input
                         type="checkbox"
                         checked={autoScroll}
                         onChange={(e) => setAutoScroll(e.target.checked)}
+                        className="h-4 w-4 accent-[#0066cc] cursor-pointer"
                       />
                       <span>{translate(lang, 'provision.autoScroll')}</span>
                     </label>
@@ -1344,10 +1459,14 @@ export function ProvisionNode({
                           terminalRef.current.scrollTop = terminalRef.current.scrollHeight;
                         }
                       }}
-                      className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] disabled:opacity-40 cursor-pointer"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                      className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12px] font-normal disabled:opacity-40 cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-secondary)',
+                      }}
                     >
-                      <ArrowDown className="h-3 w-3" />
+                      <ArrowDown className="h-3.5 w-3.5" />
                       <span>{translate(lang, 'provision.scrollBottom')}</span>
                     </button>
 
@@ -1355,10 +1474,14 @@ export function ProvisionNode({
                       <button
                         type="button"
                         onClick={() => triggerStream(activeJob.id, true)}
-                        className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] cursor-pointer"
-                        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                        className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12px] font-normal cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text-secondary)',
+                        }}
                       >
-                        <RefreshCw className="h-3 w-3" />
+                        <RefreshCw className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
                         <span>{translate(lang, 'provision.reconnectWs')}</span>
                       </button>
                     )}
@@ -1366,53 +1489,99 @@ export function ProvisionNode({
                 </div>
 
                 {activeJob ? (
-                  <div className="space-y-2 p-3">
-                    <div
-                      className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono-tabular"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      <span>ID: {activeJob.id}</span>
-                      <span>Host: {activeJob.host}</span>
-                      {activeJob.node_name && <span>Node: {activeJob.node_name}</span>}
-                      {activeJob.node_role && <span>Role: {activeJob.node_role}</span>}
-                      {activeJob.arch && <span>Arch: {activeJob.arch}</span>}
-                      <span>Actor: {activeJob.created_by}</span>
-                    </div>
-
+                  <div className="p-6 space-y-4">
                     {activeJob.error && (
                       <div
-                        className="rounded border px-3 py-2 text-xs font-mono-tabular"
-                        style={{ backgroundColor: 'var(--danger-soft)', borderColor: 'var(--danger)', color: 'var(--danger)' }}
+                        className="rounded-[11px] border px-4 py-3 text-[13px] font-mono-tabular"
+                        style={{
+                          backgroundColor: 'var(--danger-soft)',
+                          borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
+                          color: 'var(--danger)',
+                        }}
                       >
                         {activeJob.error}
                       </div>
                     )}
 
+                    {/* Apple Near-Black Tile 3 Live Log Terminal */}
                     <div
-                      ref={terminalRef}
-                      className="h-72 overflow-y-auto rounded border p-2.5 text-[11.5px] leading-relaxed font-mono-tabular"
+                      className="overflow-hidden rounded-[18px] border"
                       style={{
-                        backgroundColor: '#070b12',
-                        borderColor: 'var(--border-strong)',
-                        color: '#d1fae5',
+                        backgroundColor: 'var(--tile-dark-3)',
+                        borderColor: 'var(--border)',
                       }}
                     >
-                      {activeLogs.length === 0 ? (
-                        <span style={{ color: '#6b7280' }}>
-                          {translate(lang, activeJob.status === 'running' ? 'provision.waitingOutput' : 'provision.noLogsRecorded')}
+                      <div
+                        className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b px-4 py-2.5 text-[12px] font-mono-tabular"
+                        style={{
+                          borderColor: 'rgba(255, 255, 255, 0.12)',
+                          color: '#cccccc',
+                        }}
+                      >
+                        <span>
+                          <span style={{ color: '#2997ff' }}>ID:</span> {activeJob.id}
                         </span>
-                      ) : (
-                        activeLogs.map((line, i) => (
-                          <div key={`${i}-${line.slice(0, 16)}`} className="whitespace-pre-wrap break-words">
-                            <span className="mr-2 select-none opacity-45">{String(i + 1).padStart(3, '0')}</span>
-                            <span>{line}</span>
-                          </div>
-                        ))
-                      )}
+                        <span>
+                          <span style={{ color: '#2997ff' }}>Host:</span> {activeJob.host}
+                        </span>
+                        {activeJob.node_name && (
+                          <span>
+                            <span style={{ color: '#2997ff' }}>Node:</span> {activeJob.node_name}
+                          </span>
+                        )}
+                        {activeJob.node_role && (
+                          <span>
+                            <span style={{ color: '#2997ff' }}>Role:</span> {activeJob.node_role}
+                          </span>
+                        )}
+                        {activeJob.arch && (
+                          <span>
+                            <span style={{ color: '#2997ff' }}>Arch:</span> {activeJob.arch}
+                          </span>
+                        )}
+                        <span>
+                          <span style={{ color: '#2997ff' }}>Actor:</span> {activeJob.created_by}
+                        </span>
+                      </div>
+
+                      <div
+                        ref={terminalRef}
+                        className="h-80 overflow-y-auto p-4 text-[12.5px] leading-[1.6] font-mono-tabular"
+                        style={{
+                          backgroundColor: 'var(--tile-dark-3)',
+                          color: '#ffffff',
+                        }}
+                      >
+                        {activeLogs.length === 0 ? (
+                          <span style={{ color: '#cccccc' }}>
+                            {translate(
+                              lang,
+                              activeJob.status === 'running' ? 'provision.waitingOutput' : 'provision.noLogsRecorded',
+                            )}
+                          </span>
+                        ) : (
+                          activeLogs.map((line, i) => {
+                            const isInfoLine =
+                              line.startsWith('==>') ||
+                              line.startsWith('[INFO]') ||
+                              line.startsWith('INFO ') ||
+                              line.includes('[preflight]') ||
+                              line.includes('[provision]');
+                            return (
+                              <div key={`${i}-${line.slice(0, 16)}`} className="whitespace-pre-wrap break-words">
+                                <span className="mr-3 select-none" style={{ color: '#cccccc', opacity: 0.55 }}>
+                                  {String(i + 1).padStart(3, '0')}
+                                </span>
+                                <span style={{ color: isInfoLine ? '#2997ff' : '#ffffff' }}>{line}</span>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
                     </div>
                   </div>
                 ) : (
-                  <div className="p-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                  <div className="p-10 text-center text-[14px]" style={{ color: 'var(--text-muted)' }}>
                     {translate(lang, 'provision.noActiveJob')}
                   </div>
                 )}
@@ -1420,9 +1589,14 @@ export function ProvisionNode({
 
               {/* Structured Preflight Report */}
               {activeJob?.preflight && (
-                <div className="rounded border p-3.5 space-y-2.5" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold">{translate(lang, 'provision.preflightReportTitle')}</span>
+                <div
+                  className="rounded-[18px] border p-6 space-y-4"
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-[17px] font-semibold tracking-[-0.02em]">
+                      {translate(lang, 'provision.preflightReportTitle')}
+                    </span>
                     <StatusBadge variant={activeJob.preflight.bind9_detected ? 'warn' : 'ok'}>
                       {translate(
                         lang,
@@ -1432,29 +1606,49 @@ export function ProvisionNode({
                     </StatusBadge>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-xs font-mono-tabular">
-                    <div className="rounded border p-2" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>{translate(lang, 'provision.distro')}</div>
-                      <div className="font-semibold mt-0.5">{activeJob.preflight.distro || '-'}</div>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-[13px] font-mono-tabular">
+                    <div
+                      className="rounded-[11px] border p-3.5"
+                      style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+                    >
+                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {translate(lang, 'provision.distro')}
+                      </div>
+                      <div className="font-semibold mt-1">{activeJob.preflight.distro || '-'}</div>
                     </div>
-                    <div className="rounded border p-2" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>{translate(lang, 'provision.pkgMgr')}</div>
-                      <div className="font-semibold mt-0.5">{activeJob.preflight.package_manager || '-'}</div>
+                    <div
+                      className="rounded-[11px] border p-3.5"
+                      style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+                    >
+                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {translate(lang, 'provision.pkgMgr')}
+                      </div>
+                      <div className="font-semibold mt-1">{activeJob.preflight.package_manager || '-'}</div>
                     </div>
-                    <div className="rounded border p-2" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>{translate(lang, 'provision.arch')}</div>
-                      <div className="font-semibold mt-0.5">{activeJob.preflight.arch || '-'}</div>
+                    <div
+                      className="rounded-[11px] border p-3.5"
+                      style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+                    >
+                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {translate(lang, 'provision.arch')}
+                      </div>
+                      <div className="font-semibold mt-1">{activeJob.preflight.arch || '-'}</div>
                     </div>
-                    <div className="rounded border p-2" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>{translate(lang, 'provision.unbound')}</div>
-                      <div className="font-semibold mt-0.5">
+                    <div
+                      className="rounded-[11px] border p-3.5"
+                      style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+                    >
+                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {translate(lang, 'provision.unbound')}
+                      </div>
+                      <div className="font-semibold mt-1">
                         {translate(lang, activeJob.preflight.unbound_installed ? 'provision.installed' : 'provision.notInstalled')}
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                    <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
                       {translate(lang, 'provision.portsTitle')}:
                     </span>
                     <StatusBadge variant={activeJob.preflight.port_53_busy ? 'warn' : 'ok'}>
@@ -1470,27 +1664,29 @@ export function ProvisionNode({
 
                   {activeJob.preflight.bind9_detected && (
                     <div
-                      className="rounded border p-2.5 text-[11.5px] space-y-1"
-                      style={{ backgroundColor: 'var(--warn-soft)', borderColor: 'color-mix(in srgb, var(--warn) 35%, transparent)' }}
+                      className="rounded-[11px] border p-4 text-[13px] space-y-1.5"
+                      style={{
+                        backgroundColor: 'var(--warn-soft)',
+                        borderColor: 'color-mix(in srgb, var(--warn) 35%, transparent)',
+                      }}
                     >
                       <div className="font-semibold" style={{ color: 'var(--warn)' }}>
                         {translate(lang, 'provision.bind9MigrationNote')}
                       </div>
                       {preflightReverseZones.length > 0 && (
                         <div className="font-mono-tabular" style={{ color: 'var(--text-primary)' }}>
-                          {translate(lang, 'provision.reverseZoneFiles')}:{' '}
-                          {preflightReverseZones.join(', ')}
+                          {translate(lang, 'provision.reverseZoneFiles')}: {preflightReverseZones.join(', ')}
                         </div>
                       )}
                     </div>
                   )}
 
                   {preflightWarnings.length > 0 && (
-                    <div className="space-y-1">
-                      <div className="text-[11px] font-semibold" style={{ color: 'var(--warn)' }}>
+                    <div className="space-y-1.5">
+                      <div className="text-[12px] font-semibold" style={{ color: 'var(--warn)' }}>
                         {translate(lang, 'provision.warnings')}
                       </div>
-                      <ul className="m-0 pl-4 text-[11.5px] space-y-0.5" style={{ color: 'var(--text-secondary)' }}>
+                      <ul className="m-0 pl-5 text-[13px] space-y-1" style={{ color: 'var(--text-secondary)' }}>
                         {preflightWarnings.map((w, idx) => (
                           <li key={idx}>{w}</li>
                         ))}
@@ -1502,45 +1698,67 @@ export function ProvisionNode({
 
               {/* Structured Provision Result */}
               {activeJob?.result && (
-                <div className="rounded border p-3.5 space-y-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold">{translate(lang, 'provision.resultTitle')}</span>
+                <div
+                  className="rounded-[18px] border p-6 space-y-4"
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-[17px] font-semibold tracking-[-0.02em]">
+                      {translate(lang, 'provision.resultTitle')}
+                    </span>
                     <StatusBadge variant={variantForStatus(activeJob.result.status)} dot>
                       {activeJob.result.status}
                     </StatusBadge>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 text-xs font-mono-tabular">
-                    <div className="rounded border p-2" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>Node</div>
-                      <div className="font-semibold mt-0.5">{activeJob.result.node_name} ({activeJob.result.arch})</div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-[13px] font-mono-tabular">
+                    <div
+                      className="rounded-[11px] border p-3.5"
+                      style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+                    >
+                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        Node
+                      </div>
+                      <div className="font-semibold mt-1">
+                        {activeJob.result.node_name} ({activeJob.result.arch})
+                      </div>
                     </div>
-                    <div className="rounded border p-2" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                    <div
+                      className="rounded-[11px] border p-3.5"
+                      style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+                    >
+                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                         {translate(lang, 'provision.importedReverseZones')}
                       </div>
-                      <div className="font-semibold mt-0.5">{importedReverseZones.length}</div>
+                      <div className="font-semibold mt-1">{importedReverseZones.length}</div>
                     </div>
-                    <div className="rounded border p-2" style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}>
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                    <div
+                      className="rounded-[11px] border p-3.5"
+                      style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+                    >
+                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                         {translate(lang, 'provision.rollbackPerformed')}
                       </div>
-                      <div className="font-semibold mt-0.5">
+                      <div className="font-semibold mt-1">
                         {translate(lang, activeJob.result.rollback_performed ? 'provision.yes' : 'provision.no')}
                       </div>
                     </div>
                   </div>
 
                   {activeJob.result.bind9_backup_path && (
-                    <div className="text-[11.5px] font-mono-tabular" style={{ color: 'var(--text-secondary)' }}>
+                    <div className="text-[13px] font-mono-tabular" style={{ color: 'var(--text-secondary)' }}>
                       {translate(lang, 'provision.bind9BackupPath')}: {activeJob.result.bind9_backup_path}
                     </div>
                   )}
 
                   {importedReverseZones.length > 0 && (
                     <div
-                      className="rounded border px-3 py-2 text-[11.5px]"
-                      style={{ backgroundColor: 'var(--warn-soft)', borderColor: 'color-mix(in srgb, var(--warn) 35%, transparent)', color: 'var(--warn)' }}
+                      className="rounded-[11px] border px-4 py-3 text-[13px]"
+                      style={{
+                        backgroundColor: 'var(--warn-soft)',
+                        borderColor: 'color-mix(in srgb, var(--warn) 35%, transparent)',
+                        color: 'var(--warn)',
+                      }}
                     >
                       {translate(lang, 'provision.importedReverseNote')} (
                       {importedReverseZones.map((z) => z.zone.zone).join(', ')})
@@ -1552,45 +1770,56 @@ export function ProvisionNode({
           </div>
 
           {/* Job History List */}
-          <div className="rounded border" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+          <div
+            className="overflow-hidden rounded-[18px] border"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+          >
             <div
-              className="flex items-center justify-between border-b px-3.5 py-2"
-              style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+              className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
+              style={{ borderColor: 'var(--divider-soft)' }}
             >
-              <span className="text-xs font-semibold">
+              <span className="text-[17px] font-semibold tracking-[-0.02em]">
                 {translate(lang, 'provision.jobHistoryTitle')} ({jobs.length})
               </span>
               <button
                 type="button"
                 disabled={!isAdmin || jobsLoading}
                 onClick={() => void loadJobs()}
-                className="inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-[13px] font-normal disabled:opacity-50 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-primary)',
+                }}
               >
-                <RefreshCw className={`h-3 w-3 ${jobsLoading ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`h-3.5 w-3.5 ${jobsLoading ? 'animate-spin' : ''}`} style={{ color: 'var(--accent)' }} />
                 <span>{translate(lang, 'shell.refresh')}</span>
               </button>
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
+              <table className="w-full border-collapse text-left text-[13px]">
                 <thead>
                   <tr
-                    className="border-b text-[11px] uppercase"
-                    style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                    className="border-b text-[11px] font-semibold uppercase tracking-[0.04em]"
+                    style={{
+                      backgroundColor: 'var(--bg-surface-2)',
+                      borderColor: 'var(--divider-soft)',
+                      color: 'var(--text-muted)',
+                    }}
                   >
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'provision.colJobId')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'provision.colKind')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'provision.colTarget')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'provision.colStatus')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'provision.colCreatedBy')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'provision.colCreated')}</th>
+                    <th className="px-6 py-3 font-semibold">{translate(lang, 'provision.colJobId')}</th>
+                    <th className="px-6 py-3 font-semibold">{translate(lang, 'provision.colKind')}</th>
+                    <th className="px-6 py-3 font-semibold">{translate(lang, 'provision.colTarget')}</th>
+                    <th className="px-6 py-3 font-semibold">{translate(lang, 'provision.colStatus')}</th>
+                    <th className="px-6 py-3 font-semibold">{translate(lang, 'provision.colCreatedBy')}</th>
+                    <th className="px-6 py-3 font-semibold">{translate(lang, 'provision.colCreated')}</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--border)' }}>
+                <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
                   {jobs.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-3 py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                      <td colSpan={6} className="px-6 py-8 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
                         {jobsLoading ? translate(lang, 'common.loading') : translate(lang, 'common.noData')}
                       </td>
                     </tr>
@@ -1604,22 +1833,22 @@ export function ProvisionNode({
                           className="cursor-pointer transition-colors hover:opacity-90"
                           style={{
                             backgroundColor: selected ? 'var(--accent-soft)' : 'transparent',
-                            borderColor: 'var(--border)',
+                            borderColor: 'var(--divider-soft)',
                           }}
                         >
-                          <td className="px-3 py-2 font-semibold">{job.id.slice(0, 8)}...</td>
-                          <td className="px-3 py-2">{job.kind}</td>
-                          <td className="px-3 py-2">
+                          <td className="px-6 py-3.5 font-semibold">{job.id.slice(0, 8)}...</td>
+                          <td className="px-6 py-3.5">{job.kind}</td>
+                          <td className="px-6 py-3.5">
                             {job.host}
                             {job.node_name ? ` (${job.node_name})` : ''}
                           </td>
-                          <td className="px-3 py-2">
+                          <td className="px-6 py-3.5">
                             <StatusBadge variant={variantForStatus(job.status)} dot pulse={job.status === 'running'}>
                               {job.status}
                             </StatusBadge>
                           </td>
-                          <td className="px-3 py-2">{job.created_by}</td>
-                          <td className="px-3 py-2" style={{ color: 'var(--text-secondary)' }}>
+                          <td className="px-6 py-3.5">{job.created_by}</td>
+                          <td className="px-6 py-3.5" style={{ color: 'var(--text-secondary)' }}>
                             {formatUnixTime(job.created_at)}
                           </td>
                         </tr>

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Info, Lock, Moon, Server, Shield, Sun, UserCheck } from 'lucide-react';
+import { Info, Lock, Moon, Shield, Sun, UserCheck } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { translate, type Lang } from '../lib/i18n';
 import type { AuthMeResponse } from '../lib/types';
@@ -96,239 +96,245 @@ export function AuthPage({
 
   return (
     <div
-      className="flex min-h-screen flex-col items-center justify-center p-4"
+      className="flex min-h-screen flex-col"
       style={{
         backgroundColor: 'var(--bg-canvas)',
         color: 'var(--text-primary)',
-        backgroundImage:
-          'radial-gradient(circle at 50% 0%, rgba(6, 182, 212, 0.08), transparent 55%)',
       }}
     >
-      {/* Top-right Lang & Theme controls */}
-      <div className="fixed top-3 right-3 flex items-center gap-2">
-        <div
-          className="inline-flex items-center rounded border p-0.5 text-[11px] font-semibold font-mono-tabular"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          {(['id', 'en'] as const).map((code) => {
-            const active = lang === code;
-            return (
-              <button
-                key={code}
-                type="button"
-                onClick={() => onLangChange(code)}
-                className="rounded px-2 py-0.5 uppercase transition-colors cursor-pointer"
-                style={{
-                  backgroundColor: active ? 'var(--accent)' : 'transparent',
-                  color: active ? '#04111a' : 'var(--text-muted)',
-                }}
-              >
-                {code}
-              </button>
-            );
-          })}
-        </div>
+      {/* Persistent Pure Black Global Nav (44px) */}
+      <header
+        className="sticky top-0 z-40 h-11 shrink-0"
+        style={{ backgroundColor: 'var(--nav-bg)', color: 'var(--nav-ink)' }}
+      >
+        <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-6">
+          <div className="flex items-center gap-2.5">
+            <span className="font-display text-[14px] font-semibold tracking-[-0.02em] text-white">
+              Deka-DNS
+            </span>
+          </div>
 
-        <button
-          type="button"
-          onClick={onThemeToggle}
-          title={translate(lang, theme === 'dark' ? 'shell.themeLight' : 'shell.themeDark')}
-          className="inline-flex items-center justify-center rounded border p-1.5 cursor-pointer"
+          <div className="flex items-center gap-2 shrink-0">
+            <div
+              className="inline-flex items-center rounded-[8px] p-0.5 text-[11px] font-mono-tabular"
+              style={{ backgroundColor: '#1d1d1f' }}
+              role="group"
+              aria-label="Language switcher"
+            >
+              {(['id', 'en'] as const).map((code) => {
+                const active = lang === code;
+                return (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => onLangChange(code)}
+                    className="apple-pressable rounded-[6px] px-2 py-0.5 uppercase cursor-pointer"
+                    style={{
+                      backgroundColor: active ? 'var(--accent)' : 'transparent',
+                      color: active ? 'var(--on-accent)' : 'rgba(255, 255, 255, 0.65)',
+                      fontWeight: active ? 600 : 400,
+                    }}
+                  >
+                    {code}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={onThemeToggle}
+              title={translate(lang, theme === 'dark' ? 'shell.themeLight' : 'shell.themeDark')}
+              aria-label={translate(lang, theme === 'dark' ? 'shell.themeLight' : 'shell.themeDark')}
+              className="apple-pressable inline-flex items-center justify-center rounded-[8px] px-2 py-1.5 text-white/85 hover:text-white cursor-pointer"
+              style={{ backgroundColor: '#1d1d1f' }}
+            >
+              {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Centered Canvas */}
+      <main className="flex flex-1 flex-col items-center justify-center px-4 py-12">
+        <div
+          className="w-full max-w-md rounded-[18px] border p-8 sm:p-10"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border)',
-            color: 'var(--text-secondary)',
           }}
         >
-          {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-        </button>
-      </div>
-
-      {/* Main Auth Card */}
-      <div
-        className="w-full max-w-md rounded border shadow-xl"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        {/* Header Bar */}
-        <div
-          className="flex items-center justify-between border-b px-4 py-3"
-          style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
-        >
-          <div className="flex items-center gap-2">
-            <span
-              className="inline-flex items-center rounded px-2 py-0.5 text-xs font-bold font-mono-tabular"
-              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-            >
-              [Deka-DNS]
-            </span>
-            <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-              {translate(lang, 'app.subtitle')}
-            </span>
-          </div>
-          <HelpTip
-            lang={lang}
-            align="right"
-            text={translate(lang, needsSetup ? 'auth.helpSetupTip' : 'auth.helpLoginTip')}
-          />
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4 p-5">
-          <div className="flex items-start gap-3">
-            <div
-              className="mt-0.5 rounded border p-2"
-              style={{
-                backgroundColor: needsSetup ? 'var(--warn-soft)' : 'var(--accent-soft)',
-                borderColor: 'transparent',
-                color: needsSetup ? 'var(--warn)' : 'var(--accent)',
-              }}
-            >
-              {needsSetup ? <UserCheck className="h-5 w-5" /> : <Shield className="h-5 w-5" />}
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div
+                className="inline-flex h-8 w-8 items-center justify-center rounded-[8px]"
+                style={{
+                  backgroundColor: needsSetup ? 'var(--warn-soft)' : 'var(--accent-soft)',
+                  color: needsSetup ? 'var(--warn)' : 'var(--accent)',
+                }}
+              >
+                {needsSetup ? <UserCheck className="h-4 w-4" /> : <Shield className="h-4 w-4" />}
+              </div>
+              <span
+                className="text-[14px] font-normal tracking-[-0.016em]"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {translate(lang, 'app.subtitle')}
+              </span>
             </div>
-            <div>
-              <h1 className="m-0 text-base font-bold">
-                {translate(lang, needsSetup ? 'auth.setupTitle' : 'auth.loginTitle')}
-              </h1>
-              <p className="mt-0.5 mb-0 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, needsSetup ? 'auth.setupDesc' : 'auth.loginDesc')}
-              </p>
-            </div>
+
+            <HelpTip
+              lang={lang}
+              align="right"
+              text={translate(lang, needsSetup ? 'auth.helpSetupTip' : 'auth.helpLoginTip')}
+            />
           </div>
 
-          {infoMsg && (
-            <div
-              role="status"
-              className="flex items-start gap-2 rounded border px-3 py-2 text-xs"
-              style={{
-                backgroundColor: 'var(--info-soft)',
-                borderColor: 'color-mix(in srgb, var(--info) 40%, transparent)',
-                color: 'var(--info)',
-              }}
+          <div className="mt-6">
+            <h1 className="font-display m-0 text-[34px] font-semibold leading-[1.15] tracking-[-0.022em]">
+              {translate(lang, needsSetup ? 'auth.setupTitle' : 'auth.loginTitle')}
+            </h1>
+            <p
+              className="mt-2.5 mb-0 text-[16px] font-normal leading-[1.47] tracking-[-0.022em]"
+              style={{ color: 'var(--text-secondary)' }}
             >
-              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{infoMsg}</span>
-            </div>
-          )}
+              {translate(lang, needsSetup ? 'auth.setupDesc' : 'auth.loginDesc')}
+            </p>
+          </div>
 
-          {errorMsg && (
-            <div
-              role="alert"
-              className="rounded border px-3 py-2 text-xs font-mono-tabular"
-              style={{
-                backgroundColor: 'var(--danger-soft)',
-                borderColor: 'color-mix(in srgb, var(--danger) 40%, transparent)',
-                color: 'var(--danger)',
-              }}
-            >
-              {errorMsg}
-            </div>
-          )}
-
-          <div className="space-y-3">
-            <div>
-              <label
-                htmlFor="auth-username"
-                className="mb-1 block text-xs font-semibold"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                {translate(lang, 'auth.username')}
-              </label>
-              <input
-                id="auth-username"
-                type="text"
-                autoComplete="username"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder={translate(lang, 'auth.usernamePlaceholder')}
-                className="w-full rounded border px-3 py-2 text-sm font-mono-tabular outline-none focus:ring-1"
+          <form onSubmit={handleSubmit} className="mt-7 space-y-5">
+            {infoMsg && (
+              <div
+                role="status"
+                className="flex items-start gap-2.5 rounded-[11px] border px-4 py-3 text-[14px] font-normal leading-[1.43]"
                 style={{
-                  backgroundColor: 'var(--bg-inset)',
-                  borderColor: 'var(--border-strong)',
-                  color: 'var(--text-primary)',
+                  backgroundColor: 'var(--info-soft)',
+                  borderColor: 'color-mix(in srgb, var(--info) 35%, transparent)',
+                  color: 'var(--info)',
                 }}
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="auth-password"
-                className="mb-1 block text-xs font-semibold"
-                style={{ color: 'var(--text-secondary)' }}
               >
-                {translate(lang, 'auth.password')}
-              </label>
-              <input
-                id="auth-password"
-                type="password"
-                autoComplete={needsSetup ? 'new-password' : 'current-password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={translate(lang, 'auth.passwordPlaceholder')}
-                className="w-full rounded border px-3 py-2 text-sm font-mono-tabular outline-none focus:ring-1"
-                style={{
-                  backgroundColor: 'var(--bg-inset)',
-                  borderColor: 'var(--border-strong)',
-                  color: 'var(--text-primary)',
-                }}
-              />
-            </div>
+                <Info className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{infoMsg}</span>
+              </div>
+            )}
 
-            {needsSetup && (
+            {errorMsg && (
+              <div
+                role="alert"
+                className="rounded-[11px] border px-4 py-3 text-[14px] font-normal font-mono-tabular leading-[1.43]"
+                style={{
+                  backgroundColor: 'var(--danger-soft)',
+                  borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
+                  color: 'var(--danger)',
+                }}
+              >
+                {errorMsg}
+              </div>
+            )}
+
+            <div className="space-y-4">
               <div>
                 <label
-                  htmlFor="auth-confirm-password"
-                  className="mb-1 block text-xs font-semibold"
+                  htmlFor="auth-username"
+                  className="mb-1.5 block text-[14px] font-semibold tracking-[-0.016em]"
                   style={{ color: 'var(--text-secondary)' }}
                 >
-                  {translate(lang, 'auth.confirmPassword')}
+                  {translate(lang, 'auth.username')}
                 </label>
                 <input
-                  id="auth-confirm-password"
-                  type="password"
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder={translate(lang, 'auth.confirmPasswordPlaceholder')}
-                  className="w-full rounded border px-3 py-2 text-sm font-mono-tabular outline-none focus:ring-1"
+                  id="auth-username"
+                  type="text"
+                  autoComplete="username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder={translate(lang, 'auth.usernamePlaceholder')}
+                  className="w-full rounded-[11px] border px-4 py-2.5 text-[15px] font-normal outline-none transition-colors"
                   style={{
-                    backgroundColor: 'var(--bg-inset)',
+                    backgroundColor: 'var(--bg-surface-2)',
                     borderColor: 'var(--border-strong)',
                     color: 'var(--text-primary)',
                   }}
                 />
               </div>
-            )}
-          </div>
 
-          <button
-            type="submit"
-            disabled={submitting}
-            className="flex w-full items-center justify-center gap-2 rounded px-4 py-2 text-sm font-semibold transition-opacity disabled:opacity-60 cursor-pointer"
-            style={{
-              backgroundColor: 'var(--accent)',
-              color: '#04111a',
-            }}
-          >
-            <Lock className="h-4 w-4" />
-            <span>
-              {submitting
-                ? translate(lang, 'auth.submitting')
-                : translate(lang, needsSetup ? 'auth.createAdmin' : 'auth.signIn')}
-            </span>
-          </button>
-        </form>
+              <div>
+                <label
+                  htmlFor="auth-password"
+                  className="mb-1.5 block text-[14px] font-semibold tracking-[-0.016em]"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {translate(lang, 'auth.password')}
+                </label>
+                <input
+                  id="auth-password"
+                  type="password"
+                  autoComplete={needsSetup ? 'new-password' : 'current-password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={translate(lang, 'auth.passwordPlaceholder')}
+                  className="w-full rounded-[11px] border px-4 py-2.5 text-[15px] font-normal outline-none transition-colors"
+                  style={{
+                    backgroundColor: 'var(--bg-surface-2)',
+                    borderColor: 'var(--border-strong)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
 
-        <div
-          className="flex items-start gap-2 border-t px-4 py-2.5 text-[11px]"
-          style={{
-            backgroundColor: 'var(--bg-surface-2)',
-            borderColor: 'var(--border)',
-            color: 'var(--text-muted)',
-          }}
-        >
-          <Server className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: 'var(--ok)' }} />
-          <span>{translate(lang, 'auth.architectureNote')}</span>
+              {needsSetup && (
+                <div>
+                  <label
+                    htmlFor="auth-confirm-password"
+                    className="mb-1.5 block text-[14px] font-semibold tracking-[-0.016em]"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {translate(lang, 'auth.confirmPassword')}
+                  </label>
+                  <input
+                    id="auth-confirm-password"
+                    type="password"
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder={translate(lang, 'auth.confirmPasswordPlaceholder')}
+                    className="w-full rounded-[11px] border px-4 py-2.5 text-[15px] font-normal outline-none transition-colors"
+                    style={{
+                      backgroundColor: 'var(--bg-surface-2)',
+                      borderColor: 'var(--border-strong)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="apple-pressable flex w-full items-center justify-center gap-2 rounded-full px-6 py-3 text-[17px] font-normal tracking-[-0.022em] disabled:opacity-60 cursor-pointer"
+              style={{
+                backgroundColor: 'var(--accent)',
+                color: 'var(--on-accent)',
+              }}
+            >
+              <Lock className="h-4 w-4" />
+              <span>
+                {submitting
+                  ? translate(lang, 'auth.submitting')
+                  : translate(lang, needsSetup ? 'auth.createAdmin' : 'auth.signIn')}
+              </span>
+            </button>
+          </form>
         </div>
-      </div>
+
+        {/* Restrained Micro Footer */}
+        <p
+          className="mt-6 max-w-md px-2 text-center text-[12px] font-normal leading-[1.45] tracking-[-0.01em]"
+          style={{ color: 'var(--text-muted)' }}
+        >
+          {translate(lang, 'auth.architectureNote')}
+        </p>
+      </main>
     </div>
   );
 }

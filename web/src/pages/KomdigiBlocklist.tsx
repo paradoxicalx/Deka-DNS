@@ -582,20 +582,34 @@ export function KomdigiBlocklist({
     { id: 'overrides', labelKey: 'komdigi.tabOverrides', count: localOverrides.length },
   ];
 
+  const inputClass =
+    'w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none transition-colors';
+  const inputStyle = {
+    backgroundColor: 'var(--bg-inset)',
+    borderColor: 'var(--border)',
+    color: 'var(--text-primary)',
+  };
+
   return (
-    <div className="space-y-3">
-      {/* Page Header */}
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 rounded border px-3.5 py-2.5"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        <div className="flex items-center gap-2">
-          <ShieldAlert className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
-          <h1 className="m-0 text-sm font-bold">{translate(lang, 'komdigi.title')}</h1>
-          <HelpTip lang={lang} text={translate(lang, 'komdigi.helpConfig')} />
+    <div className="space-y-6">
+      {/* Editorial Header on Canvas */}
+      <header className="flex flex-wrap items-end justify-between gap-4 pt-1">
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex items-center gap-2.5">
+            <ShieldAlert className="h-5 w-5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <h1 className="font-display m-0 text-[28px] sm:text-[34px] font-semibold tracking-[-0.022em] leading-[1.12]">
+              {translate(lang, 'komdigi.title')}
+            </h1>
+            <HelpTip lang={lang} text={translate(lang, 'komdigi.helpConfig')} />
+          </div>
+          <p className="m-0 max-w-2xl text-[14px] leading-[1.47]" style={{ color: 'var(--text-muted)' }}>
+            {lang === 'id'
+              ? 'Sinkronisasi TrustPositif Komdigi RPZ, blocklist kustom, whitelist global, dan local DNS override.'
+              : 'TrustPositif Komdigi RPZ sync, custom blocklists, global whitelist, and local DNS overrides.'}
+          </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           {!canMutate && (
             <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>
           )}
@@ -605,24 +619,24 @@ export function KomdigiBlocklist({
               void loadPolicies();
               void loadNodeKomdigiStates();
             }}
-            className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs hover:opacity-85 cursor-pointer"
+            className="apple-pressable inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[14px] font-normal hover:opacity-85 cursor-pointer"
             style={{
-              backgroundColor: 'var(--bg-surface-2)',
+              backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border)',
-              color: 'var(--text-secondary)',
+              color: 'var(--text-primary)',
             }}
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} style={{ color: 'var(--accent)' }} />
             <span>{translate(lang, 'shell.refresh')}</span>
           </button>
         </div>
-      </div>
+      </header>
 
       {!canMutate && (
         <div
-          className="rounded border px-3.5 py-2 text-xs"
+          className="rounded-[18px] border px-6 py-4 text-[14px]"
           style={{
-            backgroundColor: 'var(--bg-surface-2)',
+            backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border)',
             color: 'var(--text-secondary)',
           }}
@@ -644,10 +658,10 @@ export function KomdigiBlocklist({
 
       {loadError && (
         <div
-          className="flex items-center gap-2 rounded border px-3.5 py-2 text-xs font-mono-tabular"
+          className="flex items-center gap-2.5 rounded-[18px] border px-6 py-4 text-[14px] font-mono-tabular"
           style={{
             backgroundColor: 'var(--danger-soft)',
-            borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
+            borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
             color: 'var(--danger)',
           }}
         >
@@ -658,81 +672,88 @@ export function KomdigiBlocklist({
 
       {feedback && (
         <div
-          className="flex items-center justify-between gap-2 rounded border px-3.5 py-2 text-xs font-mono-tabular"
+          className="flex items-center justify-between gap-3 rounded-[18px] border px-6 py-4 text-[14px] font-mono-tabular"
           style={{
             backgroundColor: feedback.kind === 'ok' ? 'var(--ok-soft)' : 'var(--danger-soft)',
             borderColor:
               feedback.kind === 'ok'
-                ? 'color-mix(in srgb, var(--ok) 35%, transparent)'
-                : 'color-mix(in srgb, var(--danger) 35%, transparent)',
+                ? 'color-mix(in srgb, var(--ok) 30%, transparent)'
+                : 'color-mix(in srgb, var(--danger) 30%, transparent)',
             color: feedback.kind === 'ok' ? 'var(--ok)' : 'var(--danger)',
           }}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             {feedback.kind === 'ok' ? (
               <CheckCircle2 className="h-4 w-4 shrink-0" />
             ) : (
               <AlertTriangle className="h-4 w-4 shrink-0" />
             )}
-            <span>{feedback.text}</span>
+            <span className="break-words">{feedback.text}</span>
           </div>
-          <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
-            ✕
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="apple-pressable shrink-0 rounded-full p-1 cursor-pointer"
+          >
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
-      {/* Tabs */}
-      <div
-        className="flex flex-wrap items-center gap-1 rounded border px-2 pt-1.5"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        {tabs.map((t) => {
-          const active = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className="inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition-colors cursor-pointer"
-              style={{
-                borderColor: active ? 'var(--accent)' : 'transparent',
-                color: active ? 'var(--accent)' : 'var(--text-secondary)',
-              }}
-            >
-              <span>{translate(lang, t.labelKey)}</span>
-              {t.count !== undefined && (
-                <span
-                  className="rounded px-1.5 py-0.5 text-[10px] font-mono-tabular leading-none"
-                  style={{
-                    backgroundColor: 'var(--bg-surface-2)',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  {t.count}
-                </span>
-              )}
-            </button>
-          );
-        })}
+      {/* Apple Pill Segmented Control */}
+      <div className="flex flex-wrap items-center">
+        <div
+          className="inline-flex flex-wrap items-center gap-1 rounded-full border p-1"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+        >
+          {tabs.map((t) => {
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className="apple-pressable inline-flex items-center gap-2 rounded-full px-4 py-2 text-[14px] cursor-pointer"
+                style={{
+                  backgroundColor: active ? 'var(--accent)' : 'transparent',
+                  color: active ? 'var(--on-accent)' : 'var(--text-secondary)',
+                  fontWeight: active ? 600 : 400,
+                }}
+              >
+                <span>{translate(lang, t.labelKey)}</span>
+                {t.count !== undefined && (
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[11px] font-mono-tabular leading-none"
+                    style={{
+                      backgroundColor: active ? 'rgba(255, 255, 255, 0.22)' : 'var(--bg-surface-2)',
+                      color: active ? 'var(--on-accent)' : 'var(--text-muted)',
+                    }}
+                  >
+                    {t.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Tab 1: Komdigi RPZ & Sync */}
       {tab === 'config' && (
-        <div className="space-y-3">
+        <div className="space-y-6">
           <form
             onSubmit={(e) => void handleSaveKomdigiConfig(e)}
-            className="rounded border"
+            className="overflow-hidden rounded-[18px] border"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
           >
             <div
-              className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2"
-              style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+              className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
+              style={{ borderColor: 'var(--divider-soft)' }}
             >
-              <div className="flex items-center gap-2 text-xs font-semibold">
-                <span>komdigi_config</span>
+              <div className="flex items-center gap-2.5">
+                <span className="text-[17px] font-semibold tracking-[-0.02em]">komdigi_config</span>
                 {policyMeta('komdigi_config') && (
-                  <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <span className="font-mono-tabular text-[12px]" style={{ color: 'var(--text-muted)' }}>
                     v{policyMeta('komdigi_config')?.version} · {policyMeta('komdigi_config')?.updated_by}
                   </span>
                 )}
@@ -741,33 +762,34 @@ export function KomdigiBlocklist({
                 <button
                   type="button"
                   onClick={handleApplyOfficialPreset}
-                  className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11.5px] font-semibold hover:opacity-85 cursor-pointer"
+                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-[14px] font-normal hover:opacity-85 cursor-pointer"
                   style={{
-                    backgroundColor: 'var(--accent-soft)',
-                    borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)',
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--accent)',
                     color: 'var(--accent)',
                   }}
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
+                  <Sparkles className="h-4 w-4" />
                   <span>{translate(lang, 'komdigi.applyPreset')}</span>
                 </button>
               )}
             </div>
 
-            <div className="p-3.5 space-y-3">
-              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+            <div className="p-6 space-y-6">
+              <label className="inline-flex items-center gap-2.5 text-[14px] font-normal cursor-pointer">
                 <input
                   type="checkbox"
                   disabled={!canMutate}
                   checked={komdigiCfg.enabled}
                   onChange={(e) => setKomdigiCfg((p) => ({ ...p, enabled: e.target.checked }))}
+                  className="h-4 w-4 accent-[#0066cc] cursor-pointer"
                 />
                 <span>{translate(lang, 'komdigi.enabled')}</span>
               </label>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
                 <div>
-                  <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     {translate(lang, 'komdigi.zone')}
                   </label>
                   <input
@@ -775,17 +797,13 @@ export function KomdigiBlocklist({
                     disabled={!canMutate}
                     value={komdigiCfg.zone}
                     onChange={(e) => setKomdigiCfg((p) => ({ ...p, zone: e.target.value }))}
-                    className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                    style={{
-                      backgroundColor: 'var(--bg-inset)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-primary)',
-                    }}
+                    className={`${inputClass} h-[42px] truncate`}
+                    style={inputStyle}
                   />
                 </div>
 
                 <div>
-                  <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     {translate(lang, 'komdigi.pollInterval')}
                   </label>
                   <input
@@ -799,17 +817,13 @@ export function KomdigiBlocklist({
                         poll_interval_seconds: Number(e.target.value) || 0,
                       }))
                     }
-                    className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                    style={{
-                      backgroundColor: 'var(--bg-inset)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-primary)',
-                    }}
+                    className={`${inputClass} h-[42px] truncate`}
+                    style={inputStyle}
                   />
                 </div>
 
                 <div>
-                  <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     {translate(lang, 'komdigi.syncMode')}
                   </label>
                   <select
@@ -821,12 +835,8 @@ export function KomdigiBlocklist({
                         mode: e.target.value === 'cluster_mirror' ? 'cluster_mirror' : 'direct_pull',
                       }))
                     }
-                    className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                    style={{
-                      backgroundColor: 'var(--bg-inset)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-primary)',
-                    }}
+                    className={`${inputClass} h-[42px] truncate`}
+                    style={inputStyle}
                   >
                     <option value="direct_pull">{translate(lang, 'komdigi.modeDirect')}</option>
                     <option value="cluster_mirror">{translate(lang, 'komdigi.modeMirror')}</option>
@@ -835,7 +845,7 @@ export function KomdigiBlocklist({
               </div>
 
               <div>
-                <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   {translate(lang, 'komdigi.primaries')}
                 </label>
                 <textarea
@@ -843,27 +853,26 @@ export function KomdigiBlocklist({
                   disabled={!canMutate}
                   value={primariesText}
                   onChange={(e) => setPrimariesText(e.target.value)}
-                  className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                  style={{
-                    backgroundColor: 'var(--bg-inset)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text-primary)',
-                  }}
+                  className={inputClass}
+                  style={inputStyle}
                 />
-                <div className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                <div className="mt-1.5 text-[12px]" style={{ color: 'var(--text-muted)' }}>
                   {translate(lang, 'komdigi.primariesHint')}
                 </div>
               </div>
 
               {canMutate && (
-                <div className="flex justify-end pt-1">
+                <div
+                  className="flex justify-end border-t pt-5"
+                  style={{ borderColor: 'var(--divider-soft)' }}
+                >
                   <button
                     type="submit"
                     disabled={savingKey !== null}
-                    className="inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                    style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
+                    className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+                    style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
                   >
-                    <Save className="h-3.5 w-3.5" />
+                    <Save className="h-4 w-4" />
                     <span>
                       {savingKey === 'komdigi_config'
                         ? translate(lang, 'policy.saving')
@@ -877,26 +886,24 @@ export function KomdigiBlocklist({
 
           {/* Node Komdigi Sync Status & Manual Trigger */}
           <div
-            className="rounded border"
+            className="overflow-hidden rounded-[18px] border"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
           >
             <div
-              className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2"
-              style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+              className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
+              style={{ borderColor: 'var(--divider-soft)' }}
             >
-              <span className="text-xs font-semibold">{translate(lang, 'komdigi.syncStatusTitle')}</span>
+              <span className="text-[17px] font-semibold tracking-[-0.02em]">
+                {translate(lang, 'komdigi.syncStatusTitle')}
+              </span>
               {canMutate && onlineNodes.length > 0 && (
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <select
                     aria-label={translate(lang, 'komdigi.targetNode')}
                     value={syncTargetNodeId}
                     onChange={(e) => setSyncTargetNodeId(e.target.value)}
-                    className="rounded border px-2 py-1 text-xs font-mono-tabular"
-                    style={{
-                      backgroundColor: 'var(--bg-inset)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-primary)',
-                    }}
+                    className="rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none"
+                    style={inputStyle}
                   >
                     {onlineNodes.map((n) => (
                       <option key={n.node_id} value={n.node_id}>
@@ -908,10 +915,10 @@ export function KomdigiBlocklist({
                     type="button"
                     disabled={syncingRpz || !syncTargetNodeId}
                     onClick={() => void handleTriggerManualSync()}
-                    className="inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                    style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
+                    className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+                    style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
                   >
-                    <RefreshCw className={`h-3.5 w-3.5 ${syncingRpz ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`h-4 w-4 ${syncingRpz ? 'animate-spin' : ''}`} />
                     <span>
                       {syncingRpz
                         ? translate(lang, 'komdigi.syncingNode')
@@ -922,57 +929,65 @@ export function KomdigiBlocklist({
               )}
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr
-                    className="border-b text-[11px] uppercase"
-                    style={{
-                      backgroundColor: 'var(--bg-surface-2)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-muted)',
-                    }}
-                  >
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'komdigi.colNode')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'komdigi.colSerial')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'komdigi.colDomains')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'komdigi.colMode')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'komdigi.colLastSync')}</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'komdigi.colError')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--border)' }}>
-                  {onlineNodes.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="px-3 py-4 text-center" style={{ color: 'var(--text-muted)' }}>
-                        {translate(lang, 'common.noData')}
-                      </td>
+            <div className="p-6">
+              <div
+                className="overflow-x-auto rounded-[18px] border"
+                style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
+              >
+                <table className="w-full border-collapse text-left text-[13px]">
+                  <thead>
+                    <tr
+                      className="border-b text-[11.5px] uppercase tracking-[0.04em]"
+                      style={{
+                        backgroundColor: 'var(--bg-surface-2)',
+                        borderColor: 'var(--divider-soft)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      <th className="px-4 py-3 font-semibold">{translate(lang, 'komdigi.colNode')}</th>
+                      <th className="px-4 py-3 font-semibold">{translate(lang, 'komdigi.colSerial')}</th>
+                      <th className="px-4 py-3 font-semibold">{translate(lang, 'komdigi.colDomains')}</th>
+                      <th className="px-4 py-3 font-semibold">{translate(lang, 'komdigi.colMode')}</th>
+                      <th className="px-4 py-3 font-semibold">{translate(lang, 'komdigi.colLastSync')}</th>
+                      <th className="px-4 py-3 font-semibold">{translate(lang, 'komdigi.colError')}</th>
                     </tr>
-                  ) : (
-                    onlineNodes.map((n) => {
-                      const st = komdigiStates[n.node_id];
-                      const stErr = komdigiStateErrors[n.node_id];
-                      return (
-                        <tr key={n.node_id} style={{ borderColor: 'var(--border)' }}>
-                          <td className="px-3 py-2 font-semibold">
-                            {n.name}{' '}
-                            <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                              ({n.role})
-                            </span>
-                          </td>
-                          <td className="px-3 py-2">{st ? st.soa_serial : '-'}</td>
-                          <td className="px-3 py-2">{st ? st.domain_count.toLocaleString() : '-'}</td>
-                          <td className="px-3 py-2">{st?.last_sync_mode || '-'}</td>
-                          <td className="px-3 py-2">{st ? formatTs(st.last_sync_at) : '-'}</td>
-                          <td className="px-3 py-2 text-[11px]" style={{ color: st?.last_error || stErr ? 'var(--danger)' : 'var(--text-muted)' }}>
-                            {stErr || st?.last_error || '-'}
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
+                    {onlineNodes.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="px-4 py-8 text-center text-[14px]" style={{ color: 'var(--text-muted)' }}>
+                          {translate(lang, 'common.noData')}
+                        </td>
+                      </tr>
+                    ) : (
+                      onlineNodes.map((n) => {
+                        const st = komdigiStates[n.node_id];
+                        const stErr = komdigiStateErrors[n.node_id];
+                        return (
+                          <tr key={n.node_id} style={{ borderColor: 'var(--divider-soft)' }}>
+                            <td className="px-4 py-3 font-semibold">
+                              {n.name}{' '}
+                              <span className="text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                                ({n.role})
+                              </span>
+                            </td>
+                            <td className="px-4 py-3">{st ? st.soa_serial : '-'}</td>
+                            <td className="px-4 py-3">{st ? st.domain_count.toLocaleString() : '-'}</td>
+                            <td className="px-4 py-3">{st?.last_sync_mode || '-'}</td>
+                            <td className="px-4 py-3">{st ? formatTs(st.last_sync_at) : '-'}</td>
+                            <td
+                              className="px-4 py-3 text-[12px]"
+                              style={{ color: st?.last_error || stErr ? 'var(--danger)' : 'var(--text-muted)' }}
+                            >
+                              {stErr || st?.last_error || '-'}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>
@@ -981,22 +996,24 @@ export function KomdigiBlocklist({
       {/* Tab 2: Custom Blocklist */}
       {tab === 'blocklist' && (
         <div
-          className="rounded border"
+          className="overflow-hidden rounded-[18px] border"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         >
           <div
-            className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2"
-            style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+            className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
+            style={{ borderColor: 'var(--divider-soft)' }}
           >
-            <div className="flex items-center gap-2 text-xs font-semibold">
-              <span>custom_blocklist ({customBlocklist.length})</span>
+            <div className="flex items-center gap-2.5">
+              <span className="text-[17px] font-semibold tracking-[-0.02em]">
+                custom_blocklist ({customBlocklist.length})
+              </span>
               {policyMeta('custom_blocklist') && (
-                <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                <span className="font-mono-tabular text-[12px]" style={{ color: 'var(--text-muted)' }}>
                   v{policyMeta('custom_blocklist')?.version}
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
               {canMutate && (
                 <button
                   type="button"
@@ -1004,14 +1021,14 @@ export function KomdigiBlocklist({
                     setBulkError(null);
                     setBulkOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-semibold hover:opacity-85 cursor-pointer"
+                  className="apple-pressable inline-flex items-center gap-1.5 rounded-[11px] border px-3.5 py-2 text-[14px] font-normal hover:opacity-85 cursor-pointer"
                   style={{
-                    backgroundColor: 'var(--bg-surface)',
-                    borderColor: 'var(--border-strong)',
-                    color: 'var(--text-primary)',
+                    backgroundColor: 'var(--bg-surface-2)',
+                    borderColor: 'var(--divider-soft)',
+                    color: 'var(--text-secondary)',
                   }}
                 >
-                  <FileUp className="h-3.5 w-3.5" />
+                  <FileUp className="h-4 w-4" style={{ color: 'var(--accent)' }} />
                   <span>{translate(lang, 'komdigi.bulkImportBtn')}</span>
                 </button>
               )}
@@ -1020,10 +1037,10 @@ export function KomdigiBlocklist({
                   type="button"
                   disabled={savingKey !== null}
                   onClick={() => void savePolicy('custom_blocklist', customBlocklist)}
-                  className="inline-flex items-center gap-1.5 rounded px-3 py-1 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
+                  className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
                 >
-                  <Save className="h-3.5 w-3.5" />
+                  <Save className="h-4 w-4" />
                   <span>
                     {savingKey === 'custom_blocklist'
                       ? translate(lang, 'policy.saving')
@@ -1034,11 +1051,15 @@ export function KomdigiBlocklist({
             </div>
           </div>
 
-          <div className="p-3.5 space-y-3">
+          <div className="p-6 space-y-6">
             {canMutate && (
-              <form onSubmit={handleAddBlockRule} className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
+              <form
+                onSubmit={handleAddBlockRule}
+                className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-end rounded-[18px] border p-5"
+                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+              >
                 <div className="md:col-span-5">
-                  <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     {translate(lang, 'komdigi.addRuleDomain')}
                   </label>
                   <input
@@ -1046,27 +1067,19 @@ export function KomdigiBlocklist({
                     value={newBlockDomain}
                     onChange={(e) => setNewBlockDomain(e.target.value)}
                     placeholder="evil.test / *.tracker.test"
-                    className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                    style={{
-                      backgroundColor: 'var(--bg-inset)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-primary)',
-                    }}
+                    className={inputClass}
+                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                   />
                 </div>
                 <div className="md:col-span-3">
-                  <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                     {translate(lang, 'komdigi.ruleAction')}
                   </label>
                   <select
                     value={newBlockKind}
                     onChange={(e) => setNewBlockKind(e.target.value as ActionKind)}
-                    className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                    style={{
-                      backgroundColor: 'var(--bg-inset)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-primary)',
-                    }}
+                    className={inputClass}
+                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                   >
                     <option value="default">{translate(lang, 'komdigi.actionDefault')}</option>
                     <option value="block_page_redirect">{translate(lang, 'komdigi.actionRedirect')}</option>
@@ -1078,7 +1091,7 @@ export function KomdigiBlocklist({
                 <div className="md:col-span-2">
                   {newBlockKind === 'cname' && (
                     <>
-                      <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                      <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                         {translate(lang, 'komdigi.cnameTarget')}
                       </label>
                       <input
@@ -1086,12 +1099,8 @@ export function KomdigiBlocklist({
                         value={newBlockCname}
                         onChange={(e) => setNewBlockCname(e.target.value)}
                         placeholder="safe.isp.net.id"
-                        className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                        style={{
-                          backgroundColor: 'var(--bg-inset)',
-                          borderColor: 'var(--border)',
-                          color: 'var(--text-primary)',
-                        }}
+                        className={inputClass}
+                        style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                       />
                     </>
                   )}
@@ -1099,14 +1108,14 @@ export function KomdigiBlocklist({
                 <div className="md:col-span-2">
                   <button
                     type="submit"
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
+                    className="apple-pressable inline-flex w-full items-center justify-center gap-1.5 rounded-full border px-4 py-2 text-[14px] font-normal cursor-pointer"
                     style={{
-                      backgroundColor: 'var(--accent-soft)',
-                      borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)',
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--accent)',
                       color: 'var(--accent)',
                     }}
                   >
-                    <Plus className="h-3.5 w-3.5" />
+                    <Plus className="h-4 w-4" />
                     <span>{translate(lang, 'komdigi.addRule')}</span>
                   </button>
                 </div>
@@ -1115,7 +1124,7 @@ export function KomdigiBlocklist({
 
             <div className="relative">
               <Search
-                className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5"
+                className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4"
                 style={{ color: 'var(--text-muted)' }}
               />
               <input
@@ -1123,62 +1132,68 @@ export function KomdigiBlocklist({
                 value={blockFilter}
                 onChange={(e) => setBlockFilter(e.target.value)}
                 placeholder={translate(lang, 'komdigi.searchDomain')}
-                className="w-full rounded border pl-8 pr-2.5 py-1.5 text-xs font-mono-tabular"
-                style={{
-                  backgroundColor: 'var(--bg-inset)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--text-primary)',
-                }}
+                className="h-11 w-full rounded-full border pl-10 pr-4 text-[14px] font-mono-tabular outline-none"
+                style={inputStyle}
               />
             </div>
 
-            <div className="max-h-96 overflow-y-auto rounded border" style={{ borderColor: 'var(--border)' }}>
-              <table className="w-full border-collapse text-left text-xs">
+            <div
+              className="max-h-96 overflow-y-auto rounded-[18px] border"
+              style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
+            >
+              <table className="w-full border-collapse text-left text-[13px]">
                 <thead>
                   <tr
-                    className="border-b text-[11px] uppercase"
+                    className="border-b text-[11.5px] uppercase tracking-[0.04em]"
                     style={{
                       backgroundColor: 'var(--bg-surface-2)',
-                      borderColor: 'var(--border)',
+                      borderColor: 'var(--divider-soft)',
                       color: 'var(--text-muted)',
                     }}
                   >
-                    <th className="px-3 py-2 font-semibold">Domain</th>
-                    <th className="px-3 py-2 font-semibold">{translate(lang, 'komdigi.ruleAction')}</th>
-                    {canMutate && <th className="px-3 py-2 text-right font-semibold">{translate(lang, 'common.actions')}</th>}
+                    <th className="px-4 py-3 font-semibold">Domain</th>
+                    <th className="px-4 py-3 font-semibold">{translate(lang, 'komdigi.ruleAction')}</th>
+                    {canMutate && (
+                      <th className="px-4 py-3 text-right font-semibold">{translate(lang, 'common.actions')}</th>
+                    )}
                   </tr>
                 </thead>
-                <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--border)' }}>
+                <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
                   {filteredBlocklist.length === 0 ? (
                     <tr>
-                      <td colSpan={canMutate ? 3 : 2} className="px-3 py-4 text-center" style={{ color: 'var(--text-muted)' }}>
+                      <td
+                        colSpan={canMutate ? 3 : 2}
+                        className="px-4 py-8 text-center text-[14px]"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
                         {translate(lang, 'common.noData')}
                       </td>
                     </tr>
                   ) : (
                     filteredBlocklist.slice(0, 500).map((rule) => (
-                      <tr key={rule.domain} style={{ borderColor: 'var(--border)' }}>
-                        <td className="px-3 py-1.5 font-semibold">{rule.domain}</td>
-                        <td className="px-3 py-1.5">
+                      <tr key={rule.domain} style={{ borderColor: 'var(--divider-soft)' }}>
+                        <td className="px-4 py-3 font-semibold">{rule.domain}</td>
+                        <td className="px-4 py-3">
                           <StatusBadge variant={rule.action ? 'warn' : 'neutral'}>
                             {formatBlockAction(rule.action, translate(lang, 'komdigi.actionDefault'))}
                           </StatusBadge>
                         </td>
                         {canMutate && (
-                          <td className="px-3 py-1.5 text-right">
+                          <td className="px-4 py-3 text-right">
                             <button
                               type="button"
                               aria-label={`${translate(lang, 'common.delete')} ${rule.domain}`}
                               onClick={() =>
                                 setCustomBlocklist((prev) => prev.filter((x) => x.domain !== rule.domain))
                               }
-                              className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] hover:opacity-80 cursor-pointer"
+                              className="apple-pressable inline-flex items-center gap-1 rounded-[11px] border px-2.5 py-1.5 text-[12px] hover:opacity-80 cursor-pointer"
                               style={{
-                                borderColor: 'var(--border)',
+                                backgroundColor: 'var(--bg-surface-2)',
+                                borderColor: 'var(--divider-soft)',
                                 color: 'var(--danger)',
                               }}
                             >
-                              <Trash2 className="h-3 w-3" />
+                              <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           </td>
                         )}
@@ -1189,7 +1204,7 @@ export function KomdigiBlocklist({
               </table>
             </div>
             {filteredBlocklist.length > 500 && (
-              <div className="text-[11px] font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
+              <div className="text-[12px] font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
                 Showing first 500 of {filteredBlocklist.length.toLocaleString()} matching entries.
               </div>
             )}
@@ -1200,18 +1215,20 @@ export function KomdigiBlocklist({
       {/* Tab 3: Global Whitelist */}
       {tab === 'whitelist' && (
         <div
-          className="rounded border"
+          className="overflow-hidden rounded-[18px] border"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         >
           <div
-            className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2"
-            style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+            className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
+            style={{ borderColor: 'var(--divider-soft)' }}
           >
-            <div className="flex items-center gap-2 text-xs font-semibold">
-              <span>whitelist ({whitelist.length})</span>
+            <div className="flex items-center gap-2.5">
+              <span className="text-[17px] font-semibold tracking-[-0.02em]">
+                whitelist ({whitelist.length})
+              </span>
               <HelpTip lang={lang} text={translate(lang, 'komdigi.helpWhitelist')} />
               {policyMeta('whitelist') && (
-                <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                <span className="font-mono-tabular text-[12px]" style={{ color: 'var(--text-muted)' }}>
                   v{policyMeta('whitelist')?.version}
                 </span>
               )}
@@ -1221,10 +1238,10 @@ export function KomdigiBlocklist({
                 type="button"
                 disabled={savingKey !== null}
                 onClick={() => void savePolicy('whitelist', whitelist)}
-                className="inline-flex items-center gap-1.5 rounded px-3 py-1 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
+                className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
               >
-                <Save className="h-3.5 w-3.5" />
+                <Save className="h-4 w-4" />
                 <span>
                   {savingKey === 'whitelist'
                     ? translate(lang, 'policy.saving')
@@ -1234,31 +1251,31 @@ export function KomdigiBlocklist({
             )}
           </div>
 
-          <div className="p-3.5 space-y-3">
+          <div className="p-6 space-y-6">
             {canMutate && (
-              <form onSubmit={handleAddWhitelist} className="flex flex-col sm:flex-row gap-2">
+              <form
+                onSubmit={handleAddWhitelist}
+                className="flex flex-col sm:flex-row gap-3 rounded-[18px] border p-5"
+                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
+              >
                 <input
                   type="text"
                   value={newWlInput}
                   onChange={(e) => setNewWlInput(e.target.value)}
                   placeholder={translate(lang, 'komdigi.whitelistAddPlaceholder')}
-                  className="flex-1 rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                  style={{
-                    backgroundColor: 'var(--bg-inset)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text-primary)',
-                  }}
+                  className="flex-1 rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none"
+                  style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                 />
                 <button
                   type="submit"
-                  className="inline-flex items-center justify-center gap-1.5 rounded border px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                  className="apple-pressable inline-flex items-center justify-center gap-1.5 rounded-full border px-5 py-2 text-[14px] font-normal cursor-pointer shrink-0"
                   style={{
-                    backgroundColor: 'var(--accent-soft)',
-                    borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)',
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--accent)',
                     color: 'var(--accent)',
                   }}
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="h-4 w-4" />
                   <span>{translate(lang, 'komdigi.addWhitelist')}</span>
                 </button>
               </form>
@@ -1266,7 +1283,7 @@ export function KomdigiBlocklist({
 
             <div className="relative">
               <Search
-                className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5"
+                className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4"
                 style={{ color: 'var(--text-muted)' }}
               />
               <input
@@ -1274,36 +1291,39 @@ export function KomdigiBlocklist({
                 value={wlFilter}
                 onChange={(e) => setWlFilter(e.target.value)}
                 placeholder={translate(lang, 'komdigi.searchDomain')}
-                className="w-full rounded border pl-8 pr-2.5 py-1.5 text-xs font-mono-tabular"
-                style={{
-                  backgroundColor: 'var(--bg-inset)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--text-primary)',
-                }}
+                className="h-11 w-full rounded-full border pl-10 pr-4 text-[14px] font-mono-tabular outline-none"
+                style={inputStyle}
               />
             </div>
 
-            <div className="max-h-96 overflow-y-auto rounded border divide-y" style={{ borderColor: 'var(--border)' }}>
+            <div
+              className="max-h-96 overflow-y-auto rounded-[18px] border divide-y"
+              style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
+            >
               {filteredWhitelist.length === 0 ? (
-                <div className="px-3 py-4 text-center text-xs font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
+                <div className="px-4 py-8 text-center text-[14px] font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
                   {translate(lang, 'common.noData')}
                 </div>
               ) : (
                 filteredWhitelist.map((dom) => (
                   <div
                     key={dom}
-                    className="flex items-center justify-between px-3 py-1.5 text-xs font-mono-tabular"
-                    style={{ borderColor: 'var(--border)' }}
+                    className="flex items-center justify-between px-5 py-3 text-[14px] font-mono-tabular"
+                    style={{ borderColor: 'var(--divider-soft)' }}
                   >
                     <span>{dom}</span>
                     {canMutate && (
                       <button
                         type="button"
                         onClick={() => setWhitelist((prev) => prev.filter((x) => x !== dom))}
-                        className="rounded border px-2 py-0.5 text-[11px] hover:opacity-80 cursor-pointer"
-                        style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
+                        className="apple-pressable rounded-[11px] border px-2.5 py-1.5 text-[12px] hover:opacity-80 cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--bg-surface-2)',
+                          borderColor: 'var(--divider-soft)',
+                          color: 'var(--danger)',
+                        }}
                       >
-                        <Trash2 className="h-3 w-3" />
+                        <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     )}
                   </div>
@@ -1317,18 +1337,20 @@ export function KomdigiBlocklist({
       {/* Tab 4: Local Overrides */}
       {tab === 'overrides' && (
         <div
-          className="rounded border"
+          className="overflow-hidden rounded-[18px] border"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         >
           <div
-            className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2"
-            style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+            className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
+            style={{ borderColor: 'var(--divider-soft)' }}
           >
-            <div className="flex items-center gap-2 text-xs font-semibold">
-              <span>local_overrides ({localOverrides.length})</span>
+            <div className="flex items-center gap-2.5">
+              <span className="text-[17px] font-semibold tracking-[-0.02em]">
+                local_overrides ({localOverrides.length})
+              </span>
               <HelpTip lang={lang} text={translate(lang, 'komdigi.helpOverrides')} />
               {policyMeta('local_overrides') && (
-                <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                <span className="font-mono-tabular text-[12px]" style={{ color: 'var(--text-muted)' }}>
                   v{policyMeta('local_overrides')?.version}
                 </span>
               )}
@@ -1338,10 +1360,10 @@ export function KomdigiBlocklist({
                 type="button"
                 disabled={savingKey !== null}
                 onClick={() => void savePolicy('local_overrides', localOverrides)}
-                className="inline-flex items-center gap-1.5 rounded px-3 py-1 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
+                className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
               >
-                <Save className="h-3.5 w-3.5" />
+                <Save className="h-4 w-4" />
                 <span>
                   {savingKey === 'local_overrides'
                     ? translate(lang, 'policy.saving')
@@ -1351,16 +1373,16 @@ export function KomdigiBlocklist({
             )}
           </div>
 
-          <div className="p-3.5 space-y-3">
+          <div className="p-6 space-y-6">
             {canMutate && (
               <form
                 onSubmit={handleSaveOverrideItem}
-                className="rounded border p-3 space-y-2.5"
-                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+                className="rounded-[18px] border p-5 space-y-4"
+                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
               >
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                   <div className="md:col-span-2">
-                    <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                       {translate(lang, 'komdigi.overrideName')}
                     </label>
                     <input
@@ -1368,16 +1390,12 @@ export function KomdigiBlocklist({
                       value={ovName}
                       onChange={(e) => setOvName(e.target.value)}
                       placeholder="portal.isp.internal"
-                      className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                      style={{
-                        backgroundColor: 'var(--bg-inset)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--text-primary)',
-                      }}
+                      className={inputClass}
+                      style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                     />
                   </div>
                   <div>
-                    <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                       {translate(lang, 'komdigi.overrideTtl')}
                     </label>
                     <input
@@ -1385,16 +1403,12 @@ export function KomdigiBlocklist({
                       min={1}
                       value={ovTtl}
                       onChange={(e) => setOvTtl(e.target.value)}
-                      className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                      style={{
-                        backgroundColor: 'var(--bg-inset)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--text-primary)',
-                      }}
+                      className={inputClass}
+                      style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                     />
                   </div>
                   <div>
-                    <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                       {translate(lang, 'komdigi.overrideCname')}
                     </label>
                     <input
@@ -1403,19 +1417,15 @@ export function KomdigiBlocklist({
                       value={ovCname}
                       onChange={(e) => setOvCname(e.target.value)}
                       placeholder="cdn.isp.internal"
-                      className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                      style={{
-                        backgroundColor: 'var(--bg-inset)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--text-primary)',
-                      }}
+                      className={`${inputClass} disabled:opacity-50`}
+                      style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
-                    <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                       {translate(lang, 'komdigi.overrideA')}
                     </label>
                     <input
@@ -1424,16 +1434,12 @@ export function KomdigiBlocklist({
                       value={ovAText}
                       onChange={(e) => setOvAText(e.target.value)}
                       placeholder="10.10.10.5, 10.10.10.6"
-                      className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                      style={{
-                        backgroundColor: 'var(--bg-inset)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--text-primary)',
-                      }}
+                      className={`${inputClass} disabled:opacity-50`}
+                      style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                     />
                   </div>
                   <div>
-                    <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                       {translate(lang, 'komdigi.overrideAaaa')}
                     </label>
                     <input
@@ -1442,16 +1448,12 @@ export function KomdigiBlocklist({
                       value={ovAaaaText}
                       onChange={(e) => setOvAaaaText(e.target.value)}
                       placeholder="2001:db8::5"
-                      className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                      style={{
-                        backgroundColor: 'var(--bg-inset)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--text-primary)',
-                      }}
+                      className={`${inputClass} disabled:opacity-50`}
+                      style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                     />
                   </div>
                   <div>
-                    <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                       {translate(lang, 'komdigi.overrideTxt')}
                     </label>
                     <textarea
@@ -1460,37 +1462,37 @@ export function KomdigiBlocklist({
                       value={ovTxtText}
                       onChange={(e) => setOvTxtText(e.target.value)}
                       placeholder="v=spf1 ~all"
-                      className="w-full rounded border px-2.5 py-1.5 text-xs font-mono-tabular disabled:opacity-50"
-                      style={{
-                        backgroundColor: 'var(--bg-inset)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--text-primary)',
-                      }}
+                      className={`${inputClass} disabled:opacity-50`}
+                      style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                     />
                   </div>
                 </div>
 
-                <div className="flex items-center justify-end gap-2">
+                <div className="flex items-center justify-end gap-2.5 pt-1">
                   {editingOvIndex !== null && (
                     <button
                       type="button"
                       onClick={resetOverrideForm}
-                      className="rounded border px-2.5 py-1 text-xs cursor-pointer"
-                      style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                      className="apple-pressable rounded-[11px] border px-3.5 py-2 text-[14px] font-normal cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--divider-soft)',
+                        color: 'var(--text-secondary)',
+                      }}
                     >
                       {translate(lang, 'common.cancel')}
                     </button>
                   )}
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-1.5 rounded border px-3 py-1 text-xs font-semibold cursor-pointer"
+                    className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-5 py-2 text-[14px] font-normal cursor-pointer"
                     style={{
-                      backgroundColor: 'var(--accent-soft)',
-                      borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)',
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--accent)',
                       color: 'var(--accent)',
                     }}
                   >
-                    <Plus className="h-3.5 w-3.5" />
+                    <Plus className="h-4 w-4" />
                     <span>
                       {editingOvIndex !== null
                         ? translate(lang, 'komdigi.updateOverride')
@@ -1503,7 +1505,7 @@ export function KomdigiBlocklist({
 
             <div className="relative">
               <Search
-                className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5"
+                className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4"
                 style={{ color: 'var(--text-muted)' }}
               />
               <input
@@ -1511,39 +1513,44 @@ export function KomdigiBlocklist({
                 value={ovFilter}
                 onChange={(e) => setOvFilter(e.target.value)}
                 placeholder={translate(lang, 'komdigi.searchDomain')}
-                className="w-full rounded border pl-8 pr-2.5 py-1.5 text-xs font-mono-tabular"
-                style={{
-                  backgroundColor: 'var(--bg-inset)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--text-primary)',
-                }}
+                className="h-11 w-full rounded-full border pl-10 pr-4 text-[14px] font-mono-tabular outline-none"
+                style={inputStyle}
               />
             </div>
 
-            <div className="overflow-x-auto rounded border" style={{ borderColor: 'var(--border)' }}>
-              <table className="w-full border-collapse text-left text-xs">
+            <div
+              className="overflow-x-auto rounded-[18px] border"
+              style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
+            >
+              <table className="w-full border-collapse text-left text-[13px]">
                 <thead>
                   <tr
-                    className="border-b text-[11px] uppercase"
+                    className="border-b text-[11.5px] uppercase tracking-[0.04em]"
                     style={{
                       backgroundColor: 'var(--bg-surface-2)',
-                      borderColor: 'var(--border)',
+                      borderColor: 'var(--divider-soft)',
                       color: 'var(--text-muted)',
                     }}
                   >
-                    <th className="px-3 py-2 font-semibold">Name</th>
-                    <th className="px-3 py-2 font-semibold">TTL</th>
-                    <th className="px-3 py-2 font-semibold">A</th>
-                    <th className="px-3 py-2 font-semibold">AAAA</th>
-                    <th className="px-3 py-2 font-semibold">CNAME</th>
-                    <th className="px-3 py-2 font-semibold">TXT</th>
-                    {canMutate && <th className="px-3 py-2 text-right font-semibold">{translate(lang, 'common.actions')}</th>}
+                    <th className="px-4 py-3 font-semibold">Name</th>
+                    <th className="px-4 py-3 font-semibold">TTL</th>
+                    <th className="px-4 py-3 font-semibold">A</th>
+                    <th className="px-4 py-3 font-semibold">AAAA</th>
+                    <th className="px-4 py-3 font-semibold">CNAME</th>
+                    <th className="px-4 py-3 font-semibold">TXT</th>
+                    {canMutate && (
+                      <th className="px-4 py-3 text-right font-semibold">{translate(lang, 'common.actions')}</th>
+                    )}
                   </tr>
                 </thead>
-                <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--border)' }}>
+                <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
                   {filteredOverrides.length === 0 ? (
                     <tr>
-                      <td colSpan={canMutate ? 7 : 6} className="px-3 py-4 text-center" style={{ color: 'var(--text-muted)' }}>
+                      <td
+                        colSpan={canMutate ? 7 : 6}
+                        className="px-4 py-8 text-center text-[14px]"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
                         {translate(lang, 'common.noData')}
                       </td>
                     </tr>
@@ -1551,20 +1558,24 @@ export function KomdigiBlocklist({
                     filteredOverrides.map((ov) => {
                       const origIdx = localOverrides.indexOf(ov);
                       return (
-                        <tr key={ov.name} style={{ borderColor: 'var(--border)' }}>
-                          <td className="px-3 py-2 font-semibold">{ov.name}</td>
-                          <td className="px-3 py-2">{ov.ttl}</td>
-                          <td className="px-3 py-2">{ov.a.join(', ') || '-'}</td>
-                          <td className="px-3 py-2">{ov.aaaa.join(', ') || '-'}</td>
-                          <td className="px-3 py-2">{ov.cname || '-'}</td>
-                          <td className="px-3 py-2">{ov.txt.length ? ov.txt.join(' | ') : '-'}</td>
+                        <tr key={ov.name} style={{ borderColor: 'var(--divider-soft)' }}>
+                          <td className="px-4 py-3 font-semibold">{ov.name}</td>
+                          <td className="px-4 py-3">{ov.ttl}</td>
+                          <td className="px-4 py-3">{ov.a.join(', ') || '-'}</td>
+                          <td className="px-4 py-3">{ov.aaaa.join(', ') || '-'}</td>
+                          <td className="px-4 py-3">{ov.cname || '-'}</td>
+                          <td className="px-4 py-3">{ov.txt.length ? ov.txt.join(' | ') : '-'}</td>
                           {canMutate && (
-                            <td className="px-3 py-2 text-right space-x-1.5 whitespace-nowrap">
+                            <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
                               <button
                                 type="button"
                                 onClick={() => handleEditOverride(origIdx)}
-                                className="rounded border px-2 py-0.5 text-[11px] cursor-pointer"
-                                style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
+                                className="apple-pressable rounded-full border px-3 py-1 text-[12px] font-normal cursor-pointer"
+                                style={{
+                                  backgroundColor: 'var(--bg-surface)',
+                                  borderColor: 'var(--accent)',
+                                  color: 'var(--accent)',
+                                }}
                               >
                                 {translate(lang, 'subnets.editBtn')}
                               </button>
@@ -1578,10 +1589,14 @@ export function KomdigiBlocklist({
                                   }
                                   setLocalOverrides((prev) => prev.filter((_, i) => i !== origIdx));
                                 }}
-                                className="rounded border px-2 py-0.5 text-[11px] cursor-pointer"
-                                style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
+                                className="apple-pressable rounded-[11px] border px-2.5 py-1.5 text-[12px] cursor-pointer"
+                                style={{
+                                  backgroundColor: 'var(--bg-surface-2)',
+                                  borderColor: 'var(--divider-soft)',
+                                  color: 'var(--danger)',
+                                }}
                               >
-                                <Trash2 className="h-3 w-3 inline" />
+                                <Trash2 className="h-3.5 w-3.5 inline" />
                               </button>
                             </td>
                           )}
@@ -1599,47 +1614,49 @@ export function KomdigiBlocklist({
       {/* Bulk Blocklist Import Preview Modal */}
       {bulkOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
           onClick={() => setBulkOpen(false)}
         >
           <div
-            className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded border shadow-xl"
+            className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-[18px] border"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div
-              className="flex items-center justify-between border-b px-4 py-2.5"
-              style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+              className="flex items-center justify-between border-b px-6 py-4"
+              style={{ borderColor: 'var(--divider-soft)' }}
             >
-              <div className="flex items-center gap-2 text-xs font-bold">
+              <div className="flex items-center gap-2.5">
                 <ListFilter className="h-4 w-4" style={{ color: 'var(--accent)' }} />
-                <span>{translate(lang, 'komdigi.bulkModalTitle')}</span>
+                <span className="text-[17px] font-semibold tracking-[-0.02em]">
+                  {translate(lang, 'komdigi.bulkModalTitle')}
+                </span>
               </div>
               <button
                 type="button"
                 onClick={() => setBulkOpen(false)}
-                className="rounded p-1 hover:opacity-80 cursor-pointer"
+                className="apple-pressable rounded-full p-1.5 hover:opacity-80 cursor-pointer"
                 style={{ color: 'var(--text-muted)' }}
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
-              <p className="m-0 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+            <div className="flex-1 overflow-y-auto p-6 space-y-5 text-[14px]">
+              <p className="m-0 text-[14px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
                 {translate(lang, 'komdigi.bulkHelp')}
               </p>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-3">
                 <label
-                  className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-semibold cursor-pointer hover:opacity-85"
+                  className="apple-pressable inline-flex items-center gap-2 rounded-[11px] border px-3.5 py-2 text-[14px] font-normal cursor-pointer hover:opacity-85"
                   style={{
                     backgroundColor: 'var(--bg-surface-2)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text-primary)',
+                    borderColor: 'var(--divider-soft)',
+                    color: 'var(--text-secondary)',
                   }}
                 >
-                  <Upload className="h-3.5 w-3.5" />
+                  <Upload className="h-4 w-4" style={{ color: 'var(--accent)' }} />
                   <span>{translate(lang, 'komdigi.bulkUploadFile')}</span>
                   <input
                     type="file"
@@ -1654,12 +1671,8 @@ export function KomdigiBlocklist({
                   value={bulkZoneHint}
                   onChange={(e) => setBulkZoneHint(e.target.value)}
                   placeholder={translate(lang, 'komdigi.bulkZoneHint')}
-                  className="flex-1 min-w-48 rounded border px-2.5 py-1.5 text-xs font-mono-tabular"
-                  style={{
-                    backgroundColor: 'var(--bg-inset)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text-primary)',
-                  }}
+                  className="flex-1 min-w-48 rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none"
+                  style={inputStyle}
                 />
               </div>
 
@@ -1668,12 +1681,8 @@ export function KomdigiBlocklist({
                 value={bulkContent}
                 onChange={(e) => setBulkContent(e.target.value)}
                 placeholder={translate(lang, 'komdigi.bulkContentPlaceholder')}
-                className="w-full rounded border p-2.5 text-xs font-mono-tabular"
-                style={{
-                  backgroundColor: 'var(--bg-inset)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--text-primary)',
-                }}
+                className="w-full rounded-[11px] border p-3.5 text-[14px] font-mono-tabular outline-none"
+                style={inputStyle}
               />
 
               <div className="flex justify-end">
@@ -1681,10 +1690,10 @@ export function KomdigiBlocklist({
                   type="button"
                   disabled={bulkAnalyzing}
                   onClick={() => void handleRunBulkPreview()}
-                  className="inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
+                  className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
                 >
-                  <Search className="h-3.5 w-3.5" />
+                  <Search className="h-4 w-4" />
                   <span>
                     {bulkAnalyzing
                       ? translate(lang, 'komdigi.bulkAnalyzing')
@@ -1695,10 +1704,10 @@ export function KomdigiBlocklist({
 
               {bulkError && (
                 <div
-                  className="rounded border px-3 py-2 font-mono-tabular"
+                  className="rounded-[18px] border px-5 py-3.5 text-[13px] font-mono-tabular"
                   style={{
                     backgroundColor: 'var(--danger-soft)',
-                    borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
+                    borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
                     color: 'var(--danger)',
                   }}
                 >
@@ -1708,48 +1717,62 @@ export function KomdigiBlocklist({
 
               {bulkPreview && (
                 <div
-                  className="rounded border p-3 space-y-2.5"
-                  style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+                  className="rounded-[18px] border p-5 space-y-4"
+                  style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
                 >
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono-tabular">
-                    <div className="rounded border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono-tabular">
+                    <div
+                      className="rounded-[14px] border p-3.5"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+                    >
+                      <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
                         {translate(lang, 'komdigi.bulkFormat')}
                       </div>
-                      <div className="font-bold">{bulkPreview.format}</div>
+                      <div className="mt-1 text-[15px] font-semibold">{bulkPreview.format}</div>
                     </div>
-                    <div className="rounded border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                    <div
+                      className="rounded-[14px] border p-3.5"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+                    >
+                      <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
                         {translate(lang, 'komdigi.bulkValid')}
                       </div>
-                      <div className="font-bold" style={{ color: 'var(--ok)' }}>
+                      <div className="mt-1 text-[15px] font-semibold" style={{ color: 'var(--ok)' }}>
                         {bulkPreview.valid_domains.length.toLocaleString()}
                       </div>
                     </div>
-                    <div className="rounded border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                    <div
+                      className="rounded-[14px] border p-3.5"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+                    >
+                      <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
                         {translate(lang, 'komdigi.bulkInvalid')}
                       </div>
-                      <div className="font-bold" style={{ color: 'var(--warn)' }}>
+                      <div className="mt-1 text-[15px] font-semibold" style={{ color: 'var(--warn)' }}>
                         {bulkPreview.invalid_count.toLocaleString()}
                       </div>
                     </div>
-                    <div className="rounded border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                    <div
+                      className="rounded-[14px] border p-3.5"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+                    >
+                      <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
                         {translate(lang, 'komdigi.bulkDuplicate')}
                       </div>
-                      <div className="font-bold">{bulkPreview.duplicate_count.toLocaleString()}</div>
+                      <div className="mt-1 text-[15px] font-semibold">
+                        {bulkPreview.duplicate_count.toLocaleString()}
+                      </div>
                     </div>
                   </div>
 
                   {bulkPreview.valid_domains.length > 0 && (
                     <>
                       <div>
-                        <div className="mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                        <div className="mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                           {translate(lang, 'komdigi.bulkSamplePreview')}
                         </div>
                         <pre
-                          className="m-0 max-h-36 overflow-auto rounded border p-2 text-[11px] font-mono-tabular"
+                          className="m-0 max-h-36 overflow-auto rounded-[11px] border p-3 text-[12px] font-mono-tabular"
                           style={{
                             backgroundColor: 'var(--bg-inset)',
                             borderColor: 'var(--border)',
@@ -1760,21 +1783,20 @@ export function KomdigiBlocklist({
                         </pre>
                       </div>
 
-                      <div className="flex flex-wrap items-end justify-between gap-2 pt-1">
-                        <div className="flex flex-wrap items-center gap-2">
+                      <div
+                        className="flex flex-wrap items-end justify-between gap-3 border-t pt-4"
+                        style={{ borderColor: 'var(--divider-soft)' }}
+                      >
+                        <div className="flex flex-wrap items-center gap-3">
                           <div>
-                            <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                            <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                               {translate(lang, 'komdigi.bulkApplyAction')}
                             </label>
                             <select
                               value={bulkApplyKind}
                               onChange={(e) => setBulkApplyKind(e.target.value as ActionKind)}
-                              className="rounded border px-2 py-1 text-xs font-mono-tabular"
-                              style={{
-                                backgroundColor: 'var(--bg-inset)',
-                                borderColor: 'var(--border)',
-                                color: 'var(--text-primary)',
-                              }}
+                              className="rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none"
+                              style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                             >
                               <option value="default">{translate(lang, 'komdigi.actionDefault')}</option>
                               <option value="block_page_redirect">{translate(lang, 'komdigi.actionRedirect')}</option>
@@ -1785,19 +1807,15 @@ export function KomdigiBlocklist({
                           </div>
                           {bulkApplyKind === 'cname' && (
                             <div>
-                              <label className="block mb-1 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                              <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                                 {translate(lang, 'komdigi.cnameTarget')}
                               </label>
                               <input
                                 type="text"
                                 value={bulkApplyCname}
                                 onChange={(e) => setBulkApplyCname(e.target.value)}
-                                className="rounded border px-2 py-1 text-xs font-mono-tabular"
-                                style={{
-                                  backgroundColor: 'var(--bg-inset)',
-                                  borderColor: 'var(--border)',
-                                  color: 'var(--text-primary)',
-                                }}
+                                className="rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none"
+                                style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                               />
                             </div>
                           )}
@@ -1806,10 +1824,10 @@ export function KomdigiBlocklist({
                         <button
                           type="button"
                           onClick={handleApplyBulkPreview}
-                          className="inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold cursor-pointer"
-                          style={{ backgroundColor: 'var(--ok)', color: '#04111a' }}
+                          className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal cursor-pointer"
+                          style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
                         >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <CheckCircle2 className="h-4 w-4" />
                           <span>{translate(lang, 'komdigi.bulkApplyBtn')}</span>
                         </button>
                       </div>

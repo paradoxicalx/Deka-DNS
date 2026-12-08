@@ -14,22 +14,22 @@ const variantStyles: Record<BadgeVariant, { bg: string; fg: string; border: stri
   ok: {
     bg: 'var(--ok-soft)',
     fg: 'var(--ok)',
-    border: 'color-mix(in srgb, var(--ok) 32%, transparent)',
+    border: 'color-mix(in srgb, var(--ok) 24%, transparent)',
   },
   warn: {
     bg: 'var(--warn-soft)',
     fg: 'var(--warn)',
-    border: 'color-mix(in srgb, var(--warn) 35%, transparent)',
+    border: 'color-mix(in srgb, var(--warn) 26%, transparent)',
   },
   danger: {
     bg: 'var(--danger-soft)',
     fg: 'var(--danger)',
-    border: 'color-mix(in srgb, var(--danger) 35%, transparent)',
+    border: 'color-mix(in srgb, var(--danger) 26%, transparent)',
   },
   info: {
     bg: 'var(--accent-soft)',
     fg: 'var(--accent)',
-    border: 'color-mix(in srgb, var(--accent) 32%, transparent)',
+    border: 'color-mix(in srgb, var(--accent) 24%, transparent)',
   },
   neutral: {
     bg: 'var(--bg-surface-2)',
@@ -75,7 +75,7 @@ export function StatusBadge({
   const s = variantStyles[variant];
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 text-[11px] font-medium leading-none font-mono-tabular ${className}`}
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11.5px] font-semibold leading-none font-mono-tabular ${className}`}
       style={{
         backgroundColor: s.bg,
         color: s.fg,

@@ -126,32 +126,33 @@ export function DigPanel({
 
   return (
     <div
-      className="rounded border"
+      className="overflow-hidden rounded-[18px] border"
       style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
     >
       {/* Header */}
       <div
-        className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2"
-        style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
       >
-        <div className="flex items-center gap-1.5">
-          <Search className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-          <span className="text-xs font-semibold">{translate(lang, 'dig.title')}</span>
+        <div className="flex items-center gap-2">
+          <Search className="h-4 w-4" style={{ color: 'var(--accent)' }} />
+          <span className="text-[15px] font-semibold tracking-[-0.015em]">{translate(lang, 'dig.title')}</span>
           <HelpTip lang={lang} text={translate(lang, 'help.clusterDig')} />
         </div>
 
         {allowModeSwitch && nodeId && (
           <div
-            className="inline-flex items-center rounded border p-0.5 text-[11px] font-medium"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+            className="inline-flex items-center gap-1 rounded-full border p-1 text-[12px] font-normal"
+            style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)' }}
           >
             <button
               type="button"
               onClick={() => setMode('cluster')}
-              className="rounded px-2 py-0.5 cursor-pointer"
+              className="apple-pressable rounded-full px-3 py-1 cursor-pointer"
               style={{
-                backgroundColor: mode === 'cluster' ? 'var(--accent-soft)' : 'transparent',
+                backgroundColor: mode === 'cluster' ? 'var(--bg-surface)' : 'transparent',
                 color: mode === 'cluster' ? 'var(--accent)' : 'var(--text-secondary)',
+                fontWeight: mode === 'cluster' ? 600 : 400,
               }}
             >
               {translate(lang, 'dig.modeCluster')}
@@ -159,10 +160,11 @@ export function DigPanel({
             <button
               type="button"
               onClick={() => setMode('node')}
-              className="rounded px-2 py-0.5 cursor-pointer"
+              className="apple-pressable rounded-full px-3 py-1 cursor-pointer"
               style={{
-                backgroundColor: mode === 'node' ? 'var(--accent-soft)' : 'transparent',
+                backgroundColor: mode === 'node' ? 'var(--bg-surface)' : 'transparent',
                 color: mode === 'node' ? 'var(--accent)' : 'var(--text-secondary)',
+                fontWeight: mode === 'node' ? 600 : 400,
               }}
             >
               {translate(lang, 'dig.modeNode')}
@@ -171,18 +173,18 @@ export function DigPanel({
         )}
       </div>
 
-      <div className={compact ? 'p-2.5 space-y-2.5' : 'p-3.5 space-y-3'}>
+      <div className={compact ? 'p-4 space-y-3' : 'p-6 space-y-4'}>
         {/* Query Form */}
-        <form onSubmit={handleSubmit} className="flex flex-wrap items-center gap-2">
+        <form onSubmit={handleSubmit} className="flex flex-wrap items-center gap-2.5">
           <input
             type="text"
             value={domain}
             onChange={(e) => setDomain(e.target.value)}
             placeholder={translate(lang, 'dig.domainPlaceholder')}
-            className="min-w-[200px] flex-1 rounded border px-2.5 py-1.5 text-xs font-mono-tabular outline-none"
+            className="h-11 min-w-[200px] flex-1 rounded-full border px-5 text-[14px] font-mono-tabular outline-none"
             style={{
-              backgroundColor: 'var(--bg-inset)',
-              borderColor: 'var(--border-strong)',
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border)',
               color: 'var(--text-primary)',
             }}
           />
@@ -191,10 +193,10 @@ export function DigPanel({
             aria-label={translate(lang, 'dig.qtype')}
             value={qtype}
             onChange={(e) => setQtype(e.target.value)}
-            className="rounded border px-2 py-1.5 text-xs font-mono-tabular outline-none cursor-pointer"
+            className="h-11 rounded-full border px-4 py-0 text-[13px] leading-[42px] font-mono-tabular outline-none cursor-pointer"
             style={{
-              backgroundColor: 'var(--bg-inset)',
-              borderColor: 'var(--border-strong)',
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border)',
               color: 'var(--text-primary)',
             }}
           >
@@ -206,7 +208,7 @@ export function DigPanel({
           </select>
 
           <label
-            className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs cursor-pointer select-none"
+            className="inline-flex h-11 items-center gap-2 rounded-full border px-4 text-[13px] cursor-pointer select-none"
             style={{
               backgroundColor: 'var(--bg-surface-2)',
               borderColor: 'var(--border)',
@@ -217,7 +219,7 @@ export function DigPanel({
               type="checkbox"
               checked={useTcp}
               onChange={(e) => setUseTcp(e.target.checked)}
-              className="accent-cyan-500"
+              className="accent-[#0066cc]"
             />
             <span className="font-mono-tabular">{translate(lang, 'dig.tcp')}</span>
           </label>
@@ -225,13 +227,13 @@ export function DigPanel({
           <button
             type="submit"
             disabled={loading || !domain.trim()}
-            className="inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition-opacity disabled:opacity-50 cursor-pointer"
-            style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
+            className="apple-pressable inline-flex h-11 items-center gap-2 rounded-full px-6 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+            style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
           >
             {loading ? (
-              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              <RefreshCw className="h-4 w-4 animate-spin" />
             ) : (
-              <Play className="h-3.5 w-3.5" />
+              <Play className="h-4 w-4" />
             )}
             <span>{loading ? translate(lang, 'dig.running') : translate(lang, 'dig.run')}</span>
           </button>
@@ -254,19 +256,19 @@ export function DigPanel({
 
         {/* Unreachable Peers Warning Pills */}
         {unreachable.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
             {unreachable.map((u) => (
               <span
                 key={u.node_id}
                 title={u.error}
-                className="inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] font-mono-tabular"
+                className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-mono-tabular"
                 style={{
                   backgroundColor: 'var(--warn-soft)',
-                  borderColor: 'color-mix(in srgb, var(--warn) 35%, transparent)',
+                  borderColor: 'color-mix(in srgb, var(--warn) 30%, transparent)',
                   color: 'var(--warn)',
                 }}
               >
-                <AlertTriangle className="h-3 w-3 shrink-0" />
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 <span>
                   {u.name || u.node_id}: {translate(lang, 'shell.unreachable')} ({u.error})
                 </span>
@@ -278,7 +280,7 @@ export function DigPanel({
         {/* Empty Initial Hint */}
         {!hasQueried && results.length === 0 && (
           <div
-            className="rounded border border-dashed px-3 py-5 text-center text-xs"
+            className="rounded-[11px] border border-dashed px-4 py-6 text-center text-[13px]"
             style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
           >
             {translate(lang, 'dig.emptyHint')}
@@ -287,13 +289,13 @@ export function DigPanel({
 
         {/* Results Grid */}
         {results.length > 0 && (
-          <div className={`grid gap-2.5 ${results.length > 1 ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}>
+          <div className={`grid gap-3 ${results.length > 1 ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}>
             {results.map((res) => {
               const friendlyName = nodeNameMap.get(res.node_id) ?? res.node_id;
               return (
                 <div
                   key={res.node_id}
-                  className="rounded border"
+                  className="overflow-hidden rounded-[11px] border"
                   style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
                 >
                   <div

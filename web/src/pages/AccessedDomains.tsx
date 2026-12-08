@@ -9,6 +9,7 @@ import {
   Radio,
   RefreshCw,
   RotateCcw,
+  Search,
   Trash2,
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -645,28 +646,28 @@ export function AccessedDomains({
     return [
       {
         name: translate(lang, 'explorer.colTotal'),
-        color: '#06b6d4',
+        color: theme === 'dark' ? '#2997ff' : '#0066cc',
         area: true,
         data: summary.hourly_series.map((p) => [p.hour_ts, p.total_count] as [number, number]),
       },
       {
         name: translate(lang, 'explorer.colBlocked'),
-        color: '#ef4444',
+        color: '#c92a2a',
         data: summary.hourly_series.map((p) => [p.hour_ts, p.blocked_count] as [number, number]),
       },
       {
         name: translate(lang, 'explorer.colCacheHit'),
-        color: '#10b981',
+        color: '#1b7f4b',
         data: summary.hourly_series.map((p) => [p.hour_ts, p.cache_hit_count] as [number, number]),
       },
       {
         name: translate(lang, 'explorer.colErrors'),
-        color: '#f59e0b',
+        color: '#a66200',
         dashed: true,
         data: summary.hourly_series.map((p) => [p.hour_ts, p.error_count] as [number, number]),
       },
     ];
-  }, [lang, summary]);
+  }, [lang, summary, theme]);
 
   const wsBadgeVariant: BadgeVariant =
     wsStatus === 'open'
@@ -686,156 +687,174 @@ export function AccessedDomains({
         ? translate(lang, 'explorer.wsConnecting')
         : translate(lang, 'explorer.wsDisconnected');
 
+  const domainLinkColor = theme === 'dark' ? '#2997ff' : '#0066cc';
+
   return (
-    <div className="space-y-3">
-      {/* Header & Controls */}
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 rounded border px-3.5 py-2.5"
+    <div className="space-y-5">
+      {/* Editorial Summary Strip & Controls */}
+      <section
+        className="rounded-[18px] border px-6 py-5 space-y-4"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
       >
-        <div className="flex items-center gap-2">
-          <Activity className="h-4 w-4" style={{ color: 'var(--accent)' }} />
-          <h1 className="m-0 text-sm font-bold">{translate(lang, 'explorer.title')}</h1>
-          <HelpTip lang={lang} text={translate(lang, 'help.accessedRealtime')} />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Scope Selector */}
-          <select
-            aria-label={translate(lang, 'common.node')}
-            value={scopeNode}
-            onChange={(e) => {
-              setScopeNode(e.target.value);
-              setDomainsOffset(0);
-              setQueriesOffset(0);
-            }}
-            className="rounded border px-2 py-1 text-xs font-mono-tabular outline-none cursor-pointer"
-            style={{
-              backgroundColor: 'var(--bg-surface-2)',
-              borderColor: 'var(--border)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <option value="cluster">{translate(lang, 'explorer.scopeCluster')}</option>
-            {nodeOptions.map((n) => (
-              <option key={n.id} value={n.id}>
-                {n.name} ({n.id})
-              </option>
-            ))}
-          </select>
-
-          {/* Range Presets */}
-          <div
-            className="inline-flex flex-wrap items-center rounded border p-0.5 text-[11px] font-mono-tabular"
-            style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
-          >
-            {(
-              [
-                ['realtime', 'explorer.rangeRealtime'],
-                ['15m', 'explorer.range15m'],
-                ['1h', 'explorer.range1h'],
-                ['24h', 'explorer.range24h'],
-                ['7d', 'explorer.range7d'],
-                ['30d', 'explorer.range30d'],
-                ['custom', 'explorer.rangeCustom'],
-              ] as const
-            ).map(([key, labelKey]) => {
-              const active = range === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => handleRangeSelect(key)}
-                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 cursor-pointer"
-                  style={{
-                    backgroundColor: active ? 'var(--accent)' : 'transparent',
-                    color: active ? '#04111a' : 'var(--text-secondary)',
-                    fontWeight: active ? 700 : 500,
-                  }}
-                >
-                  {key === 'realtime' && <Radio className="h-3 w-3" />}
-                  <span>{translate(lang, labelKey)}</span>
-                </button>
-              );
-            })}
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 space-y-1">
+            <div
+              className="text-[11px] font-semibold uppercase tracking-[0.08em]"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              Cluster / Accessed Domains
+            </div>
+            <div className="flex items-center gap-2.5">
+              <Activity className="h-5 w-5 shrink-0" style={{ color: 'var(--accent)' }} />
+              <h1 className="font-display m-0 text-[26px] sm:text-[30px] font-semibold leading-[1.15] tracking-[-0.025em]">
+                {translate(lang, 'explorer.title')}
+              </h1>
+              <HelpTip lang={lang} text={translate(lang, 'help.accessedRealtime')} />
+            </div>
           </div>
 
-          {/* Export Buttons */}
-          <div className="inline-flex items-center gap-1">
-            <button
-              type="button"
-              disabled={exportBusy}
-              onClick={() => void handleExport('csv')}
-              className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs font-medium hover:opacity-85 disabled:opacity-50 cursor-pointer"
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Scope Selector */}
+            <select
+              aria-label={translate(lang, 'common.node')}
+              value={scopeNode}
+              onChange={(e) => {
+                setScopeNode(e.target.value);
+                setDomainsOffset(0);
+                setQueriesOffset(0);
+              }}
+              className="rounded-full border px-4 py-1.5 text-[13px] font-mono-tabular outline-none cursor-pointer"
               style={{
                 backgroundColor: 'var(--bg-surface-2)',
                 borderColor: 'var(--border)',
                 color: 'var(--text-primary)',
               }}
             >
-              <Download className="h-3 w-3" />
+              <option value="cluster">{translate(lang, 'explorer.scopeCluster')}</option>
+              {nodeOptions.map((n) => (
+                <option key={n.id} value={n.id}>
+                  {n.name} ({n.id})
+                </option>
+              ))}
+            </select>
+
+            {/* Export Buttons */}
+            <button
+              type="button"
+              disabled={exportBusy}
+              onClick={() => void handleExport('csv')}
+              className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-[13px] font-normal hover:opacity-85 disabled:opacity-50 cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <Download className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
               <span>{translate(lang, 'explorer.exportCsv')}</span>
             </button>
             <button
               type="button"
               disabled={exportBusy}
               onClick={() => void handleExport('json')}
-              className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs font-medium hover:opacity-85 disabled:opacity-50 cursor-pointer"
+              className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-[13px] font-normal hover:opacity-85 disabled:opacity-50 cursor-pointer"
               style={{
-                backgroundColor: 'var(--bg-surface-2)',
+                backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border)',
                 color: 'var(--text-primary)',
               }}
             >
-              <Download className="h-3 w-3" />
+              <Download className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
               <span>{translate(lang, 'explorer.exportJson')}</span>
             </button>
           </div>
         </div>
-      </div>
 
-      {/* Custom Time Range Picker */}
-      {range === 'custom' && (
-        <div
-          className="flex flex-wrap items-center gap-2 rounded border px-3.5 py-2 text-xs font-mono-tabular"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          <span style={{ color: 'var(--text-muted)' }}>From:</span>
-          <input
-            type="datetime-local"
-            value={customFrom}
-            onChange={(e) => setCustomFrom(e.target.value)}
-            className="rounded border px-2 py-1"
-            style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-          />
-          <span style={{ color: 'var(--text-muted)' }}>To:</span>
-          <input
-            type="datetime-local"
-            value={customTo}
-            onChange={(e) => setCustomTo(e.target.value)}
-            className="rounded border px-2 py-1"
-            style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-          />
-          <button
-            type="button"
-            onClick={() => void fetchHistorical()}
-            className="inline-flex items-center gap-1 rounded px-2.5 py-1 font-semibold cursor-pointer"
-            style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
-          >
-            <RefreshCw className="h-3 w-3" />
-            <span>{translate(lang, 'explorer.applyFilters')}</span>
-          </button>
+        {/* Range Preset Filter Chips */}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {(
+            [
+              ['realtime', 'explorer.rangeRealtime'],
+              ['15m', 'explorer.range15m'],
+              ['1h', 'explorer.range1h'],
+              ['24h', 'explorer.range24h'],
+              ['7d', 'explorer.range7d'],
+              ['30d', 'explorer.range30d'],
+              ['custom', 'explorer.rangeCustom'],
+            ] as const
+          ).map(([key, labelKey]) => {
+            const active = range === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => handleRangeSelect(key)}
+                className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[13px] font-mono-tabular cursor-pointer"
+                style={{
+                  backgroundColor: active ? 'var(--accent)' : 'var(--bg-surface)',
+                  borderColor: active ? 'var(--accent)' : 'var(--border)',
+                  color: active ? 'var(--on-accent)' : 'var(--text-secondary)',
+                  fontWeight: active ? 600 : 400,
+                }}
+              >
+                {key === 'realtime' && <Radio className="h-3.5 w-3.5" />}
+                <span>{translate(lang, labelKey)}</span>
+              </button>
+            );
+          })}
         </div>
-      )}
+
+        {/* Custom Time Range Picker */}
+        {range === 'custom' && (
+          <div
+            className="flex flex-wrap items-center gap-2.5 rounded-[14px] border px-4 py-3 text-[13px] font-mono-tabular"
+            style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+          >
+            <span style={{ color: 'var(--text-muted)' }}>From:</span>
+            <input
+              type="datetime-local"
+              value={customFrom}
+              onChange={(e) => setCustomFrom(e.target.value)}
+              className="rounded-full border px-3.5 py-1.5 text-[13px] outline-none"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            />
+            <span style={{ color: 'var(--text-muted)' }}>To:</span>
+            <input
+              type="datetime-local"
+              value={customTo}
+              onChange={(e) => setCustomTo(e.target.value)}
+              className="rounded-full border px-3.5 py-1.5 text-[13px] outline-none"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => void fetchHistorical()}
+              className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px] font-semibold cursor-pointer"
+              style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>{translate(lang, 'explorer.applyFilters')}</span>
+            </button>
+          </div>
+        )}
+      </section>
 
       {/* Unreachable Peers Warning Pills */}
       {unreachable.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           {unreachable.map((u) => (
             <span
               key={u.node_id}
               title={u.error}
-              className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] font-mono-tabular"
+              className="inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12px] font-mono-tabular"
               style={{
                 backgroundColor: 'var(--warn-soft)',
                 borderColor: 'color-mix(in srgb, var(--warn) 35%, transparent)',
@@ -854,7 +873,7 @@ export function AccessedDomains({
       {/* Quick Action Pending Sync Toast */}
       {quickToast && (
         <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded border px-3.5 py-2 text-xs"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[18px] border px-5 py-3.5 text-[13px]"
           style={{
             backgroundColor: 'var(--warn-soft)',
             borderColor: 'color-mix(in srgb, var(--warn) 40%, transparent)',
@@ -868,8 +887,8 @@ export function AccessedDomains({
           <button
             type="button"
             onClick={() => onNavigate('cluster-overview')}
-            className="rounded px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer"
-            style={{ backgroundColor: 'var(--warn)', color: '#04111a' }}
+            className="apple-pressable rounded-full px-4 py-1.5 text-[12px] font-semibold cursor-pointer"
+            style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
           >
             {translate(lang, 'drilldown.goSyncNow')}
           </button>
@@ -878,23 +897,23 @@ export function AccessedDomains({
 
       {(dataError || exportError) && (
         <div
-          className="flex items-center gap-2 rounded border px-3 py-2 text-xs font-mono-tabular"
+          className="flex items-center gap-2 rounded-[18px] border px-5 py-3.5 text-[13px] font-mono-tabular"
           style={{
             backgroundColor: 'var(--danger-soft)',
             borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
             color: 'var(--danger)',
           }}
         >
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <AlertTriangle className="h-4 w-4 shrink-0" />
           <span>{dataError || exportError}</span>
         </div>
       )}
 
       {/* Historical Summary & Breakdowns */}
       {range !== 'realtime' && summary && (
-        <div className="space-y-3">
+        <div className="space-y-4">
           {/* KPI Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
             {[
               { label: translate(lang, 'explorer.kpiTotal'), value: summary.total_queries.toLocaleString() },
               {
@@ -922,14 +941,14 @@ export function AccessedDomains({
             ].map((k) => (
               <div
                 key={k.label}
-                className="rounded border px-2.5 py-2"
+                className="rounded-[18px] border px-4 py-4"
                 style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
               >
-                <div className="truncate text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                <div className="truncate text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
                   {k.label}
                 </div>
                 <div
-                  className="mt-0.5 text-sm font-bold font-mono-tabular"
+                  className="font-display mt-1.5 truncate text-[28px] leading-[1.1] font-semibold tracking-[-0.025em] tabular-nums"
                   style={{ color: k.color ?? 'var(--text-primary)' }}
                 >
                   {k.value}
@@ -939,38 +958,42 @@ export function AccessedDomains({
           </div>
 
           {/* Chart + Top Panels */}
-          <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
             <div className="xl:col-span-3">
               <MetricsChart
                 lang={lang}
                 theme={theme}
                 title={translate(lang, 'explorer.chartTitle')}
                 series={hourlyChartSeries}
-                height={185}
+                height={200}
                 loading={loading}
               />
             </div>
 
             {/* Top Domains (Accessed / Blocked) */}
             <div
-              className="rounded border"
+              className="overflow-hidden rounded-[18px] border"
               style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
             >
               <div
-                className="flex items-center justify-between border-b px-3 py-1.5"
-                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+                className="flex items-center justify-between border-b px-5 py-3.5"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
               >
-                <span className="text-xs font-semibold">
+                <span className="text-[15px] font-semibold tracking-[-0.015em]">
                   {translate(lang, topDomainView === 'accessed' ? 'explorer.topAccessed' : 'explorer.topBlocked')}
                 </span>
-                <div className="inline-flex rounded border p-0.5 text-[10.5px]" style={{ borderColor: 'var(--border)' }}>
+                <div
+                  className="inline-flex rounded-full border p-0.5 text-[12px]"
+                  style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+                >
                   <button
                     type="button"
                     onClick={() => setTopDomainView('accessed')}
-                    className="rounded px-1.5 py-0.5 cursor-pointer"
+                    className="apple-pressable rounded-full px-3 py-1 cursor-pointer"
                     style={{
-                      backgroundColor: topDomainView === 'accessed' ? 'var(--accent-soft)' : 'transparent',
-                      color: topDomainView === 'accessed' ? 'var(--accent)' : 'var(--text-secondary)',
+                      backgroundColor: topDomainView === 'accessed' ? 'var(--accent-focus)' : 'transparent',
+                      color: topDomainView === 'accessed' ? 'var(--on-accent)' : 'var(--text-secondary)',
+                      fontWeight: topDomainView === 'accessed' ? 600 : 400,
                     }}
                   >
                     {translate(lang, 'explorer.topAll')}
@@ -978,19 +1001,23 @@ export function AccessedDomains({
                   <button
                     type="button"
                     onClick={() => setTopDomainView('blocked')}
-                    className="rounded px-1.5 py-0.5 cursor-pointer"
+                    className="apple-pressable rounded-full px-3 py-1 cursor-pointer"
                     style={{
-                      backgroundColor: topDomainView === 'blocked' ? 'var(--danger-soft)' : 'transparent',
-                      color: topDomainView === 'blocked' ? 'var(--danger)' : 'var(--text-secondary)',
+                      backgroundColor: topDomainView === 'blocked' ? 'var(--danger)' : 'transparent',
+                      color: topDomainView === 'blocked' ? 'var(--on-accent)' : 'var(--text-secondary)',
+                      fontWeight: topDomainView === 'blocked' ? 600 : 400,
                     }}
                   >
                     {translate(lang, 'explorer.topBlockedTab')}
                   </button>
                 </div>
               </div>
-              <div className="max-h-56 overflow-y-auto divide-y text-[11.5px] font-mono-tabular" style={{ borderColor: 'var(--border)' }}>
+              <div
+                className="max-h-64 overflow-y-auto divide-y text-[13px] font-mono-tabular"
+                style={{ borderColor: 'var(--divider-soft)' }}
+              >
                 {(topDomainView === 'accessed' ? summary.top_domains : summary.top_blocked_domains).length === 0 ? (
-                  <div className="py-5 text-center" style={{ color: 'var(--text-muted)' }}>
+                  <div className="py-8 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
                     {translate(lang, 'common.noData')}
                   </div>
                 ) : (
@@ -999,13 +1026,13 @@ export function AccessedDomains({
                       key={d.domain}
                       type="button"
                       onClick={() => setDrilldownDomain(d.domain)}
-                      className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-surface-hover)] cursor-pointer"
-                      style={{ borderColor: 'var(--border)' }}
+                      className="apple-pressable flex w-full items-center justify-between gap-3 px-5 py-3 text-left hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                      style={{ borderColor: 'var(--divider-soft)' }}
                     >
-                      <span className="truncate font-medium" style={{ color: 'var(--accent)' }}>
+                      <span className="truncate font-semibold" style={{ color: domainLinkColor }}>
                         {d.domain}
                       </span>
-                      <span className="shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      <span className="shrink-0 text-[12px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                         {topDomainView === 'blocked'
                           ? d.blocked_count.toLocaleString()
                           : d.total_count.toLocaleString()}
@@ -1018,24 +1045,28 @@ export function AccessedDomains({
 
             {/* Top Clients & PPPoE Subnets */}
             <div
-              className="rounded border"
+              className="overflow-hidden rounded-[18px] border"
               style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
             >
               <div
-                className="flex items-center justify-between border-b px-3 py-1.5"
-                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+                className="flex items-center justify-between border-b px-5 py-3.5"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
               >
-                <span className="text-xs font-semibold">
+                <span className="text-[15px] font-semibold tracking-[-0.015em]">
                   {translate(lang, clientView === 'clients' ? 'explorer.topClients' : 'explorer.topSubnets')}
                 </span>
-                <div className="inline-flex rounded border p-0.5 text-[10.5px]" style={{ borderColor: 'var(--border)' }}>
+                <div
+                  className="inline-flex rounded-full border p-0.5 text-[12px]"
+                  style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+                >
                   <button
                     type="button"
                     onClick={() => setClientView('clients')}
-                    className="rounded px-1.5 py-0.5 cursor-pointer"
+                    className="apple-pressable rounded-full px-3 py-1 cursor-pointer"
                     style={{
-                      backgroundColor: clientView === 'clients' ? 'var(--accent-soft)' : 'transparent',
-                      color: clientView === 'clients' ? 'var(--accent)' : 'var(--text-secondary)',
+                      backgroundColor: clientView === 'clients' ? 'var(--accent-focus)' : 'transparent',
+                      color: clientView === 'clients' ? 'var(--on-accent)' : 'var(--text-secondary)',
+                      fontWeight: clientView === 'clients' ? 600 : 400,
                     }}
                   >
                     IP
@@ -1043,20 +1074,24 @@ export function AccessedDomains({
                   <button
                     type="button"
                     onClick={() => setClientView('subnets')}
-                    className="rounded px-1.5 py-0.5 cursor-pointer"
+                    className="apple-pressable rounded-full px-3 py-1 cursor-pointer"
                     style={{
-                      backgroundColor: clientView === 'subnets' ? 'var(--accent-soft)' : 'transparent',
-                      color: clientView === 'subnets' ? 'var(--accent)' : 'var(--text-secondary)',
+                      backgroundColor: clientView === 'subnets' ? 'var(--accent-focus)' : 'transparent',
+                      color: clientView === 'subnets' ? 'var(--on-accent)' : 'var(--text-secondary)',
+                      fontWeight: clientView === 'subnets' ? 600 : 400,
                     }}
                   >
                     PPPoE
                   </button>
                 </div>
               </div>
-              <div className="max-h-56 overflow-y-auto divide-y text-[11.5px] font-mono-tabular" style={{ borderColor: 'var(--border)' }}>
+              <div
+                className="max-h-64 overflow-y-auto divide-y text-[13px] font-mono-tabular"
+                style={{ borderColor: 'var(--divider-soft)' }}
+              >
                 {clientView === 'clients' ? (
                   summary.top_clients.length === 0 ? (
-                    <div className="py-5 text-center" style={{ color: 'var(--text-muted)' }}>
+                    <div className="py-8 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
                       {translate(lang, 'common.noData')}
                     </div>
                   ) : (
@@ -1065,25 +1100,25 @@ export function AccessedDomains({
                         key={`${c.client_ip}-${c.subnet_group}`}
                         type="button"
                         onClick={() => applyQuickFilter({ clientIp: c.client_ip })}
-                        className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-surface-hover)] cursor-pointer"
-                        style={{ borderColor: 'var(--border)' }}
+                        className="apple-pressable flex w-full items-center justify-between gap-3 px-5 py-3 text-left hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                        style={{ borderColor: 'var(--divider-soft)' }}
                       >
                         <div className="min-w-0">
-                          <div className="truncate font-medium">{c.client_ip}</div>
+                          <div className="truncate font-semibold">{c.client_ip}</div>
                           {c.subnet_group && (
-                            <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                               {c.subnet_group}
                             </div>
                           )}
                         </div>
-                        <span className="shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        <span className="shrink-0 text-[12px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                           {c.total_count.toLocaleString()}
                         </span>
                       </button>
                     ))
                   )
                 ) : summary.top_subnets.length === 0 ? (
-                  <div className="py-5 text-center" style={{ color: 'var(--text-muted)' }}>
+                  <div className="py-8 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
                     {translate(lang, 'common.noData')}
                   </div>
                 ) : (
@@ -1092,11 +1127,11 @@ export function AccessedDomains({
                       key={s.subnet_group}
                       type="button"
                       onClick={() => applyQuickFilter({ subnetGroup: s.subnet_group })}
-                      className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-surface-hover)] cursor-pointer"
-                      style={{ borderColor: 'var(--border)' }}
+                      className="apple-pressable flex w-full items-center justify-between gap-3 px-5 py-3 text-left hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                      style={{ borderColor: 'var(--divider-soft)' }}
                     >
-                      <span className="truncate font-medium">{s.subnet_group || '-'}</span>
-                      <span className="shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      <span className="truncate font-semibold">{s.subnet_group || '-'}</span>
+                      <span className="shrink-0 text-[12px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                         {s.total_count.toLocaleString()}
                       </span>
                     </button>
@@ -1107,18 +1142,21 @@ export function AccessedDomains({
 
             {/* QType / RCODE Breakdown */}
             <div
-              className="rounded border"
+              className="overflow-hidden rounded-[18px] border"
               style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
             >
               <div
-                className="border-b px-3 py-1.5 text-xs font-semibold"
-                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+                className="border-b px-5 py-3.5 text-[15px] font-semibold tracking-[-0.015em]"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
               >
                 {translate(lang, 'explorer.qtypeBreakdown')}
               </div>
-              <div className="max-h-56 overflow-y-auto divide-y text-[11.5px] font-mono-tabular" style={{ borderColor: 'var(--border)' }}>
+              <div
+                className="max-h-64 overflow-y-auto divide-y text-[13px] font-mono-tabular"
+                style={{ borderColor: 'var(--divider-soft)' }}
+              >
                 {summary.qtype_breakdown.length === 0 ? (
-                  <div className="py-5 text-center" style={{ color: 'var(--text-muted)' }}>
+                  <div className="py-8 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
                     {translate(lang, 'common.noData')}
                   </div>
                 ) : (
@@ -1127,14 +1165,14 @@ export function AccessedDomains({
                       key={`${q.qtype}-${q.rcode}`}
                       type="button"
                       onClick={() => applyQuickFilter({ qtype: q.qtype, rcode: q.rcode })}
-                      className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-surface-hover)] cursor-pointer"
-                      style={{ borderColor: 'var(--border)' }}
+                      className="apple-pressable flex w-full items-center justify-between gap-3 px-5 py-3 text-left hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                      style={{ borderColor: 'var(--divider-soft)' }}
                     >
                       <div className="flex items-center gap-2">
                         <span className="font-semibold">{q.qtype}</span>
                         <StatusBadge variant={rcodeVariant(q.rcode)}>{q.rcode}</StatusBadge>
                       </div>
-                      <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      <span className="text-[12px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                         {q.total_count.toLocaleString()}
                       </span>
                     </button>
@@ -1146,21 +1184,58 @@ export function AccessedDomains({
         </div>
       )}
 
-      {/* Filter Bar */}
+      {/* Search & Filter Bar */}
       <form
         onSubmit={handleApplyFilters}
-        className="rounded border p-2.5 space-y-2"
+        className="rounded-[18px] border p-5 space-y-3.5"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 text-xs">
-          <input
-            type="text"
-            value={draftFilters.domain}
-            onChange={(e) => setDraftFilters({ ...draftFilters, domain: e.target.value })}
-            placeholder={translate(lang, 'explorer.filterDomain')}
-            className="rounded border px-2 py-1.5 font-mono-tabular outline-none"
-            style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-          />
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <div className="relative flex-1 min-w-0">
+            <Search
+              className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2"
+              style={{ color: 'var(--text-muted)' }}
+            />
+            <input
+              type="text"
+              value={draftFilters.domain}
+              onChange={(e) => setDraftFilters({ ...draftFilters, domain: e.target.value })}
+              placeholder={translate(lang, 'explorer.filterDomain')}
+              className="h-11 w-full rounded-full border pl-11 pr-5 text-[15px] font-mono-tabular outline-none"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            />
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="apple-pressable inline-flex h-11 items-center justify-center gap-1.5 rounded-full border px-5 text-[14px] font-normal cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>{translate(lang, 'explorer.clearFilters')}</span>
+            </button>
+            <button
+              type="submit"
+              className="apple-pressable inline-flex h-11 items-center justify-center gap-1.5 rounded-full px-6 text-[14px] font-semibold cursor-pointer"
+              style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
+            >
+              <Filter className="h-3.5 w-3.5" />
+              <span>{translate(lang, 'explorer.applyFilters')}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
           <input
             type="text"
             value={draftFilters.clientIp}
@@ -1169,23 +1244,37 @@ export function AccessedDomains({
               lang,
               range === 'realtime' ? 'explorer.filterClient' : 'explorer.filterClientHist',
             )}
-            className="rounded border px-2 py-1.5 font-mono-tabular outline-none"
-            style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            className="min-w-[180px] flex-1 rounded-full border px-4 py-1.5 text-[13px] font-mono-tabular outline-none"
+            style={{
+              backgroundColor: 'var(--bg-surface-2)',
+              borderColor: 'var(--border)',
+              color: 'var(--text-primary)',
+            }}
           />
           <input
             type="text"
             value={draftFilters.subnetGroup}
             onChange={(e) => setDraftFilters({ ...draftFilters, subnetGroup: e.target.value })}
             placeholder={translate(lang, 'explorer.filterSubnet')}
-            className="rounded border px-2 py-1.5 font-mono-tabular outline-none"
-            style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            className="min-w-[170px] flex-1 rounded-full border px-4 py-1.5 text-[13px] font-mono-tabular outline-none"
+            style={{
+              backgroundColor: 'var(--bg-surface-2)',
+              borderColor: 'var(--border)',
+              color: 'var(--text-primary)',
+            }}
           />
+
           <select
             aria-label="QType"
             value={draftFilters.qtype}
             onChange={(e) => setDraftFilters({ ...draftFilters, qtype: e.target.value })}
-            className="rounded border px-2 py-1.5 font-mono-tabular outline-none cursor-pointer"
-            style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            className="rounded-full border px-3.5 py-1.5 text-[13px] font-mono-tabular outline-none cursor-pointer"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: draftFilters.qtype ? 'var(--accent)' : 'var(--border)',
+              color: draftFilters.qtype ? 'var(--accent)' : 'var(--text-primary)',
+              fontWeight: draftFilters.qtype ? 600 : 400,
+            }}
           >
             <option value="">{translate(lang, 'explorer.filterQtype')}</option>
             {QTYPE_OPTIONS.filter(Boolean).map((qt) => (
@@ -1194,12 +1283,18 @@ export function AccessedDomains({
               </option>
             ))}
           </select>
+
           <select
             aria-label="RCODE"
             value={draftFilters.rcode}
             onChange={(e) => setDraftFilters({ ...draftFilters, rcode: e.target.value })}
-            className="rounded border px-2 py-1.5 font-mono-tabular outline-none cursor-pointer"
-            style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            className="rounded-full border px-3.5 py-1.5 text-[13px] font-mono-tabular outline-none cursor-pointer"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: draftFilters.rcode ? 'var(--accent)' : 'var(--border)',
+              color: draftFilters.rcode ? 'var(--accent)' : 'var(--text-primary)',
+              fontWeight: draftFilters.rcode ? 600 : 400,
+            }}
           >
             <option value="">{translate(lang, 'explorer.filterRcode')}</option>
             {RCODE_OPTIONS.filter(Boolean).map((rc) => (
@@ -1208,12 +1303,18 @@ export function AccessedDomains({
               </option>
             ))}
           </select>
+
           <select
             aria-label="Action"
             value={draftFilters.action}
             onChange={(e) => setDraftFilters({ ...draftFilters, action: e.target.value })}
-            className="rounded border px-2 py-1.5 font-mono-tabular outline-none cursor-pointer"
-            style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            className="rounded-full border px-3.5 py-1.5 text-[13px] font-mono-tabular outline-none cursor-pointer"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: draftFilters.action ? 'var(--accent)' : 'var(--border)',
+              color: draftFilters.action ? 'var(--accent)' : 'var(--text-primary)',
+              fontWeight: draftFilters.action ? 600 : 400,
+            }}
           >
             <option value="">{translate(lang, 'explorer.filterAction')}</option>
             {ACTION_OPTIONS.filter(Boolean).map((act) => (
@@ -1222,97 +1323,106 @@ export function AccessedDomains({
               </option>
             ))}
           </select>
-        </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+          <label
+            className="apple-pressable inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-[13px] cursor-pointer select-none"
+            style={{
+              backgroundColor: draftFilters.onlyBlocked ? 'var(--accent)' : 'var(--bg-surface)',
+              borderColor: draftFilters.onlyBlocked ? 'var(--accent)' : 'var(--border)',
+              color: draftFilters.onlyBlocked ? 'var(--on-accent)' : 'var(--text-secondary)',
+              fontWeight: draftFilters.onlyBlocked ? 600 : 400,
+            }}
+          >
             <input
               type="checkbox"
               checked={draftFilters.onlyBlocked}
               onChange={(e) => setDraftFilters({ ...draftFilters, onlyBlocked: e.target.checked })}
-              className="accent-cyan-500"
+              className="sr-only"
             />
             <span>{translate(lang, 'explorer.onlyBlocked')}</span>
           </label>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleResetFilters}
-              className="inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs cursor-pointer"
-              style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>{translate(lang, 'explorer.clearFilters')}</span>
-            </button>
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1 rounded px-3 py-1 text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
-            >
-              <Filter className="h-3 w-3" />
-              <span>{translate(lang, 'explorer.applyFilters')}</span>
-            </button>
-          </div>
         </div>
       </form>
 
-      {/* Main Explorer Table Tabs */}
-      <div
-        className="rounded border"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
+      {/* Apple Pill Segmented Tab Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div
-          className="flex flex-wrap items-center justify-between gap-2 border-b px-2 pt-1.5"
-          style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+          className="inline-flex flex-wrap items-center gap-1 rounded-full border p-1"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         >
-          <div className="flex items-center gap-1">
-            {(
-              [
-                ['live', 'explorer.tabLive'],
-                ['grouped', 'explorer.tabGrouped'],
-                ['raw', 'explorer.tabRaw'],
-              ] as const
-            ).map(([tKey, labelKey]) => {
-              const active = tab === tKey;
-              return (
-                <button
-                  key={tKey}
-                  type="button"
-                  onClick={() => handleTabSelect(tKey)}
-                  className="inline-flex items-center gap-1.5 border-b-2 px-3 py-1.5 text-xs font-semibold cursor-pointer"
-                  style={{
-                    borderColor: active ? 'var(--accent)' : 'transparent',
-                    color: active ? 'var(--accent)' : 'var(--text-secondary)',
-                  }}
-                >
-                  {tKey === 'live' && <Radio className="h-3 w-3" />}
-                  <span>{translate(lang, labelKey)}</span>
-                </button>
-              );
-            })}
-          </div>
+          {(
+            [
+              ['grouped', 'explorer.tabGrouped'],
+              ['raw', 'explorer.tabRaw'],
+              ['live', 'explorer.tabLive'],
+            ] as const
+          ).map(([tKey, labelKey]) => {
+            const active = tab === tKey;
+            return (
+              <button
+                key={tKey}
+                type="button"
+                onClick={() => handleTabSelect(tKey)}
+                className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px] cursor-pointer"
+                style={{
+                  backgroundColor: active ? 'var(--accent-focus)' : 'transparent',
+                  color: active ? 'var(--on-accent)' : 'var(--text-secondary)',
+                  fontWeight: active ? 600 : 400,
+                }}
+              >
+                {tKey === 'live' && <Radio className="h-3.5 w-3.5" />}
+                <span>{translate(lang, labelKey)}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
-          {tab === 'live' && (
-            <div className="flex flex-wrap items-center gap-2 pb-1.5 text-[11px] font-mono-tabular">
+      {/* Tab Content: Live Stream (Apple Near-Black Tile 3: #252527) */}
+      {tab === 'live' && (
+        <div
+          data-theme="dark"
+          className="overflow-hidden rounded-[18px] border"
+          style={{
+            backgroundColor: '#252527',
+            borderColor: 'rgba(255, 255, 255, 0.12)',
+            color: '#ffffff',
+          }}
+        >
+          {/* Console Header Bar */}
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3.5 text-[12px] font-mono-tabular"
+            style={{
+              backgroundColor: '#272729',
+              borderColor: 'rgba(255, 255, 255, 0.10)',
+            }}
+          >
+            <div className="flex flex-wrap items-center gap-3">
               <StatusBadge variant={wsBadgeVariant} dot pulse={wsStatus === 'open' && !wsPaused}>
                 {wsStatusLabel}
               </StatusBadge>
-              <span style={{ color: 'var(--text-muted)' }}>
+              <span style={{ color: '#cccccc' }}>
                 {translate(lang, 'explorer.wsNodeNotice')}{' '}
-                <strong style={{ color: 'var(--text-secondary)' }}>
+                <strong style={{ color: '#ffffff' }}>
                   {scopeNode === 'cluster' ? 'local' : scopeNode}
                 </strong>
               </span>
-              <span style={{ color: 'var(--text-muted)' }}>
-                {translate(lang, 'explorer.wsDropped')}: {wsDropped}
+              <span style={{ color: '#cccccc' }}>
+                {translate(lang, 'explorer.wsDropped')}: <strong style={{ color: '#ffffff' }}>{wsDropped}</strong>
               </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
               <select
                 aria-label={translate(lang, 'explorer.wsMaxPerSec')}
                 value={wsMaxPerSec}
                 onChange={(e) => setWsMaxPerSec(Number(e.target.value))}
-                className="rounded border px-1.5 py-0.5 cursor-pointer"
-                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                className="rounded-full border px-3.5 py-1.5 text-[12px] outline-none cursor-pointer"
+                style={{
+                  backgroundColor: '#2a2a2c',
+                  borderColor: 'rgba(255, 255, 255, 0.16)',
+                  color: '#ffffff',
+                }}
               >
                 {[25, 50, 100].map((v) => (
                   <option key={v} value={v}>
@@ -1323,14 +1433,14 @@ export function AccessedDomains({
               <button
                 type="button"
                 onClick={() => setWsPaused((p) => !p)}
-                className="inline-flex items-center gap-1 rounded border px-2 py-0.5 cursor-pointer"
+                className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12px] font-normal cursor-pointer"
                 style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border)',
-                  color: wsPaused ? 'var(--ok)' : 'var(--warn)',
+                  backgroundColor: '#2a2a2c',
+                  borderColor: 'rgba(255, 255, 255, 0.16)',
+                  color: wsPaused ? '#30d158' : '#ff9f0a',
                 }}
               >
-                {wsPaused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
+                {wsPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
                 <span>{translate(lang, wsPaused ? 'explorer.wsResume' : 'explorer.wsPause')}</span>
               </button>
               <button
@@ -1339,10 +1449,14 @@ export function AccessedDomains({
                   setLiveRows([]);
                   setWsDropped(0);
                 }}
-                className="inline-flex items-center gap-1 rounded border px-2 py-0.5 cursor-pointer"
-                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12px] font-normal cursor-pointer"
+                style={{
+                  backgroundColor: '#2a2a2c',
+                  borderColor: 'rgba(255, 255, 255, 0.16)',
+                  color: '#cccccc',
+                }}
               >
-                <Trash2 className="h-3 w-3" />
+                <Trash2 className="h-3.5 w-3.5" />
                 <span>{translate(lang, 'explorer.wsClear')}</span>
               </button>
               {(wsStatus === 'closed' || wsStatus === 'error') && (
@@ -1352,56 +1466,58 @@ export function AccessedDomains({
                     setWsDropped(0);
                     setWsReconnectTick((t) => t + 1);
                   }}
-                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent)', color: '#04111a' }}
+                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[12px] font-semibold cursor-pointer"
+                  style={{ backgroundColor: '#0066cc', color: '#ffffff' }}
                 >
-                  <RefreshCw className="h-3 w-3" />
+                  <RefreshCw className="h-3.5 w-3.5" />
                   <span>{translate(lang, 'explorer.wsReconnect')}</span>
                 </button>
               )}
             </div>
-          )}
-        </div>
-
-        {/* Live WebSocket Error Banner */}
-        {tab === 'live' && wsError && (
-          <div
-            className="flex items-center gap-2 border-b px-3 py-2 text-xs font-mono-tabular"
-            style={{
-              backgroundColor: 'var(--danger-soft)',
-              borderColor: 'var(--border)',
-              color: 'var(--danger)',
-            }}
-          >
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-            <span>{wsError}</span>
           </div>
-        )}
 
-        {/* Tab Content: Live Stream */}
-        {tab === 'live' && (
+          {/* Live WebSocket Error Banner */}
+          {wsError && (
+            <div
+              className="flex items-center gap-2 border-b px-5 py-3 text-[12px] font-mono-tabular"
+              style={{
+                backgroundColor: 'rgba(255, 69, 58, 0.16)',
+                borderColor: 'rgba(255, 255, 255, 0.10)',
+                color: '#ff453a',
+              }}
+            >
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{wsError}</span>
+            </div>
+          )}
+
+          {/* Live Stream Table */}
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-[11.5px] font-mono-tabular">
+            <table className="w-full border-collapse text-left text-[12.5px] font-mono-tabular">
               <thead>
                 <tr
-                  className="border-b text-[10.5px] uppercase"
-                  style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                  className="border-b text-[12px] font-semibold uppercase tracking-wider"
+                  style={{
+                    backgroundColor: '#272729',
+                    borderColor: 'rgba(255, 255, 255, 0.10)',
+                    color: '#cccccc',
+                  }}
                 >
-                  <th className="px-3 py-2">{translate(lang, 'explorer.colTime')}</th>
-                  <th className="px-3 py-2">{translate(lang, 'explorer.colClient')}</th>
-                  <th className="px-3 py-2">{translate(lang, 'explorer.colSubnet')}</th>
-                  <th className="px-3 py-2">{translate(lang, 'explorer.colDomain')}</th>
-                  <th className="px-3 py-2">{translate(lang, 'explorer.colQtype')}</th>
-                  <th className="px-3 py-2">{translate(lang, 'explorer.colRcode')}</th>
-                  <th className="px-3 py-2">{translate(lang, 'explorer.colAction')}</th>
-                  <th className="px-3 py-2">{translate(lang, 'explorer.colRuleSource')}</th>
-                  <th className="px-3 py-2 text-right">{translate(lang, 'explorer.colLatency')}</th>
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colTime')}</th>
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colClient')}</th>
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colSubnet')}</th>
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colDomain')}</th>
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colQtype')}</th>
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colRcode')}</th>
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colAction')}</th>
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colRuleSource')}</th>
+                  <th className="px-4 py-3 text-right">{translate(lang, 'explorer.colLatency')}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y" style={{ borderColor: 'var(--border)' }}>
+              <tbody className="divide-y" style={{ borderColor: 'rgba(255, 255, 255, 0.08)' }}>
                 {liveRows.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="px-3 py-6 text-center" style={{ color: 'var(--text-muted)' }}>
+                    <td colSpan={9} className="px-4 py-10 text-center text-[13px]" style={{ color: '#cccccc' }}>
                       {wsStatus === 'open'
                         ? translate(lang, 'explorer.wsWaiting')
                         : translate(lang, 'common.noData')}
@@ -1411,239 +1527,265 @@ export function AccessedDomains({
                   liveRows.map((ev) => (
                     <tr
                       key={ev._key}
-                      className="hover:bg-[var(--bg-surface-hover)]"
-                      style={{ borderColor: 'var(--border)' }}
+                      className="hover:bg-white/[0.04]"
+                      style={{ borderColor: 'rgba(255, 255, 255, 0.08)' }}
                     >
-                      <td className="px-3 py-1.5 whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
+                      <td className="px-4 py-3 whitespace-nowrap" style={{ color: '#cccccc' }}>
                         {formatTs(ev.ts)}
                       </td>
-                      <td className="px-3 py-1.5">{ev.client_ip}</td>
-                      <td className="px-3 py-1.5" style={{ color: 'var(--text-secondary)' }}>
+                      <td className="px-4 py-3" style={{ color: '#ffffff' }}>
+                        {ev.client_ip}
+                      </td>
+                      <td className="px-4 py-3" style={{ color: '#cccccc' }}>
                         {ev.subnet_group || '-'}
                       </td>
-                      <td className="px-3 py-1.5">
+                      <td className="px-4 py-3">
                         <button
                           type="button"
                           onClick={() => setDrilldownDomain(ev.domain)}
-                          className="font-semibold hover:underline cursor-pointer text-left"
-                          style={{ color: 'var(--accent)' }}
+                          className="apple-pressable font-semibold hover:underline cursor-pointer text-left"
+                          style={{ color: '#2997ff' }}
                         >
                           {ev.domain}
                         </button>
                       </td>
-                      <td className="px-3 py-1.5">{ev.qtype}</td>
-                      <td className="px-3 py-1.5">
+                      <td className="px-4 py-3" style={{ color: '#ffffff' }}>
+                        {ev.qtype}
+                      </td>
+                      <td className="px-4 py-3">
                         <StatusBadge variant={rcodeVariant(ev.rcode)}>{ev.rcode}</StatusBadge>
                       </td>
-                      <td className="px-3 py-1.5">
+                      <td className="px-4 py-3">
                         <StatusBadge variant={actionVariant(ev.action, ev.rule_source)}>
                           {ev.action}
                         </StatusBadge>
                       </td>
-                      <td className="px-3 py-1.5" style={{ color: 'var(--text-secondary)' }}>
+                      <td className="px-4 py-3" style={{ color: '#cccccc' }}>
                         {ev.rule_source || '-'}
                       </td>
-                      <td className="px-3 py-1.5 text-right">{(ev.latency_us / 1000).toFixed(2)} ms</td>
+                      <td className="px-4 py-3 text-right tabular-nums" style={{ color: '#ffffff' }}>
+                        {(ev.latency_us / 1000).toFixed(2)} ms
+                      </td>
                     </tr>
                   ))
                 )}
               </tbody>
             </table>
           </div>
-        )}
+        </div>
+      )}
 
-        {/* Tab Content: Grouped Domains */}
-        {tab === 'grouped' && (
-          <div>
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs font-mono-tabular">
-                <thead>
-                  <tr
-                    className="border-b text-[10.5px] uppercase"
-                    style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
-                  >
-                    <th className="px-3 py-2">{translate(lang, 'explorer.colDomain')}</th>
-                    <th className="px-3 py-2 text-right">{translate(lang, 'explorer.colTotal')}</th>
-                    <th className="px-3 py-2 text-right">{translate(lang, 'explorer.colBlocked')}</th>
-                    <th className="px-3 py-2 text-right">{translate(lang, 'explorer.colCacheHit')}</th>
-                    <th className="px-3 py-2 text-right">{translate(lang, 'explorer.colErrors')}</th>
-                    <th className="px-3 py-2 text-right">{translate(lang, 'explorer.colLatency')}</th>
+      {/* Tab Content: Domain Leaderboard (Grouped Domains) */}
+      {tab === 'grouped' && (
+        <div
+          className="overflow-hidden rounded-[18px] border"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-[13px] font-mono-tabular">
+              <thead>
+                <tr
+                  className="border-b text-[12px] font-semibold uppercase tracking-wider"
+                  style={{
+                    backgroundColor: 'var(--bg-surface-2)',
+                    borderColor: 'var(--divider-soft)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colDomain')}</th>
+                  <th className="px-4 py-3 text-right">{translate(lang, 'explorer.colTotal')}</th>
+                  <th className="px-4 py-3 text-right">{translate(lang, 'explorer.colBlocked')}</th>
+                  <th className="px-4 py-3 text-right">{translate(lang, 'explorer.colCacheHit')}</th>
+                  <th className="px-4 py-3 text-right">{translate(lang, 'explorer.colErrors')}</th>
+                  <th className="px-4 py-3 text-right">{translate(lang, 'explorer.colLatency')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y" style={{ borderColor: 'var(--divider-soft)' }}>
+                {domains.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-10 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                      {loading ? translate(lang, 'common.loading') : translate(lang, 'common.noData')}
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y" style={{ borderColor: 'var(--border)' }}>
-                  {domains.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="px-3 py-6 text-center" style={{ color: 'var(--text-muted)' }}>
-                        {loading ? translate(lang, 'common.loading') : translate(lang, 'common.noData')}
+                ) : (
+                  domains.map((d) => (
+                    <tr
+                      key={d.domain}
+                      onClick={() => setDrilldownDomain(d.domain)}
+                      className="cursor-pointer hover:bg-[var(--bg-surface-hover)]"
+                      style={{ borderColor: 'var(--divider-soft)' }}
+                    >
+                      <td className="px-4 py-3 font-semibold" style={{ color: domainLinkColor }}>
+                        {d.domain}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums">{d.total_count.toLocaleString()}</td>
+                      <td
+                        className="px-4 py-3 text-right tabular-nums"
+                        style={{ color: d.blocked_count > 0 ? 'var(--danger)' : 'var(--text-muted)' }}
+                      >
+                        {d.blocked_count.toLocaleString()}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums" style={{ color: 'var(--ok)' }}>
+                        {d.cache_hit_count.toLocaleString()}
+                      </td>
+                      <td
+                        className="px-4 py-3 text-right tabular-nums"
+                        style={{ color: d.error_count > 0 ? 'var(--warn)' : 'var(--text-muted)' }}
+                      >
+                        {d.error_count.toLocaleString()}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums">
+                        {d.total_count > 0 ? (d.latency_sum_us / d.total_count / 1000).toFixed(2) : '0.00'} ms
                       </td>
                     </tr>
-                  ) : (
-                    domains.map((d) => (
-                      <tr
-                        key={d.domain}
-                        onClick={() => setDrilldownDomain(d.domain)}
-                        className="cursor-pointer hover:bg-[var(--bg-surface-hover)]"
-                        style={{ borderColor: 'var(--border)' }}
-                      >
-                        <td className="px-3 py-2 font-semibold" style={{ color: 'var(--accent)' }}>
-                          {d.domain}
-                        </td>
-                        <td className="px-3 py-2 text-right">{d.total_count.toLocaleString()}</td>
-                        <td className="px-3 py-2 text-right" style={{ color: d.blocked_count > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
-                          {d.blocked_count.toLocaleString()}
-                        </td>
-                        <td className="px-3 py-2 text-right" style={{ color: 'var(--ok)' }}>
-                          {d.cache_hit_count.toLocaleString()}
-                        </td>
-                        <td className="px-3 py-2 text-right" style={{ color: d.error_count > 0 ? 'var(--warn)' : 'var(--text-muted)' }}>
-                          {d.error_count.toLocaleString()}
-                        </td>
-                        <td className="px-3 py-2 text-right">
-                          {d.total_count > 0 ? (d.latency_sum_us / d.total_count / 1000).toFixed(2) : '0.00'} ms
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
 
-            <div
-              className="flex items-center justify-between border-t px-3 py-2 text-xs font-mono-tabular"
-              style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-            >
-              <span>
-                {translate(lang, 'explorer.showing')} {domains.length} / {domainsTotal}
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={domainsOffset === 0 || loading}
-                  onClick={() => setDomainsOffset((o) => Math.max(0, o - PAGE_SIZE))}
-                  className="rounded border px-2.5 py-1 disabled:opacity-45 cursor-pointer"
-                  style={{ borderColor: 'var(--border)' }}
-                >
-                  {translate(lang, 'explorer.prevPage')}
-                </button>
-                <button
-                  type="button"
-                  disabled={domains.length < PAGE_SIZE || loading}
-                  onClick={() => setDomainsOffset((o) => o + PAGE_SIZE)}
-                  className="rounded border px-2.5 py-1 disabled:opacity-45 cursor-pointer"
-                  style={{ borderColor: 'var(--border)' }}
-                >
-                  {translate(lang, 'explorer.nextPage')}
-                </button>
-              </div>
+          <div
+            className="flex items-center justify-between border-t px-4 py-3 text-[13px] font-mono-tabular"
+            style={{ borderColor: 'var(--divider-soft)', color: 'var(--text-secondary)' }}
+          >
+            <span>
+              {translate(lang, 'explorer.showing')} {domains.length} / {domainsTotal}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={domainsOffset === 0 || loading}
+                onClick={() => setDomainsOffset((o) => Math.max(0, o - PAGE_SIZE))}
+                className="apple-pressable rounded-full border px-4 py-1.5 text-[12.5px] disabled:opacity-45 cursor-pointer"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+              >
+                {translate(lang, 'explorer.prevPage')}
+              </button>
+              <button
+                type="button"
+                disabled={domains.length < PAGE_SIZE || loading}
+                onClick={() => setDomainsOffset((o) => o + PAGE_SIZE)}
+                className="apple-pressable rounded-full border px-4 py-1.5 text-[12.5px] disabled:opacity-45 cursor-pointer"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+              >
+                {translate(lang, 'explorer.nextPage')}
+              </button>
             </div>
           </div>
-        )}
+        </div>
+      )}
 
-        {/* Tab Content: Raw Query Log */}
-        {tab === 'raw' && (
-          <div>
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-[11.5px] font-mono-tabular">
-                <thead>
-                  <tr
-                    className="border-b text-[10.5px] uppercase"
-                    style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
-                  >
-                    <th className="px-3 py-2">{translate(lang, 'explorer.colTime')}</th>
-                    <th className="px-3 py-2">{translate(lang, 'common.node')}</th>
-                    <th className="px-3 py-2">{translate(lang, 'explorer.colClient')}</th>
-                    <th className="px-3 py-2">{translate(lang, 'explorer.colSubnet')}</th>
-                    <th className="px-3 py-2">{translate(lang, 'explorer.colDomain')}</th>
-                    <th className="px-3 py-2">{translate(lang, 'explorer.colQtype')}</th>
-                    <th className="px-3 py-2">{translate(lang, 'explorer.colRcode')}</th>
-                    <th className="px-3 py-2">{translate(lang, 'explorer.colAction')}</th>
-                    <th className="px-3 py-2">{translate(lang, 'explorer.colRuleSource')}</th>
-                    <th className="px-3 py-2 text-right">{translate(lang, 'explorer.colLatency')}</th>
+      {/* Tab Content: Raw Query Log */}
+      {tab === 'raw' && (
+        <div
+          className="overflow-hidden rounded-[18px] border"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+        >
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-[12.5px] font-mono-tabular">
+              <thead>
+                <tr
+                  className="border-b text-[12px] font-semibold uppercase tracking-wider"
+                  style={{
+                    backgroundColor: 'var(--bg-surface-2)',
+                    borderColor: 'var(--divider-soft)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colTime')}</th>
+                  <th className="px-4 py-3">{translate(lang, 'common.node')}</th>
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colClient')}</th>
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colSubnet')}</th>
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colDomain')}</th>
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colQtype')}</th>
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colRcode')}</th>
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colAction')}</th>
+                  <th className="px-4 py-3">{translate(lang, 'explorer.colRuleSource')}</th>
+                  <th className="px-4 py-3 text-right">{translate(lang, 'explorer.colLatency')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y" style={{ borderColor: 'var(--divider-soft)' }}>
+                {queries.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="px-4 py-10 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                      {loading ? translate(lang, 'common.loading') : translate(lang, 'common.noData')}
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y" style={{ borderColor: 'var(--border)' }}>
-                  {queries.length === 0 ? (
-                    <tr>
-                      <td colSpan={10} className="px-3 py-6 text-center" style={{ color: 'var(--text-muted)' }}>
-                        {loading ? translate(lang, 'common.loading') : translate(lang, 'common.noData')}
+                ) : (
+                  queries.map((q) => (
+                    <tr
+                      key={`${q.node_id}-${q.id}-${q.ts}`}
+                      className="hover:bg-[var(--bg-surface-hover)]"
+                      style={{ borderColor: 'var(--divider-soft)' }}
+                    >
+                      <td className="px-4 py-3 whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
+                        {formatTs(q.ts)}
                       </td>
+                      <td className="px-4 py-3">{q.node_id}</td>
+                      <td className="px-4 py-3">{q.client_ip}</td>
+                      <td className="px-4 py-3" style={{ color: 'var(--text-secondary)' }}>
+                        {q.subnet_group || '-'}
+                      </td>
+                      <td className="px-4 py-3">
+                        <button
+                          type="button"
+                          onClick={() => setDrilldownDomain(q.domain)}
+                          className="apple-pressable font-semibold hover:underline cursor-pointer text-left"
+                          style={{ color: domainLinkColor }}
+                        >
+                          {q.domain}
+                        </button>
+                      </td>
+                      <td className="px-4 py-3">{q.qtype}</td>
+                      <td className="px-4 py-3">
+                        <StatusBadge variant={rcodeVariant(q.rcode)}>{q.rcode}</StatusBadge>
+                      </td>
+                      <td className="px-4 py-3">
+                        <StatusBadge variant={actionVariant(q.action, q.rule_source)}>
+                          {q.action}
+                        </StatusBadge>
+                      </td>
+                      <td className="px-4 py-3" style={{ color: 'var(--text-secondary)' }}>
+                        {q.rule_source || '-'}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums">{(q.latency_us / 1000).toFixed(2)} ms</td>
                     </tr>
-                  ) : (
-                    queries.map((q) => (
-                      <tr
-                        key={`${q.node_id}-${q.id}-${q.ts}`}
-                        className="hover:bg-[var(--bg-surface-hover)]"
-                        style={{ borderColor: 'var(--border)' }}
-                      >
-                        <td className="px-3 py-1.5 whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
-                          {formatTs(q.ts)}
-                        </td>
-                        <td className="px-3 py-1.5">{q.node_id}</td>
-                        <td className="px-3 py-1.5">{q.client_ip}</td>
-                        <td className="px-3 py-1.5" style={{ color: 'var(--text-secondary)' }}>
-                          {q.subnet_group || '-'}
-                        </td>
-                        <td className="px-3 py-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setDrilldownDomain(q.domain)}
-                            className="font-semibold hover:underline cursor-pointer text-left"
-                            style={{ color: 'var(--accent)' }}
-                          >
-                            {q.domain}
-                          </button>
-                        </td>
-                        <td className="px-3 py-1.5">{q.qtype}</td>
-                        <td className="px-3 py-1.5">
-                          <StatusBadge variant={rcodeVariant(q.rcode)}>{q.rcode}</StatusBadge>
-                        </td>
-                        <td className="px-3 py-1.5">
-                          <StatusBadge variant={actionVariant(q.action, q.rule_source)}>
-                            {q.action}
-                          </StatusBadge>
-                        </td>
-                        <td className="px-3 py-1.5" style={{ color: 'var(--text-secondary)' }}>
-                          {q.rule_source || '-'}
-                        </td>
-                        <td className="px-3 py-1.5 text-right">{(q.latency_us / 1000).toFixed(2)} ms</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
 
-            <div
-              className="flex items-center justify-between border-t px-3 py-2 text-xs font-mono-tabular"
-              style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-            >
-              <span>
-                {translate(lang, 'explorer.showing')} {queries.length} / {queriesTotal}
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={queriesOffset === 0 || loading}
-                  onClick={() => setQueriesOffset((o) => Math.max(0, o - PAGE_SIZE))}
-                  className="rounded border px-2.5 py-1 disabled:opacity-45 cursor-pointer"
-                  style={{ borderColor: 'var(--border)' }}
-                >
-                  {translate(lang, 'explorer.prevPage')}
-                </button>
-                <button
-                  type="button"
-                  disabled={queriesOffset + queries.length >= queriesTotal || loading}
-                  onClick={() => setQueriesOffset((o) => o + PAGE_SIZE)}
-                  className="rounded border px-2.5 py-1 disabled:opacity-45 cursor-pointer"
-                  style={{ borderColor: 'var(--border)' }}
-                >
-                  {translate(lang, 'explorer.nextPage')}
-                </button>
-              </div>
+          <div
+            className="flex items-center justify-between border-t px-4 py-3 text-[13px] font-mono-tabular"
+            style={{ borderColor: 'var(--divider-soft)', color: 'var(--text-secondary)' }}
+          >
+            <span>
+              {translate(lang, 'explorer.showing')} {queries.length} / {queriesTotal}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={queriesOffset === 0 || loading}
+                onClick={() => setQueriesOffset((o) => Math.max(0, o - PAGE_SIZE))}
+                className="apple-pressable rounded-full border px-4 py-1.5 text-[12.5px] disabled:opacity-45 cursor-pointer"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+              >
+                {translate(lang, 'explorer.prevPage')}
+              </button>
+              <button
+                type="button"
+                disabled={queriesOffset + queries.length >= queriesTotal || loading}
+                onClick={() => setQueriesOffset((o) => o + PAGE_SIZE)}
+                className="apple-pressable rounded-full border px-4 py-1.5 text-[12.5px] disabled:opacity-45 cursor-pointer"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+              >
+                {translate(lang, 'explorer.nextPage')}
+              </button>
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Domain Drilldown Slide-Over */}
       <DomainDrilldown

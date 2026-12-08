@@ -824,6 +824,58 @@ view "external" {
 	}
 }
 
+func TestExtractReverseZonePathsFromNamedConf_UnclosedBraces(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		conf string
+		want []string
+	}{
+		{
+			name: "trailing unclosed options brace",
+			conf: `options {`,
+			want: nil,
+		},
+		{
+			name: "trailing unclosed zone brace",
+			conf: `zone "196.180.103.in-addr.arpa" {`,
+			want: nil,
+		},
+		{
+			name: "unclosed options with directory then valid reverse zone",
+			conf: "options {\n\tdirectory \"/var/named\";\n",
+			want: nil,
+		},
+		{
+			name: "unclosed reverse zone with file at EOF",
+			conf: `zone "196.180.103.in-addr.arpa" { file "/etc/bind/db.103"`,
+			want: []string{"/etc/bind/db.103"},
+		},
+		{
+			name: "valid reverse zone followed by trailing unclosed zone",
+			conf: "zone \"196.180.103.in-addr.arpa\" {\n\tfile \"/etc/bind/db.103\";\n};\nzone \"197.180.103.in-addr.arpa\" {",
+			want: []string{"/etc/bind/db.103"},
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := extractReverseZonePathsFromNamedConf(tc.conf)
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+			for i := range tc.want {
+				if got[i] != tc.want[i] {
+					t.Fatalf("got[%d] = %q, want %q", i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
+
 func TestProvisionNode_DNFUnboundConfDAndRootHints(t *testing.T) {
 	t.Parallel()
 

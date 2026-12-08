@@ -311,7 +311,7 @@ func findMatchingBrace(tokens []namedToken, openIdx int) int {
 			}
 		}
 	}
-	return len(tokens) - 1
+	return len(tokens)
 }
 
 func extractDirectiveString(body []namedToken, directive string) string {
@@ -365,8 +365,10 @@ func extractReverseZonePathsFromNamedConf(conf string) []string {
 
 		if depth == 0 && strings.EqualFold(tok.val, "options") && i+1 < len(tokens) && !tokens[i+1].quoted && tokens[i+1].val == "{" {
 			endIdx := findMatchingBrace(tokens, i+1)
-			if dir := extractDirectiveString(tokens[i+2:endIdx], "directory"); dir != "" {
-				baseDir = dir
+			if i+2 < endIdx && endIdx <= len(tokens) {
+				if dir := extractDirectiveString(tokens[i+2:endIdx], "directory"); dir != "" {
+					baseDir = dir
+				}
 			}
 			i = endIdx
 			continue
@@ -380,7 +382,7 @@ func extractReverseZonePathsFromNamedConf(conf string) []string {
 			}
 			if braceIdx < len(tokens) && !tokens[braceIdx].quoted && tokens[braceIdx].val == "{" {
 				endIdx := findMatchingBrace(tokens, braceIdx)
-				if strings.HasSuffix(zoneName, ".in-addr.arpa") || strings.HasSuffix(zoneName, ".ip6.arpa") {
+				if braceIdx+1 < endIdx && endIdx <= len(tokens) && (strings.HasSuffix(zoneName, ".in-addr.arpa") || strings.HasSuffix(zoneName, ".ip6.arpa")) {
 					zp := extractDirectiveString(tokens[braceIdx+1:endIdx], "file")
 					if zp != "" {
 						if !strings.HasPrefix(zp, "/") {

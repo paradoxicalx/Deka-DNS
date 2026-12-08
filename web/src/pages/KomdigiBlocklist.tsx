@@ -204,12 +204,12 @@ export function KomdigiBlocklist({
   }, []);
 
   const loadNodeKomdigiStates = useCallback(async () => {
+    const seq = ++statusSeqRef.current;
     if (onlineNodes.length === 0) {
       setKomdigiStates({});
       setKomdigiStateErrors({});
       return;
     }
-    const seq = ++statusSeqRef.current;
     const settled = await Promise.allSettled(
       onlineNodes.map(async (n) => {
         const st = await api.nodeKomdigiStatus(n.node_id);
@@ -528,6 +528,14 @@ export function KomdigiBlocklist({
       return;
     }
 
+    if (localOverrides.some((x, idx) => idx !== editingOvIndex && normalizeDomain(x.name) === name)) {
+      setFeedback({
+        kind: 'err',
+        text: `Local override for "${name}" already exists.`,
+      });
+      return;
+    }
+
     const entry: LocalOverrideSpec = {
       name,
       ttl,
@@ -541,12 +549,6 @@ export function KomdigiBlocklist({
       if (editingOvIndex !== null && editingOvIndex >= 0 && editingOvIndex < prev.length) {
         const next = [...prev];
         next[editingOvIndex] = entry;
-        return next;
-      }
-      const existingIdx = prev.findIndex((x) => normalizeDomain(x.name) === name);
-      if (existingIdx >= 0) {
-        const next = [...prev];
-        next[existingIdx] = entry;
         return next;
       }
       return [...prev, entry];

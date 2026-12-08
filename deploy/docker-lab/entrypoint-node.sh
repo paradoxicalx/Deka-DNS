@@ -140,6 +140,9 @@ shutdown_children() {
 }
 trap shutdown_children SIGTERM SIGINT
 
+echo "[${NODE_NAME}] validating unbound configuration..."
+unbound-checkconf /etc/unbound/unbound.conf
+
 echo "[${NODE_NAME}] starting unbound (127.0.0.1:5353)..."
 unbound -d -c /etc/unbound/unbound.conf &
 UNBOUND_PID=$!

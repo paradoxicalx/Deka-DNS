@@ -377,6 +377,9 @@ func (s *zoneServer) writeRcode(w dns.ResponseWriter, r *dns.Msg, rcode int) {
 
 func (s *zoneServer) streamTransfer(w dns.ResponseWriter, r *dns.Msg, rrs []dns.RR) {
 	ch := make(chan *dns.Envelope)
+	done := make(chan struct{})
+	defer close(done)
+
 	go func() {
 		defer close(ch)
 		for i := 0; i < len(rrs); i += xfrChunkSize {
@@ -384,7 +387,11 @@ func (s *zoneServer) streamTransfer(w dns.ResponseWriter, r *dns.Msg, rrs []dns.
 			if end > len(rrs) {
 				end = len(rrs)
 			}
-			ch <- &dns.Envelope{RR: rrs[i:end]}
+			select {
+			case ch <- &dns.Envelope{RR: rrs[i:end]}:
+			case <-done:
+				return
+			}
 		}
 	}()
 

@@ -69,7 +69,7 @@ const MAX_LIVE_ROWS = 300;
 const PAGE_SIZE = 50;
 
 const QTYPE_OPTIONS = ['', 'A', 'AAAA', 'HTTPS', 'SVCB', 'PTR', 'TXT', 'MX', 'CNAME', 'NS', 'SOA'] as const;
-const RCODE_OPTIONS = ['', 'NOERROR', 'NXDOMAIN', 'REFUSED', 'SERVFAIL'] as const;
+const RCODE_OPTIONS = ['', 'NOERROR', 'NXDOMAIN', 'REFUSED', 'SERVFAIL', 'FORMERR'] as const;
 const ACTION_OPTIONS = [
   '',
   'allow',
@@ -83,6 +83,7 @@ const ACTION_OPTIONS = [
   'override',
   'refuse',
   'servfail',
+  'formerr',
   'rrl_slip',
   'rrl_drop',
   'reverse_auth',
@@ -129,6 +130,8 @@ function actionVariant(action: string, ruleSource: string): BadgeVariant {
     a === 'cname' ||
     a === 'refuse' ||
     a === 'servfail' ||
+    a === 'formerr' ||
+    rs === 'wire_parse' ||
     rs === 'custom' ||
     rs === 'custom_blocklist' ||
     rs === 'komdigi' ||
@@ -149,6 +152,7 @@ function rcodeVariant(rcode: string): BadgeVariant {
       return 'warn';
     case 'REFUSED':
     case 'SERVFAIL':
+    case 'FORMERR':
       return 'danger';
     default:
       return 'neutral';

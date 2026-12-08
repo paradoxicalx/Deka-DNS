@@ -80,11 +80,7 @@ export function App() {
   };
 
   const handleThemeToggle = () => {
-    setTheme((prev) => {
-      const next = prev === 'dark' ? 'light' : 'dark';
-      persistTheme(next);
-      return next;
-    });
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
   const checkSession = useCallback(async () => {

@@ -1,0 +1,11 @@
+.git
+edge/target
+web/node_modules
+bin
+.superpowers
+*.db
+*.db-wal
+*.db-shm
+coverage.out
+.DS_Store
+docs/DESIGN.md

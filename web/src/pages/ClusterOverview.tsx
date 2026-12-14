@@ -410,10 +410,10 @@ export function ClusterOverview({
               </span>
               <Activity className="h-4 w-4 shrink-0" style={{ color: 'var(--link-on-dark)' }} />
             </div>
-            <div className="text-[28px] sm:text-[34px] font-semibold leading-[1.15] tracking-[-0.02em] font-mono-tabular text-white">
+            <div className="font-display text-[32px] sm:text-[38px] font-semibold leading-[1.1] tracking-[-0.03em] tabular-nums text-white">
               {kpis.totalQps.toFixed(1)}
             </div>
-            <div className="text-[12px] font-normal font-mono-tabular" style={{ color: 'var(--on-dark-muted)' }}>
+            <div className="text-[12.5px] font-normal tabular-nums" style={{ color: 'var(--on-dark-muted)' }}>
               {translate(lang, 'overview.kpiQpsSub')} · {kpis.avgLatencyMs.toFixed(2)} ms
             </div>
           </div>
@@ -426,14 +426,14 @@ export function ClusterOverview({
               <CheckCircle2 className="h-4 w-4 shrink-0" style={{ color: '#30d158' }} />
             </div>
             <div className="flex flex-wrap items-baseline gap-2">
-              <span className="text-[28px] sm:text-[34px] font-semibold leading-[1.15] tracking-[-0.02em] font-mono-tabular text-white">
+              <span className="font-display text-[32px] sm:text-[38px] font-semibold leading-[1.1] tracking-[-0.03em] tabular-nums text-white">
                 {kpis.avgL1Pct.toFixed(1)}%
               </span>
-              <span className="text-[13px] font-normal font-mono-tabular" style={{ color: 'var(--on-dark-muted)' }}>
+              <span className="text-[13px] font-normal tabular-nums" style={{ color: 'var(--on-dark-muted)' }}>
                 L1 / {kpis.avgUbPct.toFixed(1)}% Unbound
               </span>
             </div>
-            <div className="text-[12px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
+            <div className="text-[12.5px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
               {translate(lang, 'overview.kpiCacheHitSub')}
             </div>
           </div>
@@ -445,10 +445,10 @@ export function ClusterOverview({
               </span>
               <ShieldAlert className="h-4 w-4 shrink-0" style={{ color: '#ff453a' }} />
             </div>
-            <div className="text-[28px] sm:text-[34px] font-semibold leading-[1.15] tracking-[-0.02em] font-mono-tabular text-white">
+            <div className="font-display text-[32px] sm:text-[38px] font-semibold leading-[1.1] tracking-[-0.03em] tabular-nums text-white">
               {kpis.blockedTotal.toLocaleString()}
             </div>
-            <div className="text-[12px] font-normal font-mono-tabular" style={{ color: 'var(--on-dark-muted)' }}>
+            <div className="text-[12.5px] font-normal tabular-nums" style={{ color: 'var(--on-dark-muted)' }}>
               {translate(lang, 'overview.kpiBlockedSub')} · {kpis.maxRpzDomains.toLocaleString()} RPZ
             </div>
           </div>
@@ -460,10 +460,10 @@ export function ClusterOverview({
               </span>
               <Server className="h-4 w-4 shrink-0" style={{ color: 'var(--link-on-dark)' }} />
             </div>
-            <div className="text-[28px] sm:text-[34px] font-semibold leading-[1.15] tracking-[-0.02em] font-mono-tabular text-white">
+            <div className="font-display text-[32px] sm:text-[38px] font-semibold leading-[1.1] tracking-[-0.03em] tabular-nums text-white">
               {overview ? `${overview.online_nodes} / ${overview.total_nodes}` : '-'}
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-[12px] font-normal font-mono-tabular">
+            <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-normal tabular-nums">
               <span style={{ color: kpis.pendingCount > 0 ? '#ff9f0a' : '#30d158' }}>
                 {kpis.pendingCount} {translate(lang, 'shell.pendingSync')}
               </span>
@@ -513,7 +513,7 @@ export function ClusterOverview({
         const hasFailures = failedSynced.length > 0;
         return (
           <div
-            className="flex flex-wrap items-start justify-between gap-3 rounded-[18px] border px-6 py-4 text-[13px] font-mono-tabular"
+            className="flex flex-wrap items-start justify-between gap-3 rounded-[18px] border px-6 py-4 text-[13px] tabular-nums"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: hasFailures
@@ -631,7 +631,7 @@ export function ClusterOverview({
           <span className="text-[17px] font-semibold tracking-[-0.02em]">
             {translate(lang, 'overview.nodesTableTitle')}
           </span>
-          <span className="text-[12px] font-normal font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
+          <span className="text-[12.5px] font-normal tabular-nums" style={{ color: 'var(--text-muted)' }}>
             {overview
               ? `${overview.online_nodes}/${overview.total_nodes} ${translate(lang, 'shell.online')}`
               : translate(lang, 'common.loading')}
@@ -661,7 +661,7 @@ export function ClusterOverview({
                 <th className="px-4 py-3 font-semibold text-right">{translate(lang, 'common.actions')}</th>
               </tr>
             </thead>
-            <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
+            <tbody className="divide-y tabular-nums" style={{ borderColor: 'var(--divider-soft)' }}>
               {(overview?.nodes ?? []).map((node) => {
                 const m = metricsByNode[node.node_id];
                 const latest = m?.latest?.metrics ?? (m?.raw.length ? m.raw[m.raw.length - 1] : undefined);
@@ -688,8 +688,8 @@ export function ClusterOverview({
                         <span>{node.name || node.node_id}</span>
                       </button>
                     </td>
-                    <td className="px-3 py-3.5 font-normal whitespace-nowrap">{node.role}</td>
-                    <td className="px-3 py-3.5 font-normal whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
+                    <td className="px-3 py-3.5 font-normal font-mono-tabular text-[12px] whitespace-nowrap">{node.role}</td>
+                    <td className="px-3 py-3.5 font-normal font-mono-tabular text-[12.5px] whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
                       {node.advertise_addr}
                     </td>
                     <td className="px-3 py-3.5 whitespace-nowrap">
@@ -922,7 +922,7 @@ export function ClusterOverview({
                       <div className="text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
                         {translate(lang, 'overview.appliedVer')}
                       </div>
-                      <div className="mt-1 text-[17px] font-semibold font-mono-tabular">
+                      <div className="mt-1 font-display text-[19px] font-semibold tabular-nums">
                         v{diffData.applied_version}
                       </div>
                     </div>
@@ -933,7 +933,7 @@ export function ClusterOverview({
                       <div className="text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
                         {translate(lang, 'overview.targetVer')}
                       </div>
-                      <div className="mt-1 text-[17px] font-semibold font-mono-tabular">
+                      <div className="mt-1 font-display text-[19px] font-semibold tabular-nums">
                         v{diffData.target_version}
                       </div>
                     </div>

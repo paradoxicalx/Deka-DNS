@@ -75,7 +75,7 @@ export function StatusBadge({
   const s = variantStyles[variant];
   return (
     <span
-      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11.5px] font-semibold leading-none font-mono-tabular ${className}`}
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[12px] font-semibold leading-none tabular-nums ${className}`}
       style={{
         backgroundColor: s.bg,
         color: s.fg,

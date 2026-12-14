@@ -125,7 +125,7 @@ export function MetricsChart({
         textStyle: {
           color: palette.textPrimary,
           fontSize: 12,
-          fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
+          fontFamily: "'Inter Variable', -apple-system, BlinkMacSystemFont, sans-serif",
         },
         axisPointer: {
           type: 'line',
@@ -150,7 +150,7 @@ export function MetricsChart({
         axisLabel: {
           color: palette.textMuted,
           fontSize: 11,
-          fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
+          fontFamily: "'Inter Variable', -apple-system, BlinkMacSystemFont, sans-serif",
         },
         splitLine: { show: false },
       },
@@ -167,7 +167,7 @@ export function MetricsChart({
         axisLabel: {
           color: palette.textMuted,
           fontSize: 11,
-          fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
+          fontFamily: "'Inter Variable', -apple-system, BlinkMacSystemFont, sans-serif",
           formatter: ax.unit ? `{value}${ax.unit}` : '{value}',
         },
         splitLine: {
@@ -240,7 +240,7 @@ export function MetricsChart({
           {helpTip && <HelpTip lang={lang} text={helpTip} />}
         </div>
         {subtitle && (
-          <span className="truncate text-[12px] font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
+          <span className="truncate text-[12px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
             {subtitle}
           </span>
         )}
@@ -249,7 +249,7 @@ export function MetricsChart({
       <div className="relative p-4" style={{ height }}>
         {!hasData ? (
           <div
-            className="flex h-full items-center justify-center text-[13px] font-mono-tabular"
+            className="flex h-full items-center justify-center text-[13px]"
             style={{ color: 'var(--text-muted)' }}
           >
             {loading ? translate(lang, 'common.loading') : emptyText ?? translate(lang, 'common.noData')}

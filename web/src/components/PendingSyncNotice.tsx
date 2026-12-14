@@ -120,7 +120,7 @@ export function PendingSyncNotice({
 
       {syncRes && (
         <div
-          className="flex items-center justify-between gap-3 rounded-[18px] border px-5 py-3 text-[13px] font-mono-tabular"
+          className="flex items-center justify-between gap-3 rounded-[18px] border px-5 py-3 text-[13px] tabular-nums"
           style={{
             backgroundColor: 'var(--ok-soft)',
             borderColor: 'color-mix(in srgb, var(--ok) 28%, transparent)',

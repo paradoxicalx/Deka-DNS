@@ -102,22 +102,22 @@ export function AuthPage({
         color: 'var(--text-primary)',
       }}
     >
-      {/* Persistent Pure Black Global Nav (44px) */}
+      {/* Minimal Frosted Top Bar */}
       <header
-        className="sticky top-0 z-40 h-11 shrink-0"
-        style={{ backgroundColor: 'var(--nav-bg)', color: 'var(--nav-ink)' }}
+        className="apple-subnav sticky top-0 z-40 h-[52px] shrink-0 border-b"
+        style={{ borderColor: 'var(--border)' }}
       >
         <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex items-center gap-2.5">
-            <span className="font-display text-[14px] font-semibold tracking-[-0.02em] text-white">
+            <span className="font-display text-[17px] font-semibold tracking-[-0.025em]" style={{ color: 'var(--text-primary)' }}>
               Deka-DNS
             </span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <div
-              className="inline-flex items-center rounded-[8px] p-0.5 text-[11px] font-mono-tabular"
-              style={{ backgroundColor: '#1d1d1f' }}
+              className="inline-flex items-center rounded-[8px] border p-0.5 text-[11.5px]"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
               role="group"
               aria-label="Language switcher"
             >
@@ -131,7 +131,7 @@ export function AuthPage({
                     className="apple-pressable rounded-[6px] px-2 py-0.5 uppercase cursor-pointer"
                     style={{
                       backgroundColor: active ? 'var(--accent)' : 'transparent',
-                      color: active ? 'var(--on-accent)' : 'rgba(255, 255, 255, 0.65)',
+                      color: active ? 'var(--on-accent)' : 'var(--text-muted)',
                       fontWeight: active ? 600 : 400,
                     }}
                   >
@@ -146,10 +146,14 @@ export function AuthPage({
               onClick={onThemeToggle}
               title={translate(lang, theme === 'dark' ? 'shell.themeLight' : 'shell.themeDark')}
               aria-label={translate(lang, theme === 'dark' ? 'shell.themeLight' : 'shell.themeDark')}
-              className="apple-pressable inline-flex items-center justify-center rounded-[8px] px-2 py-1.5 text-white/85 hover:text-white cursor-pointer"
-              style={{ backgroundColor: '#1d1d1f' }}
+              className="apple-pressable inline-flex items-center justify-center rounded-[8px] border p-1.5 cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-secondary)',
+              }}
             >
-              {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
           </div>
         </div>

@@ -300,7 +300,7 @@ export function DomainDrilldown({
               aria-label={translate(lang, 'common.node')}
               value={scopeNode}
               onChange={(e) => setScopeNode(e.target.value)}
-              className="rounded-full border px-3.5 py-1.5 text-[12.5px] font-mono-tabular outline-none cursor-pointer"
+              className="rounded-full border px-3.5 py-1.5 text-[12.5px] outline-none cursor-pointer"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border)',
@@ -383,7 +383,7 @@ export function DomainDrilldown({
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
                 <div>
                   <div className="font-semibold">{translate(lang, 'drilldown.pendingNotice')}</div>
-                  <div className="text-[11px] font-mono-tabular" style={{ color: 'var(--text-primary)' }}>
+                  <div className="text-[12px]" style={{ color: 'var(--text-primary)' }}>
                     {quickResult.added
                       ? `${translate(lang, 'drilldown.pendingDetail')} v${quickResult.target_policy_version} (${quickResult.policy_key}).`
                       : `${translate(lang, 'drilldown.alreadyPresent')} v${quickResult.target_policy_version}.`}
@@ -409,7 +409,7 @@ export function DomainDrilldown({
 
           {actionErr && (
             <div
-              className="flex items-center gap-2 rounded border px-3 py-2 text-xs font-mono-tabular"
+              className="flex items-center gap-2 rounded-[11px] border px-3.5 py-2.5 text-[13px]"
               style={{
                 backgroundColor: 'var(--danger-soft)',
                 borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
@@ -442,7 +442,7 @@ export function DomainDrilldown({
 
           {error && (
             <div
-              className="flex items-center justify-between rounded border px-3 py-2 text-xs font-mono-tabular"
+              className="flex items-center justify-between rounded-[11px] border px-3.5 py-2.5 text-[13px]"
               style={{
                 backgroundColor: 'var(--danger-soft)',
                 borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
@@ -500,7 +500,7 @@ export function DomainDrilldown({
                     {kpi.label}
                   </div>
                   <div
-                    className="mt-1 text-[17px] font-semibold tracking-[-0.02em] font-mono-tabular"
+                    className="font-display mt-1 text-[20px] font-semibold tracking-[-0.02em] tabular-nums"
                     style={{ color: kpi.color ?? 'var(--text-primary)' }}
                   >
                     {kpi.value}

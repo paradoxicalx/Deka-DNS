@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"sync"
@@ -232,7 +233,7 @@ func (s *Server) registerRoutes() {
 	topMux.Handle("/api", authedHandler)
 	topMux.HandleFunc("/", s.handleSPA)
 
-	s.handler = s.bootstrapSNIGuard(topMux)
+	s.handler = s.securityMiddleware(s.bootstrapSNIGuard(topMux))
 }
 
 // lookupSessionUser resolves the live account state used to validate session cookies.
@@ -412,4 +413,49 @@ func newUUIDv4() (string, error) {
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
 		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+// securityMiddleware adds baseline response headers and refuses cross-origin browser writes.
+//
+// Content-Security-Policy and HSTS are deliberately not set here: the bundled UI has not been
+// verified against a strict CSP, and HSTS would turn the self-signed certificates used on fresh
+// nodes into a hard browser failure that operators cannot click through.
+func (s *Server) securityMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Cache-Control", "no-store")
+		}
+		if isStateChangingMethod(r.Method) && !isPeerMTLS(r) && !sameOriginOrAbsent(r) {
+			writeError(w, http.StatusForbidden, "CROSS_ORIGIN", "cross-origin write requests are not allowed")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isStateChangingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
+// sameOriginOrAbsent reports whether a request either carries no Origin header (CLI tools, curl,
+// node-to-node calls) or one that names this host. Browsers always attach Origin to cross-site
+// writes, so a mismatching or opaque ("null") Origin is a cross-site request.
+func sameOriginOrAbsent(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
 }

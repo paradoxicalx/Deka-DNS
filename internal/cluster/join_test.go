@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -398,5 +399,30 @@ func TestJoinClusterEndToEnd(t *testing.T) {
 	}
 	if _, err := JoinCluster(ctx, badCATok, filepath.Join(t.TempDir(), "badca"), "ns4", "127.0.0.1:8446", config.RoleResolver); err == nil {
 		t.Fatal("expected CA fingerprint mismatch to fail in JoinCluster")
+	}
+}
+
+func TestJoinClusterRefusesAnAlreadyInitializedDataDir(t *testing.T) {
+	ctx := context.Background()
+	for _, marker := range []string{filepath.Join("pki", "ca.crt"), "deka-dns.db"} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, marker)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("existing identity"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// The guard must fire before the token is even decoded, because contacting the seed
+		// consumes the one-time token and the local files would then be overwritten.
+		_, err := JoinCluster(ctx, "not-a-token", dir, "ns2", "127.0.0.1:8444", config.RoleResolver)
+		if !errors.Is(err, ErrDataDirInitialized) {
+			t.Fatalf("%s present: want ErrDataDirInitialized, got %v", marker, err)
+		}
+		got, readErr := os.ReadFile(path)
+		if readErr != nil || string(got) != "existing identity" {
+			t.Fatalf("%s must be left untouched: %q %v", marker, got, readErr)
+		}
 	}
 }

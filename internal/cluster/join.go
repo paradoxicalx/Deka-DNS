@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -228,6 +229,10 @@ func (m *Manager) HandleJoin(ctx context.Context, req JoinRequest) (JoinResponse
 	}, nil
 }
 
+// ErrDataDirInitialized is returned when JoinCluster is pointed at a data directory that already
+// holds a node identity.
+var ErrDataDirInitialized = errors.New("cluster: data directory already contains a node identity")
+
 // JoinCluster decodes a bootstrap join token, generates node credentials, performs a CA-pinned
 // TLS bootstrap join against the seed node, and persists the PKI bundle and initial SQLite state.
 func JoinCluster(ctx context.Context, rawToken, dataDir, nodeName, advertiseAddr string, role config.NodeRole) (string, error) {
@@ -242,6 +247,13 @@ func JoinCluster(ctx context.Context, rawToken, dataDir, nodeName, advertiseAddr
 	}
 	if !isValidRole(role) {
 		return "", fmt.Errorf("invalid node role %q", role)
+	}
+	// Refuse before touching the network: the seed consumes the one-time token on a successful
+	// join, and persisting the result would overwrite this node's PKI and identity.
+	for _, marker := range []string{filepath.Join(dataDir, "pki", "ca.crt"), filepath.Join(dataDir, "deka-dns.db")} {
+		if _, statErr := os.Stat(marker); statErr == nil {
+			return "", fmt.Errorf("%w (%s exists)", ErrDataDirInitialized, marker)
+		}
 	}
 
 	payload, err := DecodeJoinToken(rawToken)

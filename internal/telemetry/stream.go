@@ -271,10 +271,29 @@ func (s *Subscriber) deliver(events []edge.QueryEvent, now time.Time) {
 type StreamHub struct {
 	bufSize int
 	nowFn   func() time.Time
+	maxSubs int
 
 	mu     sync.RWMutex
 	subs   map[*Subscriber]struct{}
 	closed bool
+}
+
+// defaultMaxSubscribers bounds live stream subscribers per node. Every subscriber evaluates its
+// filter against every drained event, so an unbounded number lets a few clients burn the CPU the
+// control plane needs for telemetry ingestion.
+const defaultMaxSubscribers = 64
+
+// ErrTooManySubscribers is returned by Subscribe when the hub is at its subscriber limit.
+var ErrTooManySubscribers = errors.New("telemetry stream: too many live subscribers")
+
+// SetMaxSubscribers changes the subscriber limit; values below 1 restore the default.
+func (h *StreamHub) SetMaxSubscribers(n int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n < 1 {
+		n = defaultMaxSubscribers
+	}
+	h.maxSubs = n
 }
 
 // NewStreamHub constructs a StreamHub with per-subscriber channel buffer size bufSize.
@@ -286,6 +305,7 @@ func NewStreamHub(bufSize int) *StreamHub {
 	return &StreamHub{
 		bufSize: bufSize,
 		nowFn:   time.Now,
+		maxSubs: defaultMaxSubscribers,
 		subs:    make(map[*Subscriber]struct{}),
 	}
 }
@@ -302,6 +322,9 @@ func (h *StreamHub) Subscribe(f StreamFilter) (*Subscriber, error) {
 
 	if h.closed {
 		return nil, errors.New("telemetry stream hub is closed")
+	}
+	if len(h.subs) >= h.maxSubs {
+		return nil, ErrTooManySubscribers
 	}
 
 	sub := &Subscriber{

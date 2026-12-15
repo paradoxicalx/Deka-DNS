@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -1118,5 +1119,31 @@ func TestProvisionerConfigAndStartNodeWiring(t *testing.T) {
 	jobsResp.Body.Close()
 	if body.Jobs == nil || len(body.Jobs) != 0 {
 		t.Fatalf("expected empty non-nil jobs slice, got %#v", body.Jobs)
+	}
+}
+
+func TestUpsertSelfPeerDoesNotResurrectARemovedNode(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "deka-dns.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	const nodeID = "node-removed"
+	if err := st.UpsertPeer(ctx, store.Peer{
+		NodeID: nodeID, Name: "ns9", AdvertiseAddr: "10.0.0.9:8443", Role: string(config.RoleResolver),
+		Status: "online", UpdatedLamport: 7, UpdatedBy: "admin-node", Deleted: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	err = upsertSelfPeer(ctx, st, nodeID, "ns9", "10.0.0.9:8443", config.RoleResolver)
+	if !errors.Is(err, errNodeRemoved) {
+		t.Fatalf("a removed node must not re-register itself on restart, got %v", err)
+	}
+	got, getErr := st.GetPeer(ctx, nodeID)
+	if getErr != nil || !got.Deleted || got.UpdatedLamport != 7 {
+		t.Fatalf("the tombstone must be untouched: %+v err=%v", got, getErr)
 	}
 }

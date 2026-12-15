@@ -697,6 +697,10 @@ func (s *Server) handleLocalWSQueries(w http.ResponseWriter, r *http.Request) {
 
 	sub, err := svc.StreamHub.Subscribe(initialFilter)
 	if err != nil {
+		if errors.Is(err, telemetry.ErrTooManySubscribers) {
+			writeError(w, http.StatusTooManyRequests, "TOO_MANY_STREAMS", "too many live streams are open on this node; close one and retry")
+			return
+		}
 		writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", err.Error())
 		return
 	}

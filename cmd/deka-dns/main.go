@@ -933,6 +933,9 @@ func normalizeBoundAddr(boundAddr string) string {
 	return boundAddr
 }
 
+// errNodeRemoved is returned at startup when this node's own roster entry is a tombstone.
+var errNodeRemoved = errors.New("this node was removed from the cluster; join again with a fresh data directory")
+
 func upsertSelfPeer(ctx context.Context, st *store.Store, nodeID, nodeName, advertiseAddr string, role config.NodeRole) error {
 	now := time.Now().UTC().Unix()
 	var appliedVer int64
@@ -949,6 +952,12 @@ func upsertSelfPeer(ctx context.Context, st *store.Store, nodeID, nodeName, adve
 	existing, err := st.GetPeer(ctx, nodeID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
+	}
+
+	if err == nil && existing.Deleted {
+		// An admin removed this node. Re-registering would clear the tombstone with a newer
+		// Lamport value and undo the removal, so a removed node must join again from scratch.
+		return errNodeRemoved
 	}
 
 	if errors.Is(err, store.ErrNotFound) {

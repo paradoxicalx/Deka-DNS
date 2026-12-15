@@ -35,6 +35,23 @@ pub struct EdgeStatsSnapshot {
     pub dropped_events: u64,
 }
 
+/// Maximum number of entries scanned for an evictable ordinary event while the ring lock is held.
+const PRIORITY_EVICTION_SCAN: usize = 64;
+
+/// Events that must never be crowded out of the ring: blocked queries and SERVFAIL/REFUSED answers.
+fn is_priority_event(event: &QueryEvent) -> bool {
+    matches!(event.action.as_str(), "block" | "servfail" | "refuse")
+        || matches!(event.rcode.as_str(), "SERVFAIL" | "REFUSED")
+}
+
+/// Removes up to `n` events from the front of `queue` with only an O(1) swap under the lock.
+fn take_front(queue: &Mutex<VecDeque<QueryEvent>>, n: usize) -> VecDeque<QueryEvent> {
+    let mut guard = queue.lock().unwrap_or_else(|e| e.into_inner());
+    let n = n.min(guard.len());
+    let rest = guard.split_off(n);
+    std::mem::replace(&mut *guard, rest)
+}
+
 /// Non-blocking bounded telemetry ring buffer paired with atomic hot-path counters.
 #[derive(Debug)]
 pub struct TelemetryRing {
@@ -75,7 +92,10 @@ impl TelemetryRing {
 
     /// Attempts to push `event` without ever blocking the DNS packet hot path.
     ///
-    /// Increments `dropped_events` and returns `false` if the ring is full or the mutex is contended.
+    /// When the ring is full, a blocked, SERVFAIL or REFUSED event evicts the oldest ordinary
+    /// event instead of being dropped (the search is bounded, so the work under the lock stays
+    /// small). Increments `dropped_events` for every event lost (the new event, or the evicted
+    /// one) and returns `false` only if `event` itself was not stored.
     pub fn try_push(&self, event: QueryEvent) -> bool {
         if self.capacity == 0 {
             self.dropped_events.fetch_add(1, Ordering::Relaxed);
@@ -83,13 +103,23 @@ impl TelemetryRing {
         }
         match self.queue.try_lock() {
             Ok(mut guard) => {
-                if guard.len() >= self.capacity {
-                    self.dropped_events.fetch_add(1, Ordering::Relaxed);
-                    false
-                } else {
+                if guard.len() < self.capacity {
                     guard.push_back(event);
-                    true
+                    return true;
                 }
+                if is_priority_event(&event)
+                    && let Some(pos) = guard
+                        .iter()
+                        .take(PRIORITY_EVICTION_SCAN)
+                        .position(|e| !is_priority_event(e))
+                {
+                    guard.remove(pos);
+                    guard.push_back(event);
+                    self.dropped_events.fetch_add(1, Ordering::Relaxed);
+                    return true;
+                }
+                self.dropped_events.fetch_add(1, Ordering::Relaxed);
+                false
             }
             Err(_) => {
                 self.dropped_events.fetch_add(1, Ordering::Relaxed);
@@ -98,12 +128,14 @@ impl TelemetryRing {
         }
     }
 
-    /// Drains up to `max` queued events and returns `(events, cumulative_dropped_events)`.
+    /// Drains up to `max` queued events in arrival order and returns
+    /// `(events, cumulative_dropped_events)`.
+    ///
+    /// The lock is held only long enough to swap the queue out; the events are collected after it
+    /// is released, so concurrent `try_push` calls are not counted as dropped while a large drain
+    /// runs.
     pub fn drain(&self, max: usize) -> (Vec<QueryEvent>, u64) {
-        let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        let n = max.min(guard.len());
-        let events = guard.drain(..n).collect();
-        drop(guard);
+        let events = take_front(&self.queue, max).into_iter().collect();
         (events, self.dropped_events.load(Ordering::Relaxed))
     }
 
@@ -192,6 +224,62 @@ mod tests {
             latency_us: 120,
             cache_hit: false,
         }
+    }
+
+    fn blocked_event(i: i64) -> QueryEvent {
+        QueryEvent {
+            action: "block".into(),
+            rcode: "NOERROR".into(),
+            ..sample_event(i)
+        }
+    }
+
+    #[test]
+    fn priority_events_survive_a_ring_full_of_ordinary_events() {
+        let ring = TelemetryRing::new(8);
+        for i in 0..8 {
+            assert!(ring.try_push(sample_event(i)));
+        }
+        // Ordinary ring is full: ordinary events are dropped, but blocked, SERVFAIL and REFUSED
+        // events must still be kept (AGENTS.md invariant 7: 100% priority).
+        assert!(!ring.try_push(sample_event(100)));
+        assert!(ring.try_push(blocked_event(101)));
+        let mut servfail = sample_event(102);
+        servfail.rcode = "SERVFAIL".into();
+        assert!(ring.try_push(servfail));
+        let mut refused = sample_event(103);
+        refused.rcode = "REFUSED".into();
+        refused.action = "refuse".into();
+        assert!(ring.try_push(refused));
+
+        let (events, dropped) = ring.drain(100);
+        // The overflow event plus the three oldest ordinary events evicted by priority events.
+        assert_eq!(dropped, 4);
+        assert_eq!(events.len(), 8);
+        assert!(events.iter().all(|e| e.ts != 0 && e.ts != 1 && e.ts != 2));
+        assert!(events.iter().any(|e| e.ts == 101), "blocked event kept");
+        assert!(events.iter().any(|e| e.ts == 102), "SERVFAIL event kept");
+        assert!(events.iter().any(|e| e.ts == 103), "REFUSED event kept");
+    }
+
+    #[test]
+    fn partial_drain_keeps_remaining_events_in_order() {
+        let ring = TelemetryRing::new(16);
+        for i in 0..10 {
+            assert!(ring.try_push(sample_event(i)));
+        }
+        let (first, _) = ring.drain(4);
+        assert_eq!(first.iter().map(|e| e.ts).collect::<Vec<_>>(), [0, 1, 2, 3]);
+        let (rest, _) = ring.drain(100);
+        assert_eq!(
+            rest.iter().map(|e| e.ts).collect::<Vec<_>>(),
+            [4, 5, 6, 7, 8, 9]
+        );
+        // Capacity is intact after the queue has been swapped out.
+        for i in 0..16 {
+            assert!(ring.try_push(sample_event(i)));
+        }
+        assert!(!ring.try_push(sample_event(99)));
     }
 
     #[test]

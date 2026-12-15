@@ -57,21 +57,49 @@ struct Cli {
     telemetry_capacity: usize,
 }
 
+/// Path of the last-known-good copy kept next to the active snapshot (`<name>.lkg`). The control
+/// plane refreshes it after every snapshot the edge accepted, so it is always loadable.
+fn last_known_good_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lkg");
+    path.with_file_name(name)
+}
+
+/// Loads the startup snapshot. A missing, unreadable, or corrupt active snapshot falls back to the
+/// last-known-good copy before the empty snapshot, so a damaged file never turns into an outage
+/// where every client is REFUSED.
 fn load_initial_snapshot(path: &Path) -> CompiledSnapshot {
-    match std::fs::metadata(path) {
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            tracing::info!(
-                "no initial snapshot at {}; starting with empty snapshot (unknown recursive queries refused)",
-                path.display()
+    match try_load_snapshot(path, "initial") {
+        Some(snap) => snap,
+        None => {
+            let lkg = last_known_good_path(path);
+            if let Some(snap) = try_load_snapshot(&lkg, "last-known-good") {
+                tracing::warn!(
+                    "active snapshot {} unusable; running on last-known-good snapshot {}",
+                    path.display(),
+                    lkg.display()
+                );
+                return snap;
+            }
+            tracing::warn!(
+                "no usable snapshot at {} or {}; starting with empty snapshot (unknown recursive queries refused)",
+                path.display(),
+                lkg.display()
             );
             CompiledSnapshot::empty()
         }
+    }
+}
+
+fn try_load_snapshot(path: &Path, label: &str) -> Option<CompiledSnapshot> {
+    match std::fs::metadata(path) {
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            tracing::info!("no {label} snapshot at {}", path.display());
+            None
+        }
         Err(err) => {
-            tracing::error!(
-                "failed to stat initial snapshot {}: {err}; falling back to empty snapshot",
-                path.display()
-            );
-            CompiledSnapshot::empty()
+            tracing::error!("failed to stat {label} snapshot {}: {err}", path.display());
+            None
         }
         Ok(_) => match CompiledSnapshot::from_snapshot_file(path) {
             Ok(snap) => {
@@ -79,17 +107,14 @@ fn load_initial_snapshot(path: &Path) -> CompiledSnapshot {
                     version = snap.version,
                     serial = snap.komdigi_serial,
                     rpz_domains = snap.rpz_domain_count,
-                    "loaded initial snapshot from {}",
+                    "loaded {label} snapshot from {}",
                     path.display()
                 );
-                snap
+                Some(snap)
             }
             Err(err) => {
-                tracing::error!(
-                    "failed to load initial snapshot {}: {err}; falling back to empty snapshot",
-                    path.display()
-                );
-                CompiledSnapshot::empty()
+                tracing::error!("failed to load {label} snapshot {}: {err}", path.display());
+                None
             }
         },
     }
@@ -294,5 +319,58 @@ mod tests {
         let fallback = load_initial_snapshot(&corrupt_path);
         assert_eq!(fallback.version, 0);
         assert_eq!(fallback.rpz_domain_count, 0);
+    }
+
+    #[test]
+    fn load_initial_snapshot_falls_back_to_last_known_good_copy() {
+        let dir = tempdir().unwrap();
+        let active = dir.path().join("active-edge.bin");
+        let lkg = last_known_good_path(&active);
+        assert_eq!(lkg, dir.path().join("active-edge.bin.lkg"));
+
+        let good_meta = SnapshotMeta::default();
+        {
+            let mut file = File::create(&lkg).unwrap();
+            write_uncompressed_snapshot(
+                &mut file,
+                7,
+                2026120701,
+                1_765_000_000,
+                &good_meta,
+                &["a.test", "b.test"],
+            )
+            .unwrap();
+        }
+
+        // Active snapshot corrupt -> last-known-good is used, not an empty (all REFUSED) snapshot.
+        fs::write(&active, b"NOT_A_VALID_DEKASNAP").unwrap();
+        let loaded = load_initial_snapshot(&active);
+        assert_eq!(loaded.version, 7);
+        assert_eq!(loaded.rpz_domain_count, 2);
+
+        // Active snapshot missing entirely -> same fallback.
+        fs::remove_file(&active).unwrap();
+        let loaded = load_initial_snapshot(&active);
+        assert_eq!(loaded.version, 7);
+
+        // A valid active snapshot always wins over the fallback.
+        {
+            let mut file = File::create(&active).unwrap();
+            write_uncompressed_snapshot(
+                &mut file,
+                9,
+                2026120702,
+                1_765_000_100,
+                &good_meta,
+                &["c.test"],
+            )
+            .unwrap();
+        }
+        assert_eq!(load_initial_snapshot(&active).version, 9);
+
+        // Both corrupt -> empty snapshot, never a panic.
+        fs::write(&active, b"junk").unwrap();
+        fs::write(&lkg, b"junk").unwrap();
+        assert_eq!(load_initial_snapshot(&active).version, 0);
     }
 }

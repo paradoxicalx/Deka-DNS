@@ -462,8 +462,29 @@ func (c *Coordinator) compileAndReloadEdgeLocked(
 			return 0, 0, 0, fmt.Errorf("syncer: reload edge snapshot: %w", err)
 		}
 		reloadMs = resp.ReloadMs
+		// The edge accepted this snapshot, so it is safe to keep as the startup fallback.
+		refreshLastKnownGood(snapPath)
 	}
 	return komdigiSerial, len(rpzDomains), reloadMs, nil
+}
+
+// lastKnownGoodPath is the persistent copy deka-edge falls back to at startup when
+// active-edge.bin is missing or damaged (it looks for "<active snapshot file>.lkg").
+func lastKnownGoodPath(snapPath string) string {
+	return snapPath + ".lkg"
+}
+
+// refreshLastKnownGood copies the snapshot the edge just accepted to the last-known-good path via a
+// temporary file and an atomic rename. It is best effort: the edge already runs the new snapshot,
+// so a failure here must not fail the sync, and a stale copy is still a valid older snapshot.
+func refreshLastKnownGood(snapPath string) {
+	tmp, err := backupFileIfExists(snapPath)
+	if err != nil || tmp == "" {
+		return
+	}
+	if err := os.Rename(tmp, lastKnownGoodPath(snapPath)); err != nil {
+		_ = os.Remove(tmp)
+	}
 }
 
 func (c *Coordinator) snapshotPath() string {

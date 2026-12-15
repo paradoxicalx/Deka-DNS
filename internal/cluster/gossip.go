@@ -68,7 +68,8 @@ func lwwWins(inLamport int64, inBy string, curLamport int64, curBy string) bool 
 
 // MergeGossip advances the local Lamport clock, merges replicated peers/users/policies using deterministic LWW,
 // appends audit logs idempotently, updates the sender's local heartbeat telemetry, and returns the merged state.
-// It never alters this node's own applied_policy_version.
+// It never applies policies or raises this node's own applied_policy_version; it may lower it so a node
+// that received policy content its last Sync did not include is shown as Pending Sync.
 func (m *Manager) MergeGossip(ctx context.Context, remote GossipPayload, now time.Time) (GossipResponse, error) {
 	if m == nil || m.store == nil {
 		return GossipResponse{}, errors.New("cluster manager is not initialized")
@@ -250,6 +251,7 @@ func (m *Manager) mergePolicies(ctx context.Context, incoming []store.ClusterPol
 		policyMap[p.Key] = p
 	}
 
+	changed := false
 	for _, rp := range incoming {
 		if rp.Key == "" {
 			continue
@@ -259,7 +261,38 @@ func (m *Manager) mergePolicies(ctx context.Context, incoming []store.ClusterPol
 			if err := m.store.UpsertClusterPolicy(ctx, rp); err != nil {
 				return fmt.Errorf("upsert merged policy %q: %w", rp.Key, err)
 			}
+			if !exists || cur.PayloadJSON != rp.PayloadJSON {
+				changed = true
+			}
 			policyMap[rp.Key] = rp
+		}
+	}
+	if changed {
+		return m.markPendingIfUnapplied(ctx, policyMap)
+	}
+	return nil
+}
+
+// markPendingIfUnapplied keeps Pending Sync honest. Versions are assigned as local max+1, so two
+// admins editing different keys on different nodes can both produce version N+1. A node that
+// already applied N would then see applied == target although the other node's change was never
+// compiled into its snapshot. When merged policy content changes, drop the applied version below
+// the highest policy version so the node shows Pending Sync until an admin runs Sync Now.
+// This never applies anything and never raises the applied version.
+func (m *Manager) markPendingIfUnapplied(ctx context.Context, policies map[string]store.ClusterPolicy) error {
+	var maxVersion int64
+	for _, p := range policies {
+		if p.Version > maxVersion {
+			maxVersion = p.Version
+		}
+	}
+	applied, err := m.readAppliedPolicyVersion(ctx)
+	if err != nil {
+		return err
+	}
+	if maxVersion > 0 && applied >= maxVersion {
+		if err := m.store.SetMeta(ctx, "applied_policy_version", strconv.FormatInt(maxVersion-1, 10)); err != nil {
+			return fmt.Errorf("mark policy sync pending: %w", err)
 		}
 	}
 	return nil

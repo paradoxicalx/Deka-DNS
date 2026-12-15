@@ -17,6 +17,7 @@ import (
 	"github.com/deka-dns/deka-dns/internal/cluster"
 	"github.com/deka-dns/deka-dns/internal/pki"
 	"github.com/deka-dns/deka-dns/internal/store"
+	"github.com/deka-dns/deka-dns/internal/syncer"
 	"github.com/gorilla/websocket"
 )
 
@@ -312,6 +313,13 @@ func (s *Server) handlePutPolicy(w http.ResponseWriter, r *http.Request) {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 || !json.Valid(trimmed) {
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", "policy payload must be valid JSON")
+		return
+	}
+
+	// Reject payloads Sync could not compile: a stored malformed policy fails Sync Now on
+	// every node and replicates to all of them through gossip.
+	if err := syncer.ValidatePolicyPayload(key, string(trimmed)); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_POLICY", err.Error())
 		return
 	}
 

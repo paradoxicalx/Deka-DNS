@@ -493,97 +493,8 @@ func (c *Coordinator) loadPolicyInput(ctx context.Context) (compiledPolicyInput,
 	}
 
 	for _, pol := range policies {
-		raw := []byte(pol.PayloadJSON)
-		switch pol.Key {
-		case KeyRRL:
-			if err := json.Unmarshal(raw, &out.meta.RRL); err != nil {
-				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
-			}
-		case KeyReverseZones:
-			if err := json.Unmarshal(raw, &out.meta.ReverseZones); err != nil {
-				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
-			}
-		case KeySubnetPolicies:
-			if err := json.Unmarshal(raw, &out.meta.SubnetPolicies); err != nil {
-				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
-			}
-		case KeyLocalOverrides:
-			if err := json.Unmarshal(raw, &out.meta.LocalOverrides); err != nil {
-				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
-			}
-		case KeyWhitelist:
-			if err := json.Unmarshal(raw, &out.meta.WhitelistDomains); err != nil {
-				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
-			}
-		case KeyCustomBlocklist:
-			if err := json.Unmarshal(raw, &out.meta.CustomBlocklist); err != nil {
-				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
-			}
-		case KeyKomdigiConfig:
-			if err := json.Unmarshal(raw, &out.komdigiCfg); err != nil {
-				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
-			}
-		case KeyBlockPageConfig:
-			out.bpCfg = blockpage.DefaultConfig()
-			if err := json.Unmarshal(raw, &out.bpCfg); err != nil {
-				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
-			}
-			var overlay blockPageSnapshotOverlay
-			if err := json.Unmarshal(raw, &overlay); err != nil {
-				return compiledPolicyInput{}, fmt.Errorf("syncer: parse blockpage snapshot fields: %w", err)
-			}
-			out.meta.DefaultBlockIPv4 = edge.TrimNonEmptyPtr(overlay.DefaultBlockIPv4)
-			out.meta.DefaultBlockIPv6 = edge.TrimNonEmptyPtr(overlay.DefaultBlockIPv6)
-			if overlay.BlockTTL > 0 {
-				out.meta.BlockTTL = overlay.BlockTTL
-			}
-			out.hasBlockPage = true
-		case KeyUnboundConfig:
-			var check any
-			if err := json.Unmarshal(raw, &check); err != nil {
-				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
-			}
-		case KeyTelemetryConfig:
-			tCfg := telemetry.DefaultConfig()
-			trimmed := strings.TrimSpace(pol.PayloadJSON)
-			if trimmed != "" && trimmed != "null" {
-				if err := json.Unmarshal(raw, &tCfg); err != nil {
-					return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
-				}
-				if mode := strings.ToLower(strings.TrimSpace(string(tCfg.Mode))); mode != "" {
-					switch telemetry.SamplingMode(mode) {
-					case telemetry.ModeAdaptive, telemetry.ModeFull, telemetry.ModeRollupsOnly:
-						tCfg.Mode = telemetry.SamplingMode(mode)
-					default:
-						return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: invalid mode %q", pol.Key, tCfg.Mode)
-					}
-				}
-				if tCfg.RawMaxPerSec < 0 {
-					return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: raw_max_per_sec must be >= 0 (got %d)", pol.Key, tCfg.RawMaxPerSec)
-				}
-				if tCfg.MaxDBBytes < 0 {
-					return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: max_db_bytes must be >= 0 (got %d)", pol.Key, tCfg.MaxDBBytes)
-				}
-				if tCfg.MetricsRawHours < 0 {
-					return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: metrics_raw_hours must be >= 0 (got %d)", pol.Key, tCfg.MetricsRawHours)
-				}
-				if tCfg.RollupRetentionDays < 0 {
-					return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: rollup_retention_days must be >= 0 (got %d)", pol.Key, tCfg.RollupRetentionDays)
-				}
-				if tCfg.RawRetentionHours != 0 && (tCfg.RawRetentionHours < 1 || tCfg.RawRetentionHours > 168) {
-					return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: raw_retention_hours must be between 1 and 168 (got %d)", pol.Key, tCfg.RawRetentionHours)
-				}
-			}
-			out.telemetryCfg = tCfg
-			out.hasTelemetryCfg = true
-		case KeyAlertRules:
-			if _, err := alerts.ParseRulesConfig(pol.PayloadJSON); err != nil {
-				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
-			}
-		case KeyWebhooks:
-			if _, err := alerts.ParseWebhookTargets(pol.PayloadJSON); err != nil {
-				return compiledPolicyInput{}, fmt.Errorf("syncer: parse policy %q: %w", pol.Key, err)
-			}
+		if err := applyPolicyPayload(&out, pol.Key, pol.PayloadJSON); err != nil {
+			return compiledPolicyInput{}, err
 		}
 	}
 
@@ -591,6 +502,116 @@ func (c *Coordinator) loadPolicyInput(ctx context.Context) (compiledPolicyInput,
 		out.komdigiCfg.Zone = rpz.DefaultKomdigiZone
 	}
 	return out, nil
+}
+
+// applyPolicyPayload parses one cluster policy into out. Keys the syncer does not compile
+// are ignored. It is shared by Sync (loadPolicyInput) and write-time validation so both
+// accept exactly the same payloads.
+func applyPolicyPayload(out *compiledPolicyInput, key, payloadJSON string) error {
+	raw := []byte(payloadJSON)
+	switch key {
+	case KeyRRL:
+		if err := json.Unmarshal(raw, &out.meta.RRL); err != nil {
+			return fmt.Errorf("syncer: parse policy %q: %w", key, err)
+		}
+	case KeyReverseZones:
+		if err := json.Unmarshal(raw, &out.meta.ReverseZones); err != nil {
+			return fmt.Errorf("syncer: parse policy %q: %w", key, err)
+		}
+	case KeySubnetPolicies:
+		if err := json.Unmarshal(raw, &out.meta.SubnetPolicies); err != nil {
+			return fmt.Errorf("syncer: parse policy %q: %w", key, err)
+		}
+	case KeyLocalOverrides:
+		if err := json.Unmarshal(raw, &out.meta.LocalOverrides); err != nil {
+			return fmt.Errorf("syncer: parse policy %q: %w", key, err)
+		}
+	case KeyWhitelist:
+		if err := json.Unmarshal(raw, &out.meta.WhitelistDomains); err != nil {
+			return fmt.Errorf("syncer: parse policy %q: %w", key, err)
+		}
+	case KeyCustomBlocklist:
+		if err := json.Unmarshal(raw, &out.meta.CustomBlocklist); err != nil {
+			return fmt.Errorf("syncer: parse policy %q: %w", key, err)
+		}
+	case KeyKomdigiConfig:
+		if err := json.Unmarshal(raw, &out.komdigiCfg); err != nil {
+			return fmt.Errorf("syncer: parse policy %q: %w", key, err)
+		}
+	case KeyBlockPageConfig:
+		out.bpCfg = blockpage.DefaultConfig()
+		if err := json.Unmarshal(raw, &out.bpCfg); err != nil {
+			return fmt.Errorf("syncer: parse policy %q: %w", key, err)
+		}
+		var overlay blockPageSnapshotOverlay
+		if err := json.Unmarshal(raw, &overlay); err != nil {
+			return fmt.Errorf("syncer: parse blockpage snapshot fields: %w", err)
+		}
+		out.meta.DefaultBlockIPv4 = edge.TrimNonEmptyPtr(overlay.DefaultBlockIPv4)
+		out.meta.DefaultBlockIPv6 = edge.TrimNonEmptyPtr(overlay.DefaultBlockIPv6)
+		if overlay.BlockTTL > 0 {
+			out.meta.BlockTTL = overlay.BlockTTL
+		}
+		out.hasBlockPage = true
+	case KeyUnboundConfig:
+		var check any
+		if err := json.Unmarshal(raw, &check); err != nil {
+			return fmt.Errorf("syncer: parse policy %q: %w", key, err)
+		}
+	case KeyTelemetryConfig:
+		tCfg := telemetry.DefaultConfig()
+		trimmed := strings.TrimSpace(payloadJSON)
+		if trimmed != "" && trimmed != "null" {
+			if err := json.Unmarshal(raw, &tCfg); err != nil {
+				return fmt.Errorf("syncer: parse policy %q: %w", key, err)
+			}
+			if mode := strings.ToLower(strings.TrimSpace(string(tCfg.Mode))); mode != "" {
+				switch telemetry.SamplingMode(mode) {
+				case telemetry.ModeAdaptive, telemetry.ModeFull, telemetry.ModeRollupsOnly:
+					tCfg.Mode = telemetry.SamplingMode(mode)
+				default:
+					return fmt.Errorf("syncer: parse policy %q: invalid mode %q", key, tCfg.Mode)
+				}
+			}
+			if tCfg.RawMaxPerSec < 0 {
+				return fmt.Errorf("syncer: parse policy %q: raw_max_per_sec must be >= 0 (got %d)", key, tCfg.RawMaxPerSec)
+			}
+			if tCfg.MaxDBBytes < 0 {
+				return fmt.Errorf("syncer: parse policy %q: max_db_bytes must be >= 0 (got %d)", key, tCfg.MaxDBBytes)
+			}
+			if tCfg.MetricsRawHours < 0 {
+				return fmt.Errorf("syncer: parse policy %q: metrics_raw_hours must be >= 0 (got %d)", key, tCfg.MetricsRawHours)
+			}
+			if tCfg.RollupRetentionDays < 0 {
+				return fmt.Errorf("syncer: parse policy %q: rollup_retention_days must be >= 0 (got %d)", key, tCfg.RollupRetentionDays)
+			}
+			if tCfg.RawRetentionHours != 0 && (tCfg.RawRetentionHours < 1 || tCfg.RawRetentionHours > 168) {
+				return fmt.Errorf("syncer: parse policy %q: raw_retention_hours must be between 1 and 168 (got %d)", key, tCfg.RawRetentionHours)
+			}
+		}
+		out.telemetryCfg = tCfg
+		out.hasTelemetryCfg = true
+	case KeyAlertRules:
+		if _, err := alerts.ParseRulesConfig(payloadJSON); err != nil {
+			return fmt.Errorf("syncer: parse policy %q: %w", key, err)
+		}
+	case KeyWebhooks:
+		if _, err := alerts.ParseWebhookTargets(payloadJSON); err != nil {
+			return fmt.Errorf("syncer: parse policy %q: %w", key, err)
+		}
+	}
+	return nil
+}
+
+// ValidatePolicyPayload reports whether payloadJSON would be accepted by Sync for key. Call it
+// before persisting a policy so one malformed payload cannot make Sync fail on every node.
+func ValidatePolicyPayload(key, payloadJSON string) error {
+	scratch := compiledPolicyInput{
+		meta:       edge.SnapshotMeta{BlockTTL: defaultBlockTTL},
+		komdigiCfg: rpz.DefaultKomdigiConfig(),
+		bpCfg:      blockpage.DefaultConfig(),
+	}
+	return applyPolicyPayload(&scratch, key, payloadJSON)
 }
 
 func (c *Coordinator) loadKomdigiConfig(ctx context.Context) (rpz.KomdigiConfig, error) {

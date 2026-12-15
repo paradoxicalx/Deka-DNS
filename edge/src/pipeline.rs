@@ -2,7 +2,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::Semaphore;
 
 use ahash::AHashMap;
 use arc_swap::ArcSwap;
@@ -211,9 +213,16 @@ pub struct EdgeRuntime {
     cache_epoch: AtomicU64,
     rrl: RrlLimiter,
     upstream: UpstreamClient,
+    /// Bounds queries concurrently waiting on Unbound. It is deliberately smaller than the server's
+    /// packet-task limit, so a slow or attacked upstream can never occupy every task slot and
+    /// starve answers that need no upstream (cache hits, blocked domains, reverse zones, REFUSED).
+    upstream_slots: Semaphore,
     cache: L1Cache,
     telemetry: Arc<TelemetryRing>,
 }
+
+/// Default number of queries allowed to wait on Unbound at the same time.
+pub const DEFAULT_MAX_UPSTREAM_INFLIGHT: usize = 1024;
 
 impl EdgeRuntime {
     /// Creates a new [`EdgeRuntime`] with an initial compiled snapshot, upstream client,
@@ -230,9 +239,17 @@ impl EdgeRuntime {
             cache_epoch: AtomicU64::new(0),
             rrl,
             upstream,
+            upstream_slots: Semaphore::new(DEFAULT_MAX_UPSTREAM_INFLIGHT),
             cache,
             telemetry,
         }
+    }
+
+    /// Overrides how many queries may wait on Unbound concurrently.
+    #[must_use]
+    pub fn with_max_upstream_inflight(mut self, max: usize) -> Self {
+        self.upstream_slots = Semaphore::new(max);
+        self
     }
 
     /// Compiles a new snapshot off the hot path, atomically swaps it in, updates RRL config,
@@ -539,6 +556,24 @@ impl EdgeRuntime {
 
         // Step 8: Forward to Unbound (+ serve-stale fallback on upstream error/timeout)
         self.telemetry.inc_cache_miss();
+        // Never queue for an upstream slot: when Unbound is saturated, answer from stale cache or
+        // SERVFAIL right away instead of piling up tasks that would crowd out local answers.
+        let Ok(_upstream_permit) = self.upstream_slots.try_acquire() else {
+            return self.handle_upstream_failure(
+                &cache_key,
+                cacheable_query,
+                query,
+                req_id,
+                req_rd,
+                is_tcp,
+                udp_max,
+                client_ip,
+                &policy.group_name,
+                &norm_qname,
+                &qtype_str,
+                start,
+            );
+        };
         match self.upstream.forward(wire).await {
             Ok(resp_wire) => match Message::from_vec(&resp_wire) {
                 Ok(resp_msg) => {
@@ -1649,6 +1684,74 @@ mod tests {
         .unwrap();
         assert_eq!(blocked.metadata.response_code, ResponseCode::NXDomain);
 
+        up_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn exhausted_upstream_slots_fail_fast_without_affecting_local_answers() {
+        let (up_addr, up_calls, up_handle) =
+            spawn_mock_upstream(60, Ipv4Addr::new(1, 1, 1, 1)).await;
+        let meta = SnapshotMeta {
+            reverse_zones: vec![base_reverse_zone()],
+            subnet_policies: vec![SubnetPolicySpec {
+                cidr: "192.168.88.0/24".into(),
+                group_name: "pppoe".into(),
+                policy_profile: 1,
+                allow_recursion: true,
+                filtering_enabled: true,
+                block_action: BlockAction::BlockPageRedirect,
+                block_ipv4: Some("103.180.196.169".into()),
+                block_ipv6: None,
+                whitelist_domains: vec![],
+            }],
+            default_block_ipv4: Some("103.180.196.169".into()),
+            block_ttl: 60,
+            ..SnapshotMeta::default()
+        };
+        let mut rpz = SuffixTrieBuilder::new();
+        rpz.insert("judi.test", 1);
+        let compiled = CompiledSnapshot::from_parts(1, 1, meta, rpz).unwrap();
+        // Zero upstream slots == every slot is busy waiting on a slow Unbound.
+        let runtime = EdgeRuntime::new(
+            compiled,
+            UpstreamClient::new(up_addr, Duration::from_secs(2)),
+            L1Cache::new(1024, 60),
+            Arc::new(TelemetryRing::new(1024)),
+        )
+        .with_max_upstream_inflight(0);
+        let client: IpAddr = "192.168.88.50".parse().unwrap();
+
+        // A cache miss must not wait for an upstream slot: immediate SERVFAIL, upstream untouched.
+        let started = Instant::now();
+        let miss = runtime
+            .handle_packet(
+                &make_query_wire(1, "example.test.", RecordType::A),
+                client,
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert_eq!(
+            Message::from_vec(&miss).unwrap().metadata.response_code,
+            ResponseCode::ServFail
+        );
+        assert_eq!(up_calls.load(Ordering::SeqCst), 0);
+
+        // Blocked domains and reverse zones need no upstream and keep being answered.
+        let blocked = runtime
+            .handle_packet(
+                &make_query_wire(2, "judi.test.", RecordType::A),
+                client,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            Message::from_vec(&blocked).unwrap().answers.len(),
+            1,
+            "blocked domain still redirected to the block page"
+        );
         up_handle.abort();
     }
 

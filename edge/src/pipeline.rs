@@ -254,6 +254,36 @@ impl EdgeRuntime {
         Ok(result)
     }
 
+    /// Builds the truncated "slip" reply that lets a legitimate client behind a rate-limited
+    /// address retry over TCP. The packet is only parsed here, on the rare slip path; anything
+    /// that does not parse into a plain query with a question is dropped instead of answered.
+    fn rrl_slip_response(&self, wire: &[u8], client_ip: IpAddr, start: Instant) -> Option<Vec<u8>> {
+        let msg = Message::from_vec(wire).ok()?;
+        if msg.metadata.message_type != MessageType::Query || msg.metadata.op_code != OpCode::Query
+        {
+            return None;
+        }
+        let query = msg.queries.first()?;
+        let mut resp = Message::response(msg.metadata.id, OpCode::Query);
+        resp.metadata.truncation = true;
+        resp.metadata.recursion_desired = msg.metadata.recursion_desired;
+        resp.metadata.recursion_available = true;
+        resp.metadata.response_code = ResponseCode::NoError;
+        resp.add_query(query.clone());
+        self.record_telemetry(
+            client_ip,
+            "",
+            &normalize_domain_str(&query.name().to_ascii()),
+            &query.query_type().to_string(),
+            "NOERROR",
+            "rrl_slip",
+            "rrl",
+            start,
+            false,
+        );
+        resp.to_vec().ok()
+    }
+
     /// Executes the strict 9-step DNS packet pipeline.
     ///
     /// Returns `None` only when `wire` is shorter than 12 bytes, is a non-query DNS message,
@@ -272,6 +302,21 @@ impl EdgeRuntime {
 
         let raw_id = u16::from_be_bytes([wire[0], wire[1]]);
         let raw_rd = (wire[2] & 0x01) != 0;
+
+        // Step 2 (runs first): Ingress RRL / Anti-DDoS. It only needs the source address, so an
+        // over-limit client costs one token-bucket lookup instead of a full wire parse, and
+        // FORMERR/NOTIMP replies are rate limited like every other answer.
+        match self.rrl.check(client_ip, is_tcp, start) {
+            RrlDecision::Drop => {
+                self.telemetry.inc_rrl_drop();
+                return None;
+            }
+            RrlDecision::SlipTruncate => {
+                self.telemetry.inc_rrl_slip();
+                return self.rrl_slip_response(wire, client_ip, start);
+            }
+            RrlDecision::Allow => {}
+        }
 
         // Step 1: Wire Parse
         let msg = match Message::from_vec(wire) {
@@ -334,37 +379,6 @@ impl EdgeRuntime {
                 false,
             );
             return resp.to_vec().ok();
-        }
-
-        // Step 2: Ingress RRL / Anti-DDoS
-        let now = Instant::now();
-        match self.rrl.check(client_ip, is_tcp, now) {
-            RrlDecision::Drop => {
-                self.telemetry.inc_rrl_drop();
-                return None;
-            }
-            RrlDecision::SlipTruncate => {
-                self.telemetry.inc_rrl_slip();
-                let mut resp = Message::response(req_id, OpCode::Query);
-                resp.metadata.truncation = true;
-                resp.metadata.recursion_desired = req_rd;
-                resp.metadata.recursion_available = true;
-                resp.metadata.response_code = ResponseCode::NoError;
-                resp.add_query(query.clone());
-                self.record_telemetry(
-                    client_ip,
-                    "",
-                    &norm_qname,
-                    &qtype_str,
-                    "NOERROR",
-                    "rrl_slip",
-                    "rrl",
-                    start,
-                    false,
-                );
-                return resp.to_vec().ok();
-            }
-            RrlDecision::Allow => {}
         }
 
         let snap = self.snapshot.load_full();
@@ -506,7 +520,7 @@ impl EdgeRuntime {
             dnssec_ok,
         );
 
-        if cacheable_query && let Some(hit) = self.cache.get(&cache_key, now) {
+        if cacheable_query && let Some(hit) = self.cache.get(&cache_key, start) {
             self.telemetry.inc_cache_hit();
             let (out_wire, rcode_str) = rewrite_cached_wire(&hit.wire, req_id, hit.remaining_ttl);
             self.record_telemetry(
@@ -1639,6 +1653,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rrl_applies_before_parsing_so_over_limit_ip_gets_no_formerr_or_notimp() {
+        let (up_addr, _, up_handle) = spawn_mock_upstream(60, Ipv4Addr::new(1, 1, 1, 1)).await;
+        let meta = SnapshotMeta {
+            rrl: RrlConfig {
+                enabled: true,
+                per_ip_qps: 1,
+                per_prefix_qps: 0,
+                burst: 1,
+                slip_ratio: 0,
+                ipv4_prefix_len: 24,
+                ipv6_prefix_len: 56,
+            },
+            ..SnapshotMeta::default()
+        };
+        let compiled = CompiledSnapshot::from_parts(1, 1, meta, SuffixTrieBuilder::new()).unwrap();
+        let runtime = EdgeRuntime::new(
+            compiled,
+            UpstreamClient::new(up_addr, Duration::from_secs(1)),
+            L1Cache::new(1024, 60),
+            Arc::new(TelemetryRing::new(1024)),
+        );
+        let client: IpAddr = "203.0.113.9".parse().unwrap();
+        let malformed = [
+            0xAA, 0xBB, 0x01, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+
+        // The first packet spends the whole burst; it is answered (FORMERR) as before.
+        let first = runtime.handle_packet(&malformed, client, false).await;
+        assert!(
+            first.is_some(),
+            "first malformed packet is within the limit"
+        );
+
+        // Everything after that is over the limit: it must be dropped without being parsed or
+        // answered, otherwise a spoofed-source flood of junk is a reflection and CPU vector.
+        for _ in 0..5 {
+            assert!(
+                runtime
+                    .handle_packet(&malformed, client, false)
+                    .await
+                    .is_none(),
+                "over-limit malformed packet must be dropped, not answered with FORMERR"
+            );
+        }
+        let mut notimp = make_query_wire(7, "x.test.", RecordType::A);
+        notimp[2] |= 0x28; // opcode = 5 (UPDATE)
+        assert!(
+            runtime
+                .handle_packet(&notimp, client, false)
+                .await
+                .is_none(),
+            "over-limit non-query opcode must be dropped, not answered with NOTIMP"
+        );
+        assert_eq!(runtime.stats().counters.rrl_drops, 6);
+        up_handle.abort();
+    }
+
+    #[tokio::test]
     async fn rrl_drop_slip_truncate_and_wire_validation() {
         let (up_addr, _, up_handle) = spawn_mock_upstream(60, Ipv4Addr::new(1, 1, 1, 1)).await;
         let meta = SnapshotMeta {
@@ -1724,8 +1796,9 @@ mod tests {
         assert_eq!(stats.counters.rrl_drops, 1);
         assert_eq!(stats.counters.rrl_slips, 1);
 
-        // Malformed wire >= 12 bytes -> FORMERR
-        let fresh_client: IpAddr = "192.168.88.41".parse().unwrap();
+        // Malformed wire >= 12 bytes -> FORMERR. Parsing now happens after RRL, so use a client in
+        // a different /24 whose buckets are still full.
+        let fresh_client: IpAddr = "198.51.100.41".parse().unwrap();
         let bad_wire = [
             0xAA, 0xBB, 0x01, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         ];

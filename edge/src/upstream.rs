@@ -1,6 +1,7 @@
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -43,17 +44,55 @@ impl From<io::Error> for UpstreamError {
     }
 }
 
+/// Size of one UDP receive buffer: the largest possible DNS datagram.
+const UDP_RECV_BUF_LEN: usize = 65535;
+
+/// Idle receive buffers kept for reuse. Bounds retained memory (about 4 MiB) regardless of load
+/// spikes; buffers beyond this are simply dropped.
+const MAX_POOLED_BUFFERS: usize = 64;
+
 /// UDP + transparent `TC=1` TCP fallback client for local Unbound (`127.0.0.1:5353`).
 #[derive(Debug, Clone)]
 pub struct UpstreamClient {
     addr: SocketAddr,
     timeout: Duration,
+    /// Reusable 64 KiB receive buffers, shared by every clone of the client. Taking a buffer from
+    /// here avoids allocating and zeroing 64 KiB for every cache miss.
+    buffers: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 impl UpstreamClient {
     /// Creates an [`UpstreamClient`] targeting `addr` with per-phase timeout `timeout`.
     pub fn new(addr: SocketAddr, timeout: Duration) -> Self {
-        Self { addr, timeout }
+        Self {
+            addr,
+            timeout,
+            buffers: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Number of idle receive buffers currently pooled (for tests and diagnostics).
+    pub fn pooled_buffers(&self) -> usize {
+        self.buffers.lock().map(|b| b.len()).unwrap_or(0)
+    }
+
+    fn take_buffer(&self) -> Vec<u8> {
+        self.buffers
+            .lock()
+            .ok()
+            .and_then(|mut b| b.pop())
+            .unwrap_or_else(|| vec![0u8; UDP_RECV_BUF_LEN])
+    }
+
+    fn put_buffer(&self, buf: Vec<u8>) {
+        if buf.len() != UDP_RECV_BUF_LEN {
+            return;
+        }
+        if let Ok(mut pool) = self.buffers.lock()
+            && pool.len() < MAX_POOLED_BUFFERS
+        {
+            pool.push(buf);
+        }
     }
 
     /// Returns the configured upstream socket address.
@@ -82,18 +121,25 @@ impl UpstreamClient {
         sock.connect(self.addr).await?;
         sock.send(query_wire).await?;
 
-        let udp_resp = tokio::time::timeout(self.timeout, async {
-            let mut buf = vec![0u8; 65535];
+        // The buffer is owned here, outside the timed future, so it goes back to the pool on the
+        // success, error and timeout paths alike.
+        let mut buf = self.take_buffer();
+        let received = tokio::time::timeout(self.timeout, async {
             loop {
                 let n = sock.recv(&mut buf).await?;
                 if n >= 12 && buf[0] == req_id[0] && buf[1] == req_id[1] && (buf[2] & 0x80) != 0 {
-                    buf.truncate(n);
-                    return Ok::<Vec<u8>, UpstreamError>(buf);
+                    return Ok::<usize, UpstreamError>(n);
                 }
             }
         })
-        .await
-        .map_err(|_| UpstreamError::Timeout)??;
+        .await;
+        let udp_resp = match received {
+            Ok(Ok(n)) => Ok(buf[..n].to_vec()),
+            Ok(Err(err)) => Err(err),
+            Err(_) => Err(UpstreamError::Timeout),
+        };
+        self.put_buffer(buf);
+        let udp_resp = udp_resp?;
 
         // DNS header byte 2 bit 0x02 is the Truncation (TC) flag.
         if udp_resp[2] & 0x02 != 0 {
@@ -229,6 +275,72 @@ mod tests {
 
         udp_task.await.unwrap();
         tcp_task.await.unwrap();
+    }
+
+    fn sample_query(id: u16) -> Vec<u8> {
+        let mut query = Message::query();
+        query.metadata.id = id;
+        query.metadata.recursion_desired = true;
+        query.add_query(Query::query(
+            Name::from_ascii("example.com.").unwrap(),
+            RecordType::A,
+        ));
+        query.to_vec().unwrap()
+    }
+
+    #[tokio::test]
+    async fn sequential_queries_reuse_one_receive_buffer() {
+        let udp_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = udp_sock.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let udp_sock = std::sync::Arc::new(udp_sock);
+            for _ in 0..3 {
+                let mut buf = [0u8; 2048];
+                let (n, peer) = udp_sock.recv_from(&mut buf).await.unwrap();
+                let req = Message::from_vec(&buf[..n]).unwrap();
+                let mut resp = Message::response(req.metadata.id, OpCode::Query);
+                resp.add_query(req.queries[0].clone());
+                udp_sock
+                    .send_to(&resp.to_vec().unwrap(), peer)
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let client = UpstreamClient::new(addr, Duration::from_secs(2));
+        assert_eq!(client.pooled_buffers(), 0);
+        for id in 1..=3u16 {
+            let resp = client.forward(&sample_query(id)).await.unwrap();
+            assert_eq!(u16::from_be_bytes([resp[0], resp[1]]), id);
+            // A 64 KiB buffer must not be allocated and zeroed for every cache miss.
+            assert_eq!(client.pooled_buffers(), 1, "after query {id}");
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn timed_out_query_still_returns_its_buffer_and_pool_is_bounded() {
+        let udp_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = udp_sock.local_addr().unwrap();
+        let _silent = udp_sock; // never answers
+
+        let client = UpstreamClient::new(addr, Duration::from_millis(50));
+        let err = client.forward(&sample_query(7)).await.unwrap_err();
+        assert!(matches!(err, UpstreamError::Timeout));
+        assert_eq!(client.pooled_buffers(), 1);
+
+        // Many concurrent misses must not leave an unbounded number of idle buffers behind.
+        let mut tasks = Vec::new();
+        for id in 0..(MAX_POOLED_BUFFERS as u16 + 40) {
+            let c = client.clone();
+            tasks.push(tokio::spawn(async move {
+                let _ = c.forward(&sample_query(id)).await;
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap();
+        }
+        assert!(client.pooled_buffers() <= MAX_POOLED_BUFFERS);
     }
 
     #[tokio::test]

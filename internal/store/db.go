@@ -41,6 +41,41 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
+// connectionPragmas run on every new connection the driver opens. They belong in the DSN rather
+// than in a one-off db.Exec: database/sql may replace a connection at any time (for example after
+// a driver error), and a replacement would otherwise silently come up with foreign keys off and no
+// busy timeout.
+var connectionPragmas = []string{
+	"busy_timeout(5000)",
+	"foreign_keys(1)",
+	"journal_mode(WAL)",
+	"synchronous(NORMAL)",
+}
+
+// withConnectionPragmas appends the per-connection pragmas to a file-backed DSN. In-memory
+// databases are left untouched: each connection to them is a separate database anyway.
+func withConnectionPragmas(dbPath string) string {
+	if _, ok := fileBackedPath(dbPath); !ok {
+		return dbPath
+	}
+	sep := "?"
+	if strings.Contains(dbPath, "?") {
+		sep = "&"
+	}
+	var b strings.Builder
+	b.WriteString(dbPath)
+	for i, p := range connectionPragmas {
+		if i == 0 {
+			b.WriteString(sep)
+		} else {
+			b.WriteString("&")
+		}
+		b.WriteString("_pragma=")
+		b.WriteString(p)
+	}
+	return b.String()
+}
+
 // Open initializes the SQLite WAL database at dbPath and applies any pending embedded migrations.
 func Open(dbPath string) (*Store, error) {
 	if p, ok := fileBackedPath(dbPath); ok {
@@ -49,7 +84,7 @@ func Open(dbPath string) (*Store, error) {
 		}
 	}
 
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", withConnectionPragmas(dbPath))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %q: %w", dbPath, err)
 	}

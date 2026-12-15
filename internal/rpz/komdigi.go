@@ -39,6 +39,38 @@ const (
 	defaultSOATimeout         = 5 * time.Second
 )
 
+// maxXFRRecords bounds how many resource records one zone transfer may hold in memory. It is a
+// variable so tests can lower it.
+var maxXFRRecords = 12_000_000
+
+const (
+	// shrinkGuardMinDomains is the previous list size from which the shrink guard applies, so
+	// small lab zones and first syncs are not affected.
+	shrinkGuardMinDomains = 100
+	// maxShrinkFraction is the largest share of the previous list a single transfer may remove.
+	maxShrinkFraction = 0.5
+)
+
+// checkZoneShrink refuses to replace a populated blocklist with an empty zone or one that lost more
+// than half of its domains, unless the operator allowed it. The Komdigi list is a legal blocking
+// obligation: a faulty upstream or an on-path attacker returning a tiny zone must not silently
+// unblock everything.
+func checkZoneShrink(prevCount, newCount int, allow bool) error {
+	if prevCount == 0 {
+		return nil
+	}
+	if newCount == 0 {
+		return fmt.Errorf("rpz: refusing to replace %d domains with an empty zone", prevCount)
+	}
+	if allow || prevCount < shrinkGuardMinDomains {
+		return nil
+	}
+	if float64(newCount) < float64(prevCount)*(1-maxShrinkFraction) {
+		return fmt.Errorf("rpz: refusing to shrink the zone from %d to %d domains (set allow_large_shrink to accept)", prevCount, newCount)
+	}
+	return nil
+}
+
 // SyncMode defines how a node acquires the Komdigi RPZ domain bundle.
 type SyncMode string
 
@@ -56,6 +88,10 @@ type KomdigiConfig struct {
 	PrimaryServers      []string `json:"primary_servers"`
 	PollIntervalSeconds int      `json:"poll_interval_seconds"`
 	Mode                SyncMode `json:"mode"`
+	// AllowLargeShrink lets a transfer replace the blocklist with a much smaller one. Off by
+	// default: an empty or collapsed zone is far more likely to be a faulty or hostile upstream
+	// than a real delisting of most of the list.
+	AllowLargeShrink bool `json:"allow_large_shrink,omitempty"`
 }
 
 // DefaultKomdigiConfig returns the Ver. 260326 Komdigi RPZ default configuration.
@@ -80,6 +116,11 @@ type SyncResult struct {
 
 // KomdigiSyncer manages Komdigi RPZ AXFR/IXFR synchronization and atomic .list.zst storage.
 type KomdigiSyncer struct {
+	// syncMu serializes whole sync operations (SyncOnce, ApplyMirroredBundle) so they never
+	// overlap, including across the long network transfer.
+	syncMu sync.Mutex
+	// mu only guards the short local file and state sections, never network I/O, so readers such
+	// as LoadDomains (used by Sync Now) are not stuck behind a transfer.
 	mu         sync.Mutex
 	dataDir    string
 	selfNodeID string
@@ -270,40 +311,49 @@ func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncRe
 		return SyncResult{}, errors.New("rpz: no valid primary servers configured")
 	}
 
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	k.syncMu.Lock()
+	defer k.syncMu.Unlock()
 
-	var prevState store.KomdigiSyncState
-	if k.store != nil {
-		st, err := k.store.GetKomdigiSyncState(ctx, zone)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return SyncResult{}, err
-		}
-		if err == nil {
-			prevState = st
-		}
-	}
-
+	var (
+		prevState      store.KomdigiSyncState
+		prevDomains    []string
+		localSerial    uint32
+		hasLocalBundle bool
+	)
 	bundlePath := k.BundlePath(zone)
-	_, statErr := os.Stat(bundlePath)
-	hasLocalBundle := statErr == nil
-
-	var prevDomains []string
-	localSerial := prevState.SOASerial
-	if hasLocalBundle {
-		loadedDomains, loadedSerial, loadErr := k.loadDomainsLocked(zone)
-		if loadErr != nil {
-			// Corrupt local bundle: force a clean full AXFR recovery.
-			hasLocalBundle = false
-			localSerial = 0
-		} else {
-			prevDomains = loadedDomains
-			if loadedSerial > 0 {
-				localSerial = loadedSerial
+	if err := func() error {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if k.store != nil {
+			st, err := k.store.GetKomdigiSyncState(ctx, zone)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			if err == nil {
+				prevState = st
 			}
 		}
-	} else {
-		localSerial = 0
+		_, statErr := os.Stat(bundlePath)
+		hasLocalBundle = statErr == nil
+		localSerial = prevState.SOASerial
+		if hasLocalBundle {
+			loadedDomains, loadedSerial, loadErr := k.loadDomainsLocked(zone)
+			if loadErr != nil {
+				// Corrupt local bundle: force a clean full AXFR recovery.
+				hasLocalBundle = false
+				localSerial = 0
+			} else {
+				prevDomains = loadedDomains
+				if loadedSerial > 0 {
+					localSerial = loadedSerial
+				}
+			}
+		} else {
+			localSerial = 0
+		}
+		return nil
+	}(); err != nil {
+		return SyncResult{}, err
 	}
 
 	zoneFQDN := dns.Fqdn(zone)
@@ -314,6 +364,8 @@ func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncRe
 	}
 
 	if hasLocalBundle && localSerial > 0 && remoteSOA.Serial == localSerial {
+		k.mu.Lock()
+		defer k.mu.Unlock()
 		return k.persistNoopState(ctx, zone, bundlePath, prevState, localSerial, len(prevDomains))
 	}
 
@@ -346,8 +398,17 @@ func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncRe
 		k.recordError(ctx, zone, prevState, err)
 		return SyncResult{}, err
 	}
+	rrs = nil // the raw records are no longer needed; let them be collected before the write
+
+	// Only the local write and state update below need the file lock.
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	if transferMode == "noop" {
 		return k.persistNoopState(ctx, zone, bundlePath, prevState, localSerial, len(prevDomains))
+	}
+	if err := checkZoneShrink(len(prevDomains), len(domains), cfg.AllowLargeShrink); err != nil {
+		k.recordError(ctx, zone, prevState, err)
+		return SyncResult{}, err
 	}
 
 	bundleSHA, err := writeBundleAtomic(bundlePath, newSerial, domains)
@@ -406,6 +467,8 @@ func (k *KomdigiSyncer) ApplyMirroredBundle(
 		return SyncResult{}, fmt.Errorf("rpz: invalid expectedSHA256: %w", err)
 	}
 
+	k.syncMu.Lock()
+	defer k.syncMu.Unlock()
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
@@ -681,6 +744,8 @@ func transferZone(ctx context.Context, server, zoneFQDN string, useIXFR bool, pr
 	}
 
 	dnsConn := &dns.Conn{Conn: rawConn}
+	// The connection is ours: close it on every path, including normal completion.
+	defer func() { _ = dnsConn.Close() }()
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -718,10 +783,25 @@ func transferZone(ctx context.Context, server, zoneFQDN string, useIXFR bool, pr
 		return nil, fmt.Errorf("xfr start %s: %w", server, err)
 	}
 
+	// abandon stops reading early. The miekg producer goroutine blocks on the unbuffered channel
+	// until it is drained, so close the connection (which makes its read fail) and drain it.
+	abandon := func() {
+		_ = dnsConn.Close()
+		go func() {
+			for range envCh {
+			}
+		}()
+	}
+
 	var rrs []dns.RR
 	for env := range envCh {
 		if env.Error != nil {
+			abandon()
 			return nil, fmt.Errorf("xfr stream %s: %w", server, env.Error)
+		}
+		if len(rrs)+len(env.RR) > maxXFRRecords {
+			abandon()
+			return nil, fmt.Errorf("xfr %s: zone exceeds the record limit (%d)", server, maxXFRRecords)
 		}
 		rrs = append(rrs, env.RR...)
 	}

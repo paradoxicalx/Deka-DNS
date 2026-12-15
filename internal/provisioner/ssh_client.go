@@ -23,20 +23,48 @@ const (
 	cancelWaitGrace       = 2 * time.Second
 )
 
+// maxRemoteOutputBytes caps how much stdout or stderr of a remote command is kept in memory.
+// The remote host is not trusted to stay quiet: a runaway or hostile command must not be able to
+// grow the control plane's memory without bound.
+const maxRemoteOutputBytes = 1 << 20
+
 type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int // 0 means maxRemoteOutputBytes
+	truncated bool
 }
 
+// Write stores up to the cap and silently drops the rest. It always reports the full length as
+// written so the remote command is never blocked or failed by the cap.
 func (b *syncBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.buf.Write(p)
+	limit := b.limit
+	if limit <= 0 {
+		limit = maxRemoteOutputBytes
+	}
+	if room := limit - b.buf.Len(); room > 0 {
+		keep := p
+		if len(keep) > room {
+			keep = keep[:room]
+		}
+		b.buf.Write(keep)
+		if len(keep) < len(p) {
+			b.truncated = true
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
+	return len(p), nil
 }
 
 func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.truncated {
+		return b.buf.String() + "\n[output truncated]"
+	}
 	return b.buf.String()
 }
 
@@ -330,6 +358,9 @@ func (s *SSHSession) uploadReader(ctx context.Context, remotePath string, r io.R
 
 // DownloadFile reads up to maxBytes from remotePath over SFTP.
 func (s *SSHSession) DownloadFile(ctx context.Context, remotePath string, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		return nil, errors.New("provisioner: maxBytes must be positive")
+	}
 	if s == nil || s.sftp == nil {
 		return nil, errors.New("provisioner: sftp client is closed")
 	}
@@ -346,21 +377,12 @@ func (s *SSHSession) DownloadFile(ctx context.Context, remotePath string, maxByt
 	}
 	defer f.Close()
 
-	if maxBytes > 0 {
-		limited := io.LimitReader(f, maxBytes+1)
-		data, err := io.ReadAll(limited)
-		if err != nil {
-			return nil, fmt.Errorf("sftp read %q: %w", remotePath, err)
-		}
-		if int64(len(data)) > maxBytes {
-			return nil, fmt.Errorf("remote file %q exceeds max size %d bytes", remotePath, maxBytes)
-		}
-		return data, nil
-	}
-
-	data, err := io.ReadAll(f)
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("sftp read %q: %w", remotePath, err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("remote file %q exceeds max size %d bytes", remotePath, maxBytes)
 	}
 	return data, nil
 }

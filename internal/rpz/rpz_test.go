@@ -117,9 +117,23 @@ type mockRPZServer struct {
 	tcpListener    net.Listener
 	udpConn        net.PacketConn
 	tcpServer      *dns.Server
+	xfrGate        chan struct{}
+}
+
+func (m *mockRPZServer) setXfrGate(g chan struct{}) {
+	m.mu.Lock()
+	m.xfrGate = g
+	m.mu.Unlock()
 }
 
 func startMockRPZServer(t *testing.T) *mockRPZServer {
+	t.Helper()
+	return startMockRPZServerWith(t, nil)
+}
+
+// startMockRPZServerWith starts the mock; wrap, when set, decorates the TCP listener so tests can
+// observe the server side of each connection.
+func startMockRPZServerWith(t *testing.T, wrap func(net.Listener) net.Listener) *mockRPZServer {
 	t.Helper()
 
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
@@ -138,6 +152,9 @@ func startMockRPZServer(t *testing.T) *mockRPZServer {
 		tcpAddr:     addr,
 		udpConn:     pc,
 		tcpListener: ln,
+	}
+	if wrap != nil {
+		ln = wrap(ln)
 	}
 
 	mux := dns.NewServeMux()
@@ -224,6 +241,7 @@ func (m *mockRPZServer) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 	dels := append([]string(nil), m.ixfrDeletes...)
 	adds := append([]string(nil), m.ixfrAdds...)
 	soaDelay := m.soaDelay
+	gate := m.xfrGate
 	m.mu.Unlock()
 
 	if q.Qtype == dns.TypeSOA {
@@ -253,6 +271,9 @@ func (m *mockRPZServer) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 	}
 
 	m.xfrCount.Add(1)
+	if gate != nil {
+		<-gate
+	}
 
 	if mode == "drop_mid_transfer" {
 		// Send opening SOA + 1 record, then close the TCP connection abruptly without closing SOA.

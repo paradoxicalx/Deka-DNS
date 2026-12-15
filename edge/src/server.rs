@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::io;
-use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::Duration;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -22,6 +23,112 @@ const MAX_TCP_CONNECTIONS: usize = 1024;
 /// Idle read timeout per DNS-over-TCP query frame.
 const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Default cap on simultaneous TCP connections from one source IP. Generous enough for a CPE or
+/// a small NAT, small enough that one host cannot occupy the global slots.
+const DEFAULT_MAX_TCP_PER_IP: usize = 32;
+
+/// Default total lifetime of one DNS-over-TCP connection. The idle timeout alone lets a client
+/// that sends one query every few seconds hold a slot forever.
+const DEFAULT_MAX_TCP_LIFETIME: Duration = Duration::from_secs(60);
+
+/// Default number of queries served on one TCP connection before it is closed.
+const DEFAULT_MAX_TCP_QUERIES: usize = 256;
+
+/// How often the UDP loop reports dropped packets (one log line per interval, not per packet).
+const DROP_LOG_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Per-connection limits for the DNS-over-TCP listener.
+#[derive(Debug, Clone, Copy)]
+pub struct TcpLimits {
+    /// Simultaneous connections accepted from one source IP.
+    pub max_per_ip: usize,
+    /// Wall-clock lifetime of a connection, regardless of activity.
+    pub max_lifetime: Duration,
+    /// Queries served on one connection.
+    pub max_queries: usize,
+}
+
+impl Default for TcpLimits {
+    fn default() -> Self {
+        Self {
+            max_per_ip: DEFAULT_MAX_TCP_PER_IP,
+            max_lifetime: DEFAULT_MAX_TCP_LIFETIME,
+            max_queries: DEFAULT_MAX_TCP_QUERIES,
+        }
+    }
+}
+
+/// Counts live TCP connections per source IP; a guard releases the slot when dropped.
+#[derive(Debug, Default)]
+struct PerIpConnections {
+    counts: Mutex<HashMap<IpAddr, usize>>,
+}
+
+struct PerIpGuard {
+    registry: Arc<PerIpConnections>,
+    ip: IpAddr,
+}
+
+impl PerIpConnections {
+    fn try_acquire(self: &Arc<Self>, ip: IpAddr, max: usize) -> Option<PerIpGuard> {
+        let mut counts = self.counts.lock().ok()?;
+        let n = counts.entry(ip).or_insert(0);
+        if *n >= max {
+            return None;
+        }
+        *n += 1;
+        Some(PerIpGuard {
+            registry: Arc::clone(self),
+            ip,
+        })
+    }
+}
+
+impl Drop for PerIpGuard {
+    fn drop(&mut self) {
+        if let Ok(mut counts) = self.registry.counts.lock()
+            && let Some(n) = counts.get_mut(&self.ip)
+        {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                counts.remove(&self.ip);
+            }
+        }
+    }
+}
+
+/// Collapses per-packet drop warnings into one line per interval so a flood cannot also flood the
+/// logs (and spend CPU formatting them).
+#[derive(Debug)]
+struct DropLogThrottle {
+    interval: Duration,
+    last_report: Instant,
+    dropped: u64,
+}
+
+impl DropLogThrottle {
+    fn new(interval: Duration, now: Instant) -> Self {
+        Self {
+            interval,
+            last_report: now,
+            dropped: 0,
+        }
+    }
+
+    /// Records one drop. Returns `Some(count)` when a report is due, `None` otherwise.
+    fn record(&mut self, now: Instant) -> Option<u64> {
+        self.dropped += 1;
+        if now.duration_since(self.last_report) >= self.interval {
+            let count = self.dropped;
+            self.dropped = 0;
+            self.last_report = now;
+            Some(count)
+        } else {
+            None
+        }
+    }
+}
+
 /// Maximum time to wait for active UDP/TCP tasks to drain during graceful shutdown.
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -33,6 +140,7 @@ pub struct DnsServer {
     udp_addr: SocketAddr,
     tcp_addr: SocketAddr,
     runtime: Arc<EdgeRuntime>,
+    tcp_limits: TcpLimits,
 }
 
 impl DnsServer {
@@ -53,7 +161,15 @@ impl DnsServer {
             udp_addr,
             tcp_addr,
             runtime,
+            tcp_limits: TcpLimits::default(),
         })
+    }
+
+    /// Overrides the per-connection TCP limits.
+    #[must_use]
+    pub fn with_tcp_limits(mut self, limits: TcpLimits) -> Self {
+        self.tcp_limits = limits;
+        self
     }
 
     /// Returns the bound local UDP socket address.
@@ -74,10 +190,11 @@ impl DnsServer {
             udp_addr: _,
             tcp_addr: _,
             runtime,
+            tcp_limits,
         } = self;
 
         let udp_loop = run_udp_loop(udp_socket, Arc::clone(&runtime), shutdown.clone());
-        let tcp_loop = run_tcp_loop(tcp_listener, runtime, shutdown);
+        let tcp_loop = run_tcp_loop(tcp_listener, runtime, shutdown, tcp_limits);
         tokio::join!(udp_loop, tcp_loop);
     }
 }
@@ -90,6 +207,7 @@ async fn run_udp_loop(
     let sem = Arc::new(Semaphore::new(MAX_UDP_INFLIGHT));
     let mut tasks = JoinSet::new();
     let mut buf = vec![0u8; UDP_BUFFER_SIZE];
+    let mut drop_log = DropLogThrottle::new(DROP_LOG_INTERVAL, Instant::now());
 
     loop {
         tokio::select! {
@@ -115,7 +233,11 @@ async fn run_udp_loop(
                             });
                         }
                         Err(_) => {
-                            tracing::warn!("udp inflight task limit reached; dropping packet from {peer}");
+                            if let Some(count) = drop_log.record(Instant::now()) {
+                                tracing::warn!(
+                                    "udp inflight task limit reached; dropped {count} packet(s) in the last interval (latest from {peer})"
+                                );
+                            }
                         }
                     },
                     Err(err) => {
@@ -139,8 +261,10 @@ async fn run_tcp_loop(
     tcp_listener: TcpListener,
     runtime: Arc<EdgeRuntime>,
     mut shutdown: watch::Receiver<bool>,
+    limits: TcpLimits,
 ) {
     let sem = Arc::new(Semaphore::new(MAX_TCP_CONNECTIONS));
+    let per_ip = Arc::new(PerIpConnections::default());
     let mut tasks = JoinSet::new();
 
     loop {
@@ -154,11 +278,23 @@ async fn run_tcp_loop(
                 match accept_res {
                     Ok((stream, peer)) => match sem.clone().try_acquire_owned() {
                         Ok(permit) => {
+                            let Some(ip_guard) = per_ip.try_acquire(peer.ip(), limits.max_per_ip) else {
+                                tracing::debug!("tcp per-source limit reached; rejecting {peer}");
+                                drop(stream);
+                                continue;
+                            };
                             let rt = Arc::clone(&runtime);
                             let conn_shutdown = shutdown.clone();
                             tasks.spawn(async move {
                                 let _permit = permit;
-                                handle_tcp_connection(stream, peer, rt, conn_shutdown).await;
+                                let _ip_guard = ip_guard;
+                                // The lifetime cap covers the whole connection; dropping the
+                                // future closes the socket.
+                                let _ = tokio::time::timeout(
+                                    limits.max_lifetime,
+                                    handle_tcp_connection(stream, peer, rt, conn_shutdown, limits.max_queries),
+                                )
+                                .await;
                             });
                         }
                         Err(_) => {
@@ -188,10 +324,11 @@ async fn handle_tcp_connection(
     peer: SocketAddr,
     runtime: Arc<EdgeRuntime>,
     mut shutdown: watch::Receiver<bool>,
+    max_queries: usize,
 ) {
     let _ = stream.set_nodelay(true);
 
-    loop {
+    for _ in 0..max_queries {
         let mut len_buf = [0u8; 2];
         let read_len = tokio::select! {
             biased;
@@ -318,5 +455,141 @@ mod tests {
 
         let _ = shutdown_tx.send(true);
         handle.await.unwrap();
+    }
+
+    fn sample_query_frame(id: u16) -> Vec<u8> {
+        use hickory_proto::op::{Message, Query};
+        use hickory_proto::rr::{Name, RecordType};
+        let mut m = Message::query();
+        m.metadata.id = id;
+        m.metadata.recursion_desired = true;
+        m.add_query(Query::query(
+            Name::from_ascii("example.com.").unwrap(),
+            RecordType::A,
+        ));
+        let wire = m.to_vec().unwrap();
+        let mut frame = (wire.len() as u16).to_be_bytes().to_vec();
+        frame.extend_from_slice(&wire);
+        frame
+    }
+
+    async fn start_server(
+        limits: TcpLimits,
+    ) -> (SocketAddr, watch::Sender<bool>, tokio::task::JoinHandle<()>) {
+        let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let server = DnsServer::bind(bind_addr, bind_addr, make_empty_runtime())
+            .await
+            .unwrap()
+            .with_tcp_limits(limits);
+        let tcp_addr = server.tcp_local_addr();
+        let (tx, rx) = watch::channel(false);
+        (tcp_addr, tx, tokio::spawn(server.serve(rx)))
+    }
+
+    async fn is_closed_by_server(stream: &mut TcpStream) -> bool {
+        let mut buf = [0u8; 1];
+        matches!(
+            tokio::time::timeout(Duration::from_millis(500), stream.read(&mut buf)).await,
+            Ok(Ok(0)) | Ok(Err(_))
+        )
+    }
+
+    #[tokio::test]
+    async fn tcp_connections_per_source_ip_are_capped() {
+        let (addr, shutdown, handle) = start_server(TcpLimits {
+            max_per_ip: 2,
+            ..TcpLimits::default()
+        })
+        .await;
+
+        let mut a = TcpStream::connect(addr).await.unwrap();
+        let mut b = TcpStream::connect(addr).await.unwrap();
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        assert!(
+            is_closed_by_server(&mut c).await,
+            "third connection from one IP must be refused"
+        );
+        assert!(
+            !is_closed_by_server(&mut a).await,
+            "existing connections stay open"
+        );
+
+        // Releasing a slot lets the same source connect again.
+        drop(b.shutdown().await);
+        drop(b);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut d = TcpStream::connect(addr).await.unwrap();
+        assert!(
+            !is_closed_by_server(&mut d).await,
+            "a freed slot must be reusable"
+        );
+
+        let _ = shutdown.send(true);
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn tcp_connection_is_closed_after_its_query_budget() {
+        let (addr, shutdown, handle) = start_server(TcpLimits {
+            max_queries: 2,
+            ..TcpLimits::default()
+        })
+        .await;
+
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        for id in 1..=2u16 {
+            s.write_all(&sample_query_frame(id)).await.unwrap();
+            let mut len = [0u8; 2];
+            tokio::time::timeout(Duration::from_secs(2), s.read_exact(&mut len))
+                .await
+                .expect("response in time")
+                .expect("response length");
+            let mut body = vec![0u8; usize::from(u16::from_be_bytes(len))];
+            s.read_exact(&mut body).await.unwrap();
+        }
+        assert!(
+            is_closed_by_server(&mut s).await,
+            "the connection must close after max_queries"
+        );
+
+        let _ = shutdown.send(true);
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn tcp_connection_lifetime_is_bounded_even_when_idle_timeout_is_longer() {
+        let (addr, shutdown, handle) = start_server(TcpLimits {
+            max_lifetime: Duration::from_millis(300),
+            ..TcpLimits::default()
+        })
+        .await;
+
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let started = std::time::Instant::now();
+        let mut buf = [0u8; 1];
+        let res = tokio::time::timeout(Duration::from_secs(3), s.read(&mut buf)).await;
+        assert!(
+            matches!(res, Ok(Ok(0)) | Ok(Err(_))),
+            "connection must be closed by the server"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "closed by lifetime, not the 10s idle timeout"
+        );
+
+        let _ = shutdown.send(true);
+        handle.await.unwrap();
+    }
+
+    #[test]
+    fn drop_log_throttle_reports_once_per_interval_with_the_count() {
+        let t0 = std::time::Instant::now();
+        let mut throttle = DropLogThrottle::new(Duration::from_secs(1), t0);
+        assert_eq!(throttle.record(t0 + Duration::from_millis(10)), None);
+        assert_eq!(throttle.record(t0 + Duration::from_millis(500)), None);
+        assert_eq!(throttle.record(t0 + Duration::from_millis(1200)), Some(3));
+        // The counter restarts after a report.
+        assert_eq!(throttle.record(t0 + Duration::from_millis(1300)), None);
+        assert_eq!(throttle.record(t0 + Duration::from_millis(2300)), Some(2));
     }
 }

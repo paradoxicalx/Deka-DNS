@@ -539,7 +539,8 @@ impl EdgeRuntime {
 
         if cacheable_query && let Some(hit) = self.cache.get(&cache_key, start) {
             self.telemetry.inc_cache_hit();
-            let (out_wire, rcode_str) = rewrite_cached_wire(&hit.wire, req_id, hit.remaining_ttl);
+            let (out_wire, rcode_str) =
+                rewrite_cached_wire(&hit.wire, req_id, hit.remaining_ttl, msg.edns.is_some());
             self.record_telemetry(
                 client_ip,
                 &policy.group_name,
@@ -567,6 +568,7 @@ impl EdgeRuntime {
                 req_rd,
                 is_tcp,
                 udp_max,
+                msg.edns.is_some(),
                 client_ip,
                 &policy.group_name,
                 &norm_qname,
@@ -629,6 +631,7 @@ impl EdgeRuntime {
                     req_rd,
                     is_tcp,
                     udp_max,
+                    msg.edns.is_some(),
                     client_ip,
                     &policy.group_name,
                     &norm_qname,
@@ -644,6 +647,7 @@ impl EdgeRuntime {
                 req_rd,
                 is_tcp,
                 udp_max,
+                msg.edns.is_some(),
                 client_ip,
                 &policy.group_name,
                 &norm_qname,
@@ -663,6 +667,7 @@ impl EdgeRuntime {
         req_rd: bool,
         is_tcp: bool,
         udp_max: usize,
+        client_has_edns: bool,
         client_ip: IpAddr,
         subnet_group: &str,
         norm_qname: &str,
@@ -671,7 +676,7 @@ impl EdgeRuntime {
     ) -> Option<Vec<u8>> {
         if cacheable_query && let Some(stale) = self.cache.get_stale(cache_key, Instant::now()) {
             let (out_wire, rcode_str) =
-                rewrite_cached_wire(&stale.wire, req_id, SERVE_STALE_TTL_SECS);
+                rewrite_cached_wire(&stale.wire, req_id, SERVE_STALE_TTL_SECS, client_has_edns);
             self.record_telemetry(
                 client_ip,
                 subnet_group,
@@ -968,9 +973,29 @@ fn synthesize_block_response(
     resp
 }
 
-fn rewrite_cached_wire(wire: &[u8], req_id: u16, ttl: u32) -> (Vec<u8>, String) {
+/// Rewrites a cached upstream answer for one client. The cache is keyed by DO bit only, so the
+/// stored wire may have been produced for an EDNS client; `client_has_edns` decides whether the
+/// answer carries an OPT record (RFC 6891: a responder must not send OPT to a client that did not
+/// send one).
+/// UDP payload size advertised in an OPT record the edge adds itself (DNS flag day 2020 value).
+const UDP_PAYLOAD_ADVERTISED: u16 = 1232;
+
+fn rewrite_cached_wire(
+    wire: &[u8],
+    req_id: u16,
+    ttl: u32,
+    client_has_edns: bool,
+) -> (Vec<u8>, String) {
     if let Ok(mut msg) = Message::from_vec(wire) {
         msg.metadata.id = req_id;
+        if !client_has_edns {
+            msg.edns = None;
+        } else if msg.edns.is_none() {
+            // The entry was cached for a non-EDNS client; an EDNS client expects an OPT back.
+            let mut edns = hickory_proto::op::Edns::new();
+            edns.set_max_payload(UDP_PAYLOAD_ADVERTISED);
+            msg.edns = Some(edns);
+        }
         for rec in msg
             .answers
             .iter_mut()
@@ -2390,5 +2415,103 @@ mod tests {
         );
 
         up_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn cached_answer_carries_opt_only_for_clients_that_sent_edns() {
+        use tokio::net::UdpSocket;
+
+        let udp_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = udp_sock.local_addr().unwrap();
+        let upstream_calls = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&upstream_calls);
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            loop {
+                let Ok((n, peer)) = udp_sock.recv_from(&mut buf).await else {
+                    return;
+                };
+                calls.fetch_add(1, Ordering::SeqCst);
+                let req = Message::from_vec(&buf[..n]).unwrap();
+                let mut resp = Message::response(req.metadata.id, OpCode::Query);
+                resp.metadata.recursion_desired = true;
+                resp.metadata.recursion_available = true;
+                resp.add_query(req.queries[0].clone());
+                resp.add_answer(Record::from_rdata(
+                    req.queries[0].name().clone(),
+                    120,
+                    RData::A(A(Ipv4Addr::new(10, 1, 2, 3))),
+                ));
+                // Unbound answers an EDNS query with an OPT record.
+                if req.edns.is_some() {
+                    let mut edns = hickory_proto::op::Edns::new();
+                    edns.set_max_payload(1232);
+                    resp.edns = Some(edns);
+                }
+                udp_sock
+                    .send_to(&resp.to_vec().unwrap(), peer)
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let compiled =
+            CompiledSnapshot::from_parts(1, 1, policy_meta(), SuffixTrieBuilder::new()).unwrap();
+        let runtime = EdgeRuntime::new(
+            compiled,
+            UpstreamClient::new(addr, Duration::from_secs(2)),
+            L1Cache::new(1024, 60),
+            Arc::new(TelemetryRing::new(1024)),
+        );
+        let client: IpAddr = "192.168.88.10".parse().unwrap();
+
+        let edns_query = |id: u16| {
+            let mut q = Message::query();
+            q.metadata.id = id;
+            q.metadata.recursion_desired = true;
+            q.add_query(Query::query(
+                Name::from_ascii("opt.example.").unwrap(),
+                RecordType::A,
+            ));
+            let mut edns = hickory_proto::op::Edns::new();
+            edns.set_max_payload(1232);
+            q.edns = Some(edns);
+            q.to_vec().unwrap()
+        };
+
+        // 1. An EDNS client (DO=0) fills the cache with an OPT-bearing answer.
+        let first = runtime
+            .handle_packet(&edns_query(1), client, false)
+            .await
+            .unwrap();
+        assert!(Message::from_vec(&first).unwrap().edns.is_some());
+
+        // 2. A client without EDNS must not receive an OPT record (RFC 6891 section 6.1.1).
+        let plain = runtime
+            .handle_packet(
+                &make_query_wire(2, "opt.example.", RecordType::A),
+                client,
+                false,
+            )
+            .await
+            .unwrap();
+        let plain_msg = Message::from_vec(&plain).unwrap();
+        assert_eq!(plain_msg.answers.len(), 1);
+        assert!(
+            plain_msg.edns.is_none(),
+            "a non-EDNS client was served an OPT record from the cache"
+        );
+
+        // 3. An EDNS client served from the cache still gets its OPT record.
+        let again = runtime
+            .handle_packet(&edns_query(3), client, false)
+            .await
+            .unwrap();
+        assert!(Message::from_vec(&again).unwrap().edns.is_some());
+        assert_eq!(
+            upstream_calls.load(Ordering::SeqCst),
+            1,
+            "answers 2 and 3 must be cache hits"
+        );
     }
 }

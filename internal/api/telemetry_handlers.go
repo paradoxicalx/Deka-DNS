@@ -354,7 +354,7 @@ func (s *Server) handleClusterTelemetryDomains(w http.ResponseWriter, r *http.Re
 	peerQuery.Set("limit", strconv.Itoa(fetchLimit))
 	peerQuery.Set("offset", "0")
 
-	perNode, unreachable := fanoutPeers(ctx, s, peers, func(peerCtx context.Context, p store.Peer) ([]store.DomainHourlyStat, error) {
+	perNode, unreachable := fanoutPeersWithTimeout(ctx, clusterFetchBudget(s.peerTimeout, fetchLimit), peers, func(peerCtx context.Context, p store.Peer) ([]store.DomainHourlyStat, error) {
 		if p.NodeID == s.mgr.SelfID() {
 			if fetchLimit > maxTelemetryLimit {
 				return s.fetchLocalDomainsChunked(peerCtx, fromTS, toTS, search, onlyBlocked, fetchLimit)
@@ -462,7 +462,7 @@ func (s *Server) handleClusterTelemetryQueries(w http.ResponseWriter, r *http.Re
 	localFilter.Offset = 0
 
 	peerQuery := buildTelemetryFilterQuery(localFilter)
-	perNode, unreachable := fanoutPeers(ctx, s, peers, func(peerCtx context.Context, p store.Peer) (LocalQueriesResponse, error) {
+	perNode, unreachable := fanoutPeersWithTimeout(ctx, clusterFetchBudget(s.peerTimeout, fetchLimit), peers, func(peerCtx context.Context, p store.Peer) (LocalQueriesResponse, error) {
 		if p.NodeID == s.mgr.SelfID() {
 			rows, total, err := s.store.QueryRawEvents(peerCtx, localFilter)
 			if err != nil {
@@ -999,6 +999,19 @@ func (s *Server) callPeerJSONWithLimit(
 		}
 	}
 	return nil
+}
+
+// clusterFetchBudget returns the per-peer time budget for a paginated cluster read. Pages deeper
+// than maxTelemetryLimit are pulled from each peer in sequential exportChunkSize requests, so a
+// single peerTimeout would drop a perfectly healthy peer (and silently shrink Total) as soon as
+// the page needs more than one round trip. The budget grows with the number of chunks and is
+// capped at the export budget.
+func clusterFetchBudget(peerTimeout time.Duration, fetchLimit int) time.Duration {
+	if fetchLimit <= maxTelemetryLimit {
+		return peerTimeout
+	}
+	chunks := (fetchLimit + exportChunkSize - 1) / exportChunkSize
+	return min(peerTimeout*time.Duration(chunks), max(peerTimeout*10, 30*time.Second))
 }
 
 func fanoutPeers[T any](

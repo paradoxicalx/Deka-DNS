@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -98,6 +99,14 @@ func checkWebSocketOrigin(r *http.Request) bool {
 	return strings.EqualFold(u.Host, r.Host)
 }
 
+const (
+	wsPingMaxMessageBytes = 4096
+	wsPingIdleTimeout     = 2 * time.Minute
+
+	maxJoinTokenTTLSeconds = 7 * 24 * 3600
+	maxJoinTokenUses       = 100
+)
+
 var wsPingUpgrader = websocket.Upgrader{
 	CheckOrigin: func(r *http.Request) bool {
 		if isPeerMTLS(r) {
@@ -114,8 +123,12 @@ func (s *Server) handleLocalWSPing(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 
+	// A ping is a few bytes. Bound the message size and the time a silent connection may live so a
+	// client cannot pin memory or an idle connection indefinitely.
+	conn.SetReadLimit(wsPingMaxMessageBytes)
 	prefix := s.mgr.SelfID() + ":"
 	for {
+		_ = conn.SetReadDeadline(time.Now().Add(wsPingIdleTimeout))
 		msgType, msg, err := conn.ReadMessage()
 		if err != nil {
 			return
@@ -319,11 +332,38 @@ func (s *Server) handleListPolicies(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, policies)
 }
 
+var policyKeyPattern = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
+
 func (s *Server) handlePutPolicy(w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimSpace(r.PathValue("key"))
 	if key == "" {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "policy key is required")
 		return
+	}
+	if !policyKeyPattern.MatchString(key) {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "policy key must be 1-64 characters of a-z, 0-9 and _")
+		return
+	}
+	if !syncer.IsKnownPolicyKey(key) {
+		// Free-form keys replicate to every node, so their number is bounded.
+		existing, err := s.store.ListClusterPolicies(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+			return
+		}
+		custom, found := 0, false
+		for _, p := range existing {
+			if p.Key == key {
+				found = true
+			}
+			if !syncer.IsKnownPolicyKey(p.Key) {
+				custom++
+			}
+		}
+		if !found && custom >= maxCustomPolicies {
+			writeError(w, http.StatusConflict, "POLICY_LIMIT", fmt.Sprintf("at most %d custom policies are allowed", maxCustomPolicies))
+			return
+		}
 	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
@@ -379,6 +419,11 @@ func (s *Server) handleCreateJoinToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TTLSeconds < 0 || req.MaxUses < 0 {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "ttl_seconds and max_uses must be non-negative")
+		return
+	}
+	if req.TTLSeconds > maxJoinTokenTTLSeconds || req.MaxUses > maxJoinTokenUses {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", fmt.Sprintf(
+			"ttl_seconds must be at most %d and max_uses at most %d", maxJoinTokenTTLSeconds, maxJoinTokenUses))
 		return
 	}
 	if req.TTLSeconds == 0 {

@@ -28,6 +28,9 @@ import (
 const (
 	defaultPeerTimeout = 3 * time.Second
 	maxJSONBodyBytes   = 1 << 20
+	// maxCustomPolicies bounds free-form policy keys (anything outside the keys Sync compiles),
+	// which replicate to every node through gossip.
+	maxCustomPolicies  = 64
 	maxJoinBodyBytes   = 4 << 20
 	maxGossipBodyBytes = 32 << 20
 )

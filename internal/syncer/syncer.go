@@ -626,6 +626,18 @@ func applyPolicyPayload(out *compiledPolicyInput, key, payloadJSON string) error
 
 // ValidatePolicyPayload reports whether payloadJSON would be accepted by Sync for key. Call it
 // before persisting a policy so one malformed payload cannot make Sync fail on every node.
+// IsKnownPolicyKey reports whether key is one of the policies Sync compiles into node state.
+// Any other key is free-form data that is only stored and replicated.
+func IsKnownPolicyKey(key string) bool {
+	switch key {
+	case KeyRRL, KeyReverseZones, KeySubnetPolicies, KeyLocalOverrides, KeyWhitelist,
+		KeyCustomBlocklist, KeyKomdigiConfig, KeyBlockPageConfig, KeyUnboundConfig,
+		KeyTelemetryConfig, KeyAlertRules, KeyWebhooks:
+		return true
+	}
+	return false
+}
+
 func ValidatePolicyPayload(key, payloadJSON string) error {
 	scratch := compiledPolicyInput{
 		meta:       edge.SnapshotMeta{BlockTTL: defaultBlockTTL},

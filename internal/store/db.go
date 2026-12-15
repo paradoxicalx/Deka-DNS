@@ -19,6 +19,14 @@ import (
 
 const lamportMetaKey = "lamport_clock"
 
+// maxLamportValue bounds any Lamport value accepted from a peer. Real clocks count writes, so they
+// stay tiny; a value near MaxInt64 can only come from a buggy or hostile peer and would wrap the
+// local clock negative.
+const maxLamportValue int64 = 1 << 60
+
+// ErrLamportOutOfRange is returned for a remote Lamport value above maxLamportValue.
+var ErrLamportOutOfRange = errors.New("store: lamport value out of range")
+
 var (
 	// ErrNotFound indicates a requested record does not exist.
 	ErrNotFound = sql.ErrNoRows
@@ -243,8 +251,14 @@ func bumpLamportTx(ctx context.Context, tx *sql.Tx, minRemote int64) (int64, err
 		cur = parsed
 	}
 
+	if minRemote > maxLamportValue || minRemote < 0 {
+		return 0, fmt.Errorf("%w: %d", ErrLamportOutOfRange, minRemote)
+	}
 	if minRemote > cur {
 		cur = minRemote
+	}
+	if cur >= maxLamportValue {
+		return 0, fmt.Errorf("%w: local clock %d", ErrLamportOutOfRange, cur)
 	}
 	next := cur + 1
 

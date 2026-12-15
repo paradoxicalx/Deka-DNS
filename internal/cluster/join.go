@@ -59,6 +59,7 @@ type Manager struct {
 	peerTimeout   time.Duration
 	edgeVersion   string
 	mergeMu       sync.Mutex
+	secretHandler func([]byte)
 	joinMu        sync.Mutex
 }
 
@@ -80,6 +81,14 @@ func NewManager(
 		role:          role,
 		peerTimeout:   peerTimeout,
 	}
+}
+
+// SetSecretRotationHandler registers the callback that applies a newly adopted session secret to
+// the in-memory token manager. It must be set before the node serves traffic.
+func (m *Manager) SetSecretRotationHandler(fn func([]byte)) {
+	m.mergeMu.Lock()
+	m.secretHandler = fn
+	m.mergeMu.Unlock()
 }
 
 // SelfID returns the local node's unique cluster ID.
@@ -168,6 +177,12 @@ func (m *Manager) HandleJoin(ctx context.Context, req JoinRequest) (JoinResponse
 		Deleted:             false,
 	}); err != nil {
 		return JoinResponse{}, err
+	}
+	// Pin the certificate just issued so a later certificate forged for this node ID is refused.
+	if fingerprint, fpErr := pki.FingerprintSHA256(leafCertPEM); fpErr == nil {
+		if _, pinErr := m.store.PinPeerCert(ctx, req.NodeID, fingerprint); pinErr != nil {
+			return JoinResponse{}, pinErr
+		}
 	}
 
 	auditID, err := newUUIDv4()
@@ -369,6 +384,11 @@ func persistJoinedNodeState(
 }
 
 func importInitialState(ctx context.Context, st *store.Store, state store.GossipState) error {
+	if rec := state.JWTSecret; rec != nil && validSessionSecret(rec.Secret) {
+		if err := st.SetJWTSecretRecord(ctx, *rec); err != nil {
+			return err
+		}
+	}
 	var maxLamport int64
 	for _, p := range state.Peers {
 		if err := st.UpsertPeer(ctx, p); err != nil {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -70,6 +71,7 @@ type jwtHeader struct {
 
 // TokenManager issues and verifies HS256 JWTs and manages session cookies.
 type TokenManager struct {
+	mu     sync.RWMutex
 	secret []byte
 	ttl    time.Duration
 }
@@ -82,11 +84,24 @@ func NewTokenManager(secret []byte, ttl time.Duration) *TokenManager {
 	}
 }
 
+// SetSecret replaces the signing key. Tokens signed with the previous key stop verifying, which
+// is how sessions are revoked cluster-wide after the secret is rotated.
+func (tm *TokenManager) SetSecret(secret []byte) {
+	if tm == nil {
+		return
+	}
+	tm.mu.Lock()
+	tm.secret = bytes.Clone(secret)
+	tm.mu.Unlock()
+}
+
 // Secret returns a cloned copy of the HMAC signing key.
 func (tm *TokenManager) Secret() []byte {
 	if tm == nil {
 		return nil
 	}
+	tm.mu.RLock()
+	defer tm.mu.RUnlock()
 	return bytes.Clone(tm.secret)
 }
 
@@ -98,7 +113,8 @@ func (tm *TokenManager) Issue(userID, username string, role Role) (string, error
 // IssueWithFingerprint creates a signed HS256 JWT bound to a password-hash fingerprint
 // (see PasswordFingerprint).
 func (tm *TokenManager) IssueWithFingerprint(userID, username string, role Role, pv string) (string, error) {
-	if tm == nil || len(tm.secret) == 0 {
+	secret := tm.Secret()
+	if len(secret) == 0 {
 		return "", errors.New("token manager secret must not be empty")
 	}
 	if strings.TrimSpace(userID) == "" {
@@ -127,7 +143,7 @@ func (tm *TokenManager) IssueWithFingerprint(userID, username string, role Role,
 	signingInput := base64.RawURLEncoding.EncodeToString(hdrBytes) + "." +
 		base64.RawURLEncoding.EncodeToString(payloadBytes)
 
-	mac := hmac.New(sha256.New, tm.secret)
+	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(signingInput))
 	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 
@@ -136,7 +152,8 @@ func (tm *TokenManager) IssueWithFingerprint(userID, username string, role Role,
 
 // Verify validates an HS256 JWT's signature, header algorithm, role, and expiration.
 func (tm *TokenManager) Verify(token string) (Claims, error) {
-	if tm == nil || len(tm.secret) == 0 {
+	secret := tm.Secret()
+	if len(secret) == 0 {
 		return Claims{}, errors.New("token manager secret must not be empty")
 	}
 	parts := strings.Split(token, ".")
@@ -161,7 +178,7 @@ func (tm *TokenManager) Verify(token string) (Claims, error) {
 		return Claims{}, errors.New("invalid jwt signature encoding")
 	}
 
-	mac := hmac.New(sha256.New, tm.secret)
+	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(parts[0] + "." + parts[1]))
 	expectedSig := mac.Sum(nil)
 	if !hmac.Equal(sig, expectedSig) {

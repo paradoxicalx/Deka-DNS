@@ -69,6 +69,17 @@ type GossipState struct {
 	Users     []User          `json:"users"`
 	Policies  []ClusterPolicy `json:"policies"`
 	AuditLogs []AuditLog      `json:"audit_logs"`
+	// JWTSecret carries the current shared session secret so a rotation (after a node is removed)
+	// reaches every remaining member. It only travels over authenticated peer mTLS.
+	JWTSecret *JWTSecretRecord `json:"jwt_secret,omitempty"`
+}
+
+// JWTSecretRecord is the replicated session secret. A higher Generation wins; equal generations
+// are ordered by UpdatedBy so concurrent rotations converge on one value.
+type JWTSecretRecord struct {
+	Secret     string `json:"secret"`
+	Generation int64  `json:"generation"`
+	UpdatedBy  string `json:"updated_by"`
 }
 
 // KomdigiSyncState tracks the latest Komdigi RPZ zone transfer status and bundle checksum.

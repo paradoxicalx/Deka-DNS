@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -248,6 +249,33 @@ func (s *Store) UpsertPeer(ctx context.Context, p Peer) error {
 	)
 	if err != nil {
 		return fmt.Errorf("upsert peer %q: %w", p.NodeID, err)
+	}
+	return nil
+}
+
+// PinPeerCert records certSHA256 as the certificate fingerprint of nodeID if none is pinned yet
+// (trust on first use) and returns the fingerprint that is pinned afterwards. An existing pin is
+// never replaced, so callers compare the returned value with the certificate they just saw.
+func (s *Store) PinPeerCert(ctx context.Context, nodeID, certSHA256 string) (string, error) {
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO peer_cert_pins (node_id, cert_sha256, pinned_at) VALUES (?, ?, ?)`,
+		nodeID, certSHA256, time.Now().Unix(),
+	); err != nil {
+		return "", fmt.Errorf("pin peer cert %q: %w", nodeID, err)
+	}
+	var pinned string
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT cert_sha256 FROM peer_cert_pins WHERE node_id = ?`, nodeID,
+	).Scan(&pinned); err != nil {
+		return "", fmt.Errorf("read peer cert pin %q: %w", nodeID, err)
+	}
+	return pinned, nil
+}
+
+// DeletePeerCertPin forgets the pinned certificate of nodeID.
+func (s *Store) DeletePeerCertPin(ctx context.Context, nodeID string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM peer_cert_pins WHERE node_id = ?`, nodeID); err != nil {
+		return fmt.Errorf("delete peer cert pin %q: %w", nodeID, err)
 	}
 	return nil
 }
@@ -716,6 +744,43 @@ func (s *Store) ListAuditLogs(ctx context.Context, limit int) ([]AuditLog, error
 }
 
 // ExportGossipState exports full cluster state including peer/user tombstones for join and gossip sync.
+// GetJWTSecretRecord returns the current shared session secret with its rotation generation.
+func (s *Store) GetJWTSecretRecord(ctx context.Context) (JWTSecretRecord, error) {
+	secret, _, err := s.GetMeta(ctx, "jwt_secret")
+	if err != nil {
+		return JWTSecretRecord{}, err
+	}
+	genRaw, _, err := s.GetMeta(ctx, "jwt_secret_generation")
+	if err != nil {
+		return JWTSecretRecord{}, err
+	}
+	by, _, err := s.GetMeta(ctx, "jwt_secret_updated_by")
+	if err != nil {
+		return JWTSecretRecord{}, err
+	}
+	var gen int64
+	if strings.TrimSpace(genRaw) != "" {
+		if gen, err = strconv.ParseInt(strings.TrimSpace(genRaw), 10, 64); err != nil {
+			return JWTSecretRecord{}, fmt.Errorf("parse jwt_secret_generation %q: %w", genRaw, err)
+		}
+	}
+	return JWTSecretRecord{Secret: secret, Generation: gen, UpdatedBy: by}, nil
+}
+
+// SetJWTSecretRecord persists the shared session secret and its rotation generation.
+func (s *Store) SetJWTSecretRecord(ctx context.Context, rec JWTSecretRecord) error {
+	for k, v := range map[string]string{
+		"jwt_secret":            rec.Secret,
+		"jwt_secret_generation": strconv.FormatInt(rec.Generation, 10),
+		"jwt_secret_updated_by": rec.UpdatedBy,
+	} {
+		if err := s.SetMeta(ctx, k, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) ExportGossipState(ctx context.Context, auditLimit int) (GossipState, error) {
 	peers, err := s.ListPeers(ctx, true)
 	if err != nil {
@@ -736,12 +801,21 @@ func (s *Store) ExportGossipState(ctx context.Context, auditLimit int) (GossipSt
 			return GossipState{}, err
 		}
 	}
-	return GossipState{
+	state := GossipState{
 		Peers:     peers,
 		Users:     users,
 		Policies:  policies,
 		AuditLogs: logs,
-	}, nil
+	}
+	// Only a rotated secret is replicated; the original one never rides along with gossip.
+	rec, err := s.GetJWTSecretRecord(ctx)
+	if err != nil {
+		return GossipState{}, err
+	}
+	if rec.Generation > 0 && rec.Secret != "" {
+		state.JWTSecret = &rec
+	}
+	return state, nil
 }
 
 const defaultUnboundSnapshotRetention = 50

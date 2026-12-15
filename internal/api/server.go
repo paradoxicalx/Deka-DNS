@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,6 +114,9 @@ func NewServer(
 		}),
 		loginSlots: make(chan struct{}, loginHashSlots),
 	}
+
+	// A session secret adopted through gossip (or rotated locally) takes effect immediately.
+	mgr.SetSecretRotationHandler(func(secret []byte) { tm.SetSecret(secret) })
 
 	s.registerRoutes()
 	return s, nil
@@ -305,7 +310,24 @@ func (s *Server) activePeerID(r *http.Request) (string, bool) {
 	if err != nil || peer.Deleted {
 		return "", false
 	}
+	if !s.peerCertMatchesPin(r, id) {
+		return "", false
+	}
 	return id, true
+}
+
+// peerCertMatchesPin pins the leaf certificate a node presents on first contact and rejects any
+// different certificate later claiming the same node ID. Without it, whoever holds the cluster CA
+// key (every node, including a removed one) could mint a fresh valid certificate for an existing
+// node and impersonate it.
+func (s *Server) peerCertMatchesPin(r *http.Request, nodeID string) bool {
+	if r == nil || r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
+		return false
+	}
+	sum := sha256.Sum256(r.TLS.VerifiedChains[0][0].Raw)
+	fingerprint := hex.EncodeToString(sum[:])
+	pinned, err := s.store.PinPeerCert(r.Context(), nodeID, fingerprint)
+	return err == nil && pinned == fingerprint
 }
 
 func (s *Server) isActivePeerMTLS(r *http.Request) bool {

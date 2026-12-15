@@ -3,6 +3,8 @@ package cluster
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -110,6 +112,9 @@ func (m *Manager) MergeGossip(ctx context.Context, remote GossipPayload, now tim
 		return GossipResponse{}, err
 	}
 	if err := m.mergePolicies(ctx, remote.State.Policies); err != nil {
+		return GossipResponse{}, err
+	}
+	if err := m.mergeJWTSecret(ctx, remote.State.JWTSecret); err != nil {
 		return GossipResponse{}, err
 	}
 	for _, entry := range remote.State.AuditLogs {
@@ -294,6 +299,65 @@ func (m *Manager) markPendingIfUnapplied(ctx context.Context, policies map[strin
 		if err := m.store.SetMeta(ctx, "applied_policy_version", strconv.FormatInt(maxVersion-1, 10)); err != nil {
 			return fmt.Errorf("mark policy sync pending: %w", err)
 		}
+	}
+	return nil
+}
+
+const minSessionSecretLen = 32
+
+func validSessionSecret(s string) bool { return len(s) >= minSessionSecretLen }
+
+// RotateJWTSecret replaces the shared session secret with a fresh random one, bumps its generation
+// so gossip carries it to every remaining member, and applies it locally. Call it when a node is
+// removed: the removed node still holds the old secret and could otherwise keep forging sessions.
+// Every existing session is invalidated, so users sign in again once.
+func (m *Manager) RotateJWTSecret(ctx context.Context) (store.JWTSecretRecord, error) {
+	m.mergeMu.Lock()
+	defer m.mergeMu.Unlock()
+
+	cur, err := m.store.GetJWTSecretRecord(ctx)
+	if err != nil {
+		return store.JWTSecretRecord{}, err
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return store.JWTSecretRecord{}, fmt.Errorf("generate session secret: %w", err)
+	}
+	rec := store.JWTSecretRecord{
+		Secret:     hex.EncodeToString(raw[:]),
+		Generation: cur.Generation + 1,
+		UpdatedBy:  m.selfID,
+	}
+	if err := m.store.SetJWTSecretRecord(ctx, rec); err != nil {
+		return store.JWTSecretRecord{}, err
+	}
+	if m.secretHandler != nil {
+		m.secretHandler([]byte(rec.Secret))
+	}
+	return rec, nil
+}
+
+// mergeJWTSecret adopts a replicated session secret when it is a newer generation than the local
+// one (ties are ordered by UpdatedBy). Malformed or short secrets are ignored. Callers hold mergeMu.
+func (m *Manager) mergeJWTSecret(ctx context.Context, in *store.JWTSecretRecord) error {
+	if in == nil || !validSessionSecret(in.Secret) {
+		return nil
+	}
+	cur, err := m.store.GetJWTSecretRecord(ctx)
+	if err != nil {
+		return err
+	}
+	if !(in.Generation > cur.Generation || (in.Generation == cur.Generation && in.Generation > 0 && in.UpdatedBy > cur.UpdatedBy)) {
+		return nil
+	}
+	if in.Secret == cur.Secret && in.Generation == cur.Generation {
+		return nil
+	}
+	if err := m.store.SetJWTSecretRecord(ctx, *in); err != nil {
+		return err
+	}
+	if m.secretHandler != nil {
+		m.secretHandler([]byte(in.Secret))
 	}
 	return nil
 }

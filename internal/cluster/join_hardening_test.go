@@ -138,3 +138,21 @@ func TestValidateAdvertiseAddr(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleJoinPinsTheIssuedCertificate(t *testing.T) {
+	ctx := context.Background()
+	mgr, st := newJoinTestManager(t)
+	tok := newToken(t, mgr, 1)
+	resp, err := mgr.HandleJoin(ctx, joinRequestFor(t, mgr, "node-2", "10.0.0.2:8443", tok))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := pki.FingerprintSHA256([]byte(resp.LeafCertPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.PinPeerCert(ctx, "node-2", "someone-else")
+	if err != nil || got != want {
+		t.Fatalf("the issued certificate must be pinned at join: want %q got %q err=%v", want, got, err)
+	}
+}

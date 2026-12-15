@@ -183,6 +183,10 @@ func (s *Server) handleInternalGossip(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "UNKNOWN_PEER", "sender is not an active member of this cluster")
 		return
 	}
+	if !s.peerCertMatchesPin(r, peerID) {
+		writeError(w, http.StatusForbidden, "CERT_MISMATCH", "client certificate does not match the certificate pinned for this node")
+		return
+	}
 
 	resp, err := s.mgr.MergeGossip(r.Context(), payload, time.Now().UTC())
 	if err != nil {
@@ -258,10 +262,28 @@ func (s *Server) handleDeletePeer(w http.ResponseWriter, r *http.Request) {
 	}
 	s.evictPeerTransport(nodeID)
 
+	// The removed node still knows the shared session secret. Rotate it so that node cannot keep
+	// forging sessions or actor headers; gossip carries the new secret to the remaining members.
+	// The tombstone is already stored, so a failure here is reported but does not undo the removal.
+	rotated := true
+	if _, rotErr := s.mgr.RotateJWTSecret(ctx); rotErr != nil {
+		rotated = false
+	}
+
 	claims, _ := auth.ClaimsFromContext(ctx)
+	// The rotation signed the acting admin out like everyone else; give them a session under the
+	// new secret so removing a node does not interrupt their own work.
+	if rotated && !isPeerMTLS(r) && claims.UserID != "" {
+		if u, uErr := s.store.GetUserByID(ctx, claims.UserID); uErr == nil && !u.Deleted && !u.Disabled {
+			if tok, tErr := s.tm.IssueWithFingerprint(u.ID, u.Username, auth.Role(u.Role), auth.PasswordFingerprint(u.PasswordHash)); tErr == nil {
+				s.tm.SetSessionCookie(w, tok)
+			}
+		}
+	}
 	s.recordAudit(ctx, claims, s.mgr.SelfID(), "cluster.peer_delete", nodeID, map[string]string{
-		"node_id": nodeID,
-		"name":    peer.Name,
+		"secret_rotated": strconv.FormatBool(rotated),
+		"node_id":        nodeID,
+		"name":           peer.Name,
 	})
 	writeJSON(w, http.StatusOK, peer)
 }

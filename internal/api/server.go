@@ -153,14 +153,15 @@ func (s *Server) registerRoutes() {
 	s.localMux.Handle("POST /api/v1/local/unbound/rollback/{id}", requireOperator(http.HandlerFunc(s.handleLocalUnboundRollback)))
 	s.localMux.Handle("POST /api/v1/local/unbound/flush", requireOperator(http.HandlerFunc(s.handleLocalUnboundFlush)))
 
-	// Telemetry, Explorer, Live WebSocket, and Alerting local endpoints.
+	// Telemetry, Explorer, Live WebSocket, and Alerting local endpoints. Per-query rows, their export
+	// and the live stream expose subscriber IPs, so they need the operator role; aggregates do not.
 	s.localMux.Handle("GET /api/v1/local/metrics", requireViewer(http.HandlerFunc(s.handleLocalMetrics)))
 	s.localMux.Handle("GET /api/v1/local/telemetry/summary", requireViewer(http.HandlerFunc(s.handleLocalTelemetrySummary)))
 	s.localMux.Handle("GET /api/v1/local/telemetry/domains", requireViewer(http.HandlerFunc(s.handleLocalTelemetryDomains)))
 	s.localMux.Handle("GET /api/v1/local/telemetry/domains/{domain}", requireViewer(http.HandlerFunc(s.handleLocalTelemetryDomainDetail)))
-	s.localMux.Handle("GET /api/v1/local/telemetry/queries", requireViewer(http.HandlerFunc(s.handleLocalTelemetryQueries)))
-	s.localMux.Handle("GET /api/v1/local/telemetry/export", requireViewer(http.HandlerFunc(s.handleLocalTelemetryExport)))
-	s.localMux.Handle("GET /api/v1/local/ws/queries", requireViewer(http.HandlerFunc(s.handleLocalWSQueries)))
+	s.localMux.Handle("GET /api/v1/local/telemetry/queries", requireOperator(http.HandlerFunc(s.handleLocalTelemetryQueries)))
+	s.localMux.Handle("GET /api/v1/local/telemetry/export", requireOperator(http.HandlerFunc(s.handleLocalTelemetryExport)))
+	s.localMux.Handle("GET /api/v1/local/ws/queries", requireOperator(http.HandlerFunc(s.handleLocalWSQueries)))
 	s.localMux.Handle("GET /api/v1/local/alerts", requireViewer(http.HandlerFunc(s.handleLocalAlerts)))
 	s.localMux.Handle("POST /api/v1/local/alerts/ack/{id}", requireOperator(http.HandlerFunc(s.handleLocalAlertAck)))
 
@@ -189,8 +190,8 @@ func (s *Server) registerRoutes() {
 	// Telemetry Explorer & Alerting cluster endpoints.
 	authedMux.Handle("GET /api/v1/cluster/telemetry/summary", requireViewer(http.HandlerFunc(s.handleClusterTelemetrySummary)))
 	authedMux.Handle("GET /api/v1/cluster/telemetry/domains", requireViewer(http.HandlerFunc(s.handleClusterTelemetryDomains)))
-	authedMux.Handle("GET /api/v1/cluster/telemetry/queries", requireViewer(http.HandlerFunc(s.handleClusterTelemetryQueries)))
-	authedMux.Handle("GET /api/v1/cluster/telemetry/export", requireViewer(http.HandlerFunc(s.handleClusterTelemetryExport)))
+	authedMux.Handle("GET /api/v1/cluster/telemetry/queries", requireOperator(http.HandlerFunc(s.handleClusterTelemetryQueries)))
+	authedMux.Handle("GET /api/v1/cluster/telemetry/export", requireOperator(http.HandlerFunc(s.handleClusterTelemetryExport)))
 	authedMux.Handle("GET /api/v1/cluster/alerts", requireViewer(http.HandlerFunc(s.handleClusterAlerts)))
 
 	authedMux.Handle("POST /api/v1/cluster/telemetry/quick-action", requireOperator(http.HandlerFunc(s.handleClusterTelemetryQuickAction)))

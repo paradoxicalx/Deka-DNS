@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -281,18 +282,23 @@ func runJoin(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// stdinReader is where --password-stdin reads from; tests replace it.
+var stdinReader io.Reader = os.Stdin
+
 func runResetAdmin(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("reset-admin", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
 	var (
-		dataDir  string
-		username string
-		password string
+		dataDir       string
+		username      string
+		password      string
+		passwordStdin bool
 	)
 	fs.StringVar(&dataDir, "data-dir", config.Default().DataDir, "data directory containing deka-dns.db")
 	fs.StringVar(&username, "username", "admin", "admin username to create or reset")
-	fs.StringVar(&password, "password", "", "new plaintext password for the admin user")
+	fs.StringVar(&password, "password", "", "new plaintext password for the admin user (visible in the process list; prefer --password-stdin)")
+	fs.BoolVar(&passwordStdin, "password-stdin", false, "read the new password from standard input")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -307,8 +313,22 @@ func runResetAdmin(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "reset-admin failed: --username must not be empty")
 		return 2
 	}
+	switch {
+	case passwordStdin && password != "":
+		fmt.Fprintln(stderr, "reset-admin failed: use either --password or --password-stdin, not both")
+		return 2
+	case passwordStdin:
+		line, err := bufio.NewReader(io.LimitReader(stdinReader, 4096)).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			fmt.Fprintf(stderr, "reset-admin failed: read password from stdin: %v\n", err)
+			return 2
+		}
+		password = strings.TrimRight(line, "\r\n")
+	case password != "":
+		fmt.Fprintln(stderr, "warning: --password is visible in the process list and shell history; use --password-stdin instead")
+	}
 	if password == "" {
-		fmt.Fprintln(stderr, "reset-admin failed: --password must not be empty")
+		fmt.Fprintln(stderr, "reset-admin failed: the password must not be empty")
 		return 2
 	}
 

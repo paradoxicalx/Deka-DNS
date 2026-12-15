@@ -328,7 +328,7 @@ func TestTelemetryNilServicesGracefulDegradeAnd503(t *testing.T) {
 	}
 
 	// Service-dependent WS and test-webhook return 503 SERVICE_UNAVAILABLE when TelemetryServices == nil.
-	resp, err = env.viewer.Get("https://" + env.addr1 + "/api/v1/local/ws/queries")
+	resp, err = env.op.Get("https://" + env.addr1 + "/api/v1/local/ws/queries")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,7 +529,7 @@ func TestTelemetryExplorerMergeDrilldownCSVExportAndLiveWS(t *testing.T) {
 	if ddRoot.Domain != "." || ddRoot.TotalCount != 5 || len(ddRoot.RecentEvents) != 1 {
 		t.Fatalf("unexpected root '.' drilldown: %+v", ddRoot)
 	}
-	resp, err = env.viewer.Get("https://" + env.addr1 + "/api/v1/local/telemetry/queries?domain=.")
+	resp, err = env.op.Get("https://" + env.addr1 + "/api/v1/local/telemetry/queries?domain=.")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /local/telemetry/queries?domain=.: status=%v err=%v", resp, err)
 	}
@@ -548,7 +548,7 @@ func TestTelemetryExplorerMergeDrilldownCSVExportAndLiveWS(t *testing.T) {
 	}
 
 	// 4. Cluster queries merge annotated with node_id + unreachable.
-	resp, err = env.viewer.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/queries?only_blocked=true")
+	resp, err = env.op.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/queries?only_blocked=true")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /cluster/telemetry/queries: status=%v err=%v", resp, err)
 	}
@@ -565,7 +565,7 @@ func TestTelemetryExplorerMergeDrilldownCSVExportAndLiveWS(t *testing.T) {
 	}
 
 	// 5. Cluster CSV export escapes formula-injection cells & JSON export includes unreachable.
-	resp, err = env.viewer.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/export?format=csv&scope=queries")
+	resp, err = env.op.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/export?format=csv&scope=queries")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /cluster/telemetry/export?format=csv: status=%v err=%v", resp, err)
 	}
@@ -597,7 +597,7 @@ func TestTelemetryExplorerMergeDrilldownCSVExportAndLiveWS(t *testing.T) {
 		}
 	}
 
-	resp, err = env.viewer.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/export?format=json&scope=queries&limit=2")
+	resp, err = env.op.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/export?format=json&scope=queries&limit=2")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /cluster/telemetry/export?format=json: status=%v err=%v", resp, err)
 	}
@@ -614,7 +614,7 @@ func TestTelemetryExplorerMergeDrilldownCSVExportAndLiveWS(t *testing.T) {
 	}
 
 	// Cluster domains CSV export.
-	resp, err = env.viewer.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/export?scope=domains&format=csv")
+	resp, err = env.op.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/export?scope=domains&format=csv")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /cluster/telemetry/export?scope=domains&format=csv: status=%v err=%v", resp, err)
 	}
@@ -1098,7 +1098,7 @@ func TestTelemetryClusterRemotePaginationOver1000(t *testing.T) {
 	}
 
 	// 1. Export domains across cluster with limit=5000: must not truncate remote n2 at 1000!
-	resp, err := env.viewer.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/export?scope=domains&format=json&limit=5000")
+	resp, err := env.op.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/export?scope=domains&format=json&limit=5000")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /cluster/telemetry/export?scope=domains: status=%v err=%v", resp, err)
 	}
@@ -1126,7 +1126,7 @@ func TestTelemetryClusterRemotePaginationOver1000(t *testing.T) {
 	}
 
 	// 3. Paginated /cluster/telemetry/queries with offset=900&limit=350 (fetchLimit=1250 > 1000).
-	resp, err = env.viewer.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/queries?offset=900&limit=350")
+	resp, err = env.op.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/queries?offset=900&limit=350")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /cluster/telemetry/queries?offset=900&limit=350: status=%v err=%v", resp, err)
 	}
@@ -1140,7 +1140,7 @@ func TestTelemetryClusterRemotePaginationOver1000(t *testing.T) {
 	}
 
 	// 4. Export queries across cluster with limit=5000: must return all 1250 rows.
-	resp, err = env.viewer.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/export?scope=queries&format=json&limit=5000")
+	resp, err = env.op.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/export?scope=queries&format=json&limit=5000")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /cluster/telemetry/export?scope=queries: status=%v err=%v", resp, err)
 	}
@@ -1175,7 +1175,7 @@ func TestTelemetryLocalExportMultiChunk(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resp, err := env.viewer.Get("https://" + env.addr1 + "/api/v1/local/telemetry/export?format=csv&scope=queries&limit=1000")
+	resp, err := env.op.Get("https://" + env.addr1 + "/api/v1/local/telemetry/export?format=csv&scope=queries&limit=1000")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /local/telemetry/export csv: status=%v err=%v", resp, err)
 	}
@@ -1190,7 +1190,7 @@ func TestTelemetryLocalExportMultiChunk(t *testing.T) {
 		t.Fatalf("expected %d CSV rows (header + %d events), got %d", totalRows+1, totalRows, len(recs))
 	}
 
-	resp, err = env.viewer.Get("https://" + env.addr1 + "/api/v1/local/telemetry/export?format=json&scope=queries&limit=1000")
+	resp, err = env.op.Get("https://" + env.addr1 + "/api/v1/local/telemetry/export?format=json&scope=queries&limit=1000")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /local/telemetry/export json: status=%v err=%v", resp, err)
 	}
@@ -1310,7 +1310,7 @@ func TestTelemetryExportKeysetCursorAndBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resp, err := env.viewer.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/export?scope=queries&format=json&limit=50")
+	resp, err := env.op.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/export?scope=queries&format=json&limit=50")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /cluster/telemetry/export with slow peer failed: status=%v err=%v", resp, err)
 	}
@@ -1332,7 +1332,7 @@ func TestTelemetryExportKeysetCursorAndBudget(t *testing.T) {
 	}
 
 	// 3. HTTP validation and keyset query params on /local/telemetry/queries.
-	badCursorResp, err := env.viewer.Get("https://" + env.addr1 + "/api/v1/local/telemetry/queries?before_id=5")
+	badCursorResp, err := env.op.Get("https://" + env.addr1 + "/api/v1/local/telemetry/queries?before_id=5")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1341,7 +1341,7 @@ func TestTelemetryExportKeysetCursorAndBudget(t *testing.T) {
 		t.Fatalf("expected 400 when before_id is passed without before_ts, got %d", badCursorResp.StatusCode)
 	}
 
-	cursorResp, err := env.viewer.Get(fmt.Sprintf("https://%s/api/v1/local/telemetry/queries?limit=2&before_ts=%d&before_id=%d",
+	cursorResp, err := env.op.Get(fmt.Sprintf("https://%s/api/v1/local/telemetry/queries?limit=2&before_ts=%d&before_id=%d",
 		env.addr1, firstChunk[0].TS, firstChunk[0].ID))
 	if err != nil || cursorResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /local/telemetry/queries with cursor failed: status=%v err=%v", cursorResp, err)

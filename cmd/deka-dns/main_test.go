@@ -1147,3 +1147,50 @@ func TestUpsertSelfPeerDoesNotResurrectARemovedNode(t *testing.T) {
 		t.Fatalf("the tombstone must be untouched: %+v err=%v", got, getErr)
 	}
 }
+
+func TestResetAdminReadsThePasswordFromStdinWithoutPutItOnTheCommandLine(t *testing.T) {
+	dir := t.TempDir()
+	old := stdinReader
+	stdinReader = strings.NewReader("StdinPass-12345\n")
+	t.Cleanup(func() { stdinReader = old })
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"reset-admin", "--data-dir", dir, "--username", "ops", "--password-stdin"}, &out, &errBuf); code != 0 {
+		t.Fatalf("reset-admin --password-stdin failed: code=%d err=%q", code, errBuf.String())
+	}
+	st, err := store.Open(filepath.Join(dir, "deka-dns.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	u, err := st.GetUserByUsername(context.Background(), "ops")
+	if err != nil {
+		t.Fatalf("user was not created: %v", err)
+	}
+	if ok, _ := auth.VerifyPassword("StdinPass-12345", u.PasswordHash); !ok {
+		t.Fatal("the password read from stdin must be the one stored (trailing newline trimmed)")
+	}
+
+	// Supplying both is ambiguous and rejected; so is an empty stdin.
+	stdinReader = strings.NewReader("x\n")
+	errBuf.Reset()
+	if code := run([]string{"reset-admin", "--data-dir", dir, "--password", "a", "--password-stdin"}, &out, &errBuf); code == 0 {
+		t.Fatal("--password together with --password-stdin must be rejected")
+	}
+	stdinReader = strings.NewReader("")
+	errBuf.Reset()
+	if code := run([]string{"reset-admin", "--data-dir", dir, "--password-stdin"}, &out, &errBuf); code == 0 {
+		t.Fatal("an empty stdin password must be rejected")
+	}
+}
+
+func TestResetAdminWithPasswordFlagWarnsAboutProcessList(t *testing.T) {
+	dir := t.TempDir()
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"reset-admin", "--data-dir", dir, "--password", "NewPass123!"}, &out, &errBuf); code != 0 {
+		t.Fatalf("reset-admin failed: %d %q", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "--password-stdin") {
+		t.Fatalf("using --password must point at the safer --password-stdin, got stderr %q", errBuf.String())
+	}
+}

@@ -134,12 +134,8 @@ func SaveBundle(dir string, b *Bundle) error {
 		return fmt.Errorf("chmod pki dir: %w", err)
 	}
 
-	if err := writeFileWithPerm(filepath.Join(dir, "ca.crt"), b.CACertPEM, 0o644); err != nil {
-		return err
-	}
-	if err := writeFileWithPerm(filepath.Join(dir, "node.crt"), b.NodeCertPEM, 0o644); err != nil {
-		return err
-	}
+	// Private keys first and ca.crt last: ca.crt is the marker that says this node is initialized,
+	// so a failure part-way must not leave a node that looks joined but has no key.
 	if err := writeFileWithPerm(filepath.Join(dir, "node.key"), b.NodeKeyPEM, 0o600); err != nil {
 		return err
 	}
@@ -147,6 +143,12 @@ func SaveBundle(dir string, b *Bundle) error {
 		if err := writeFileWithPerm(filepath.Join(dir, "ca.key"), b.CAKeyPEM, 0o600); err != nil {
 			return err
 		}
+	}
+	if err := writeFileWithPerm(filepath.Join(dir, "node.crt"), b.NodeCertPEM, 0o644); err != nil {
+		return err
+	}
+	if err := writeFileWithPerm(filepath.Join(dir, "ca.crt"), b.CACertPEM, 0o644); err != nil {
+		return err
 	}
 	return nil
 }
@@ -379,21 +381,39 @@ func containsIP(list []net.IP, target net.IP) bool {
 	return false
 }
 
+// writeFileWithPerm atomically replaces path with data. The content goes to a private temporary
+// file in the same directory, gets its final mode, is flushed to disk, and only then is renamed
+// over the target. The new content therefore never sits in a file with a looser mode (a plain
+// O_TRUNC rewrite keeps an existing file's old mode until the chmod), and a crash leaves either the
+// old file or the new one, never a truncated key.
 func writeFileWithPerm(path string, data []byte, perm os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
-		return fmt.Errorf("open %s: %w", path, err)
+		return fmt.Errorf("create temp for %s: %w", path, err)
 	}
-	if _, err := f.Write(data); err != nil {
+	tmp := f.Name()
+	cleanup := func(cause error) error {
 		_ = f.Close()
-		return fmt.Errorf("write %s: %w", path, err)
+		_ = os.Remove(tmp)
+		return cause
+	}
+	// CreateTemp makes the file 0600; widen only after the content is in place.
+	if _, err := f.Write(data); err != nil {
+		return cleanup(fmt.Errorf("write %s: %w", path, err))
 	}
 	if err := f.Chmod(perm); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("chmod %s: %w", path, err)
+		return cleanup(fmt.Errorf("chmod %s: %w", path, err))
+	}
+	if err := f.Sync(); err != nil {
+		return cleanup(fmt.Errorf("sync %s: %w", path, err))
 	}
 	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return fmt.Errorf("close %s: %w", path, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("replace %s: %w", path, err)
 	}
 	return nil
 }

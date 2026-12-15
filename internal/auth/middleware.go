@@ -175,6 +175,26 @@ func AuthenticateWithLookup(tm *TokenManager, isPeerMTLS func(*http.Request) boo
 					http.Error(w, "unauthorized", http.StatusUnauthorized)
 					return
 				}
+				// A signed header only proves the sender knows the shared secret. When this node
+				// already knows the acting user, its own record wins: disabled or deleted users
+				// are rejected and the stored role replaces the claimed one, so a header cannot
+				// raise privileges. A user this node has not replicated yet (gossip lags by up to
+				// one heartbeat, and the originating node already authenticated them) is accepted
+				// as claimed rather than failing every proxied request of a freshly created user.
+				if lookup != nil {
+					state, found, lookupErr := lookup(r.Context(), claims.UserID)
+					if lookupErr != nil {
+						http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+						return
+					}
+					if found {
+						if !state.Active || !state.Role.IsValid() {
+							http.Error(w, "unauthorized", http.StatusUnauthorized)
+							return
+						}
+						claims.Role = state.Role
+					}
+				}
 				ctx := context.WithValue(r.Context(), claimsContextKey, claims)
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return

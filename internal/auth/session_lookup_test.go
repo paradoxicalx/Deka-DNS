@@ -93,25 +93,41 @@ func TestAuthenticateWithLookupRejectsTokensWithoutFingerprint(t *testing.T) {
 	}
 }
 
-func TestAuthenticateWithLookupSkipsLookupForSignedPeerActor(t *testing.T) {
+func TestAuthenticateWithLookupAppliesStoredUserStateToPeerActor(t *testing.T) {
 	tm := NewTokenManager([]byte("0123456789abcdef0123456789abcdef"), time.Hour)
-	called := false
-	lookup := func(context.Context, string) (UserState, bool, error) {
-		called = true
-		return UserState{}, false, nil
+	actorReq := func(c Claims) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "/x", nil)
+		req.Header.Set("X-Test-MTLS", "1")
+		SignActorHeaders(req.Header, tm.Secret(), c, time.Now())
+		return req
 	}
-	h := lookupHandler(tm, lookup, RoleViewer)
-
-	req := httptest.NewRequest(http.MethodGet, "/x", nil)
-	req.Header.Set("X-Test-MTLS", "1")
-	SignActorHeaders(req.Header, tm.Secret(), Claims{UserID: "u9", Username: "bob", Role: RoleOperator}, time.Now())
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("signed peer actor must pass, got %d", rec.Code)
+	serve := func(lookup UserLookup, c Claims) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		lookupHandler(tm, lookup, RoleViewer).ServeHTTP(rec, actorReq(c))
+		return rec
 	}
-	if called {
-		t.Fatal("origin node already authenticated the user; the peer path must not consult the local user table")
+	claimed := Claims{UserID: "u9", Username: "bob", Role: RoleAdmin}
+
+	// Not replicated to this node yet: the origin node already authenticated the user, so the
+	// request is served as claimed instead of failing during the gossip lag.
+	rec := serve(func(context.Context, string) (UserState, bool, error) { return UserState{}, false, nil }, claimed)
+	if rec.Code != http.StatusOK || rec.Body.String() != string(RoleAdmin) {
+		t.Fatalf("unknown actor must be served as claimed, got %d %q", rec.Code, rec.Body.String())
+	}
+
+	// Known here: the stored role wins over the claimed one.
+	rec = serve(func(context.Context, string) (UserState, bool, error) {
+		return UserState{Active: true, Role: RoleViewer}, true, nil
+	}, claimed)
+	if rec.Code != http.StatusOK || rec.Body.String() != string(RoleViewer) {
+		t.Fatalf("stored role must replace the claimed role, got %d %q", rec.Code, rec.Body.String())
+	}
+
+	// Known here but disabled or deleted: rejected even with a valid signature.
+	rec = serve(func(context.Context, string) (UserState, bool, error) {
+		return UserState{Active: false, Role: RoleAdmin}, true, nil
+	}, claimed)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("inactive actor must be rejected, got %d", rec.Code)
 	}
 }

@@ -219,7 +219,7 @@ func (s *Server) registerRoutes() {
 	topMux.HandleFunc("POST /api/v1/internal/gossip", s.handleInternalGossip)
 	topMux.HandleFunc("GET /api/v1/internal/rpz/bundle", s.handleInternalRPZBundle)
 
-	authedHandler := auth.AuthenticateWithLookup(s.tm, isPeerMTLS, s.lookupSessionUser)(authedMux)
+	authedHandler := auth.AuthenticateWithLookup(s.tm, s.isActivePeerMTLS, s.lookupSessionUser)(authedMux)
 	topMux.Handle("/api/", authedHandler)
 	topMux.Handle("/api", authedHandler)
 	topMux.HandleFunc("/", s.handleSPA)
@@ -288,6 +288,29 @@ func isBootstrapSNI(r *http.Request) bool {
 	}
 	sni := strings.TrimSuffix(strings.ToLower(r.TLS.ServerName), ".")
 	return sni == pki.BootstrapSNI
+}
+
+// activePeerID returns the node ID of a verified peer mTLS client, but only while that node is an
+// active member of this node's cluster view. A certificate alone is not membership: a removed or
+// never-registered node can still hold a certificate signed by the cluster CA.
+func (s *Server) activePeerID(r *http.Request) (string, bool) {
+	if r == nil || r.TLS == nil {
+		return "", false
+	}
+	id, ok := pki.ExtractPeerNodeID(r.TLS)
+	if !ok {
+		return "", false
+	}
+	peer, err := s.store.GetPeer(r.Context(), id)
+	if err != nil || peer.Deleted {
+		return "", false
+	}
+	return id, true
+}
+
+func (s *Server) isActivePeerMTLS(r *http.Request) bool {
+	_, ok := s.activePeerID(r)
+	return ok
 }
 
 func isPeerMTLS(r *http.Request) bool {

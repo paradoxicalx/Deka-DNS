@@ -56,8 +56,11 @@ func TestTwoNodeProxyWebSocketPartialFanoutAndLastAdminGuard(t *testing.T) {
 
 	// Register peers (plus a 3rd dead peer n3 for partial-failure fanout).
 	_ = st1.UpsertPeer(ctx, store.Peer{NodeID: "n1", Name: "ns1", AdvertiseAddr: addr1, Role: "rpz_puller", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
+	_ = st2.UpsertPeer(ctx, store.Peer{NodeID: "n1", Name: "ns1", AdvertiseAddr: addr1, Role: "rpz_puller", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
 	_ = st1.UpsertPeer(ctx, store.Peer{NodeID: "n2", Name: "ns2", AdvertiseAddr: addr2, Role: "rpz_mirror", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
+	_ = st2.UpsertPeer(ctx, store.Peer{NodeID: "n2", Name: "ns2", AdvertiseAddr: addr2, Role: "rpz_mirror", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
 	_ = st1.UpsertPeer(ctx, store.Peer{NodeID: "n3", Name: "ns3", AdvertiseAddr: "127.0.0.1:1", Role: "resolver", Status: "offline", LastSeenAt: 0, UpdatedLamport: 1, UpdatedBy: "n1"})
+	_ = st2.UpsertPeer(ctx, store.Peer{NodeID: "n3", Name: "ns3", AdvertiseAddr: "127.0.0.1:1", Role: "resolver", Status: "offline", LastSeenAt: 0, UpdatedLamport: 1, UpdatedBy: "n1"})
 
 	tm := auth.NewTokenManager(jwtSecret, time.Hour)
 	srv1, err := NewServer(st1, b1, tm, mgr1, 800*time.Millisecond)
@@ -201,7 +204,9 @@ func TestRBACProxyAntiSpoofAndLastAdminDemote(t *testing.T) {
 	mgr2 := cluster.NewManager(st2, b2, "n2", "c1", "ns2", addr2, config.RoleRPZMirror, 800*time.Millisecond)
 
 	_ = st1.UpsertPeer(ctx, store.Peer{NodeID: "n1", Name: "ns1", AdvertiseAddr: addr1, Role: "rpz_puller", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
+	_ = st2.UpsertPeer(ctx, store.Peer{NodeID: "n1", Name: "ns1", AdvertiseAddr: addr1, Role: "rpz_puller", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
 	_ = st1.UpsertPeer(ctx, store.Peer{NodeID: "n2", Name: "ns2", AdvertiseAddr: addr2, Role: "rpz_mirror", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
+	_ = st2.UpsertPeer(ctx, store.Peer{NodeID: "n2", Name: "ns2", AdvertiseAddr: addr2, Role: "rpz_mirror", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
 
 	tm := auth.NewTokenManager(jwtSecret, time.Hour)
 	srv1, err := NewServer(st1, b1, tm, mgr1, 800*time.Millisecond)
@@ -711,7 +716,9 @@ func TestCrossOriginWSRejectionAcrossProxyAndConcurrentPolicyPut(t *testing.T) {
 	mgr2 := cluster.NewManager(st2, b2, "n2", "c1", "ns2", addr2, config.RoleRPZMirror, 800*time.Millisecond)
 
 	_ = st1.UpsertPeer(ctx, store.Peer{NodeID: "n1", Name: "ns1", AdvertiseAddr: addr1, Role: "rpz_puller", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
+	_ = st2.UpsertPeer(ctx, store.Peer{NodeID: "n1", Name: "ns1", AdvertiseAddr: addr1, Role: "rpz_puller", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
 	_ = st1.UpsertPeer(ctx, store.Peer{NodeID: "n2", Name: "ns2", AdvertiseAddr: addr2, Role: "rpz_mirror", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
+	_ = st2.UpsertPeer(ctx, store.Peer{NodeID: "n2", Name: "ns2", AdvertiseAddr: addr2, Role: "rpz_mirror", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
 
 	tm := auth.NewTokenManager(jwtSecret, time.Hour)
 	srv1, err := NewServer(st1, b1, tm, mgr1, 800*time.Millisecond)
@@ -855,7 +862,9 @@ func TestMTLSActorValidationJoinTokenUserTombstoneAndTransportEviction(t *testin
 	mgr2 := cluster.NewManager(st2, b2, "n2", "c1", "ns2", addr2, config.RoleRPZMirror, 800*time.Millisecond)
 
 	_ = st1.UpsertPeer(ctx, store.Peer{NodeID: "n1", Name: "ns1", AdvertiseAddr: addr1, Role: "rpz_puller", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
+	_ = st2.UpsertPeer(ctx, store.Peer{NodeID: "n1", Name: "ns1", AdvertiseAddr: addr1, Role: "rpz_puller", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
 	_ = st1.UpsertPeer(ctx, store.Peer{NodeID: "n2", Name: "ns2", AdvertiseAddr: addr2, Role: "rpz_mirror", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
+	_ = st2.UpsertPeer(ctx, store.Peer{NodeID: "n2", Name: "ns2", AdvertiseAddr: addr2, Role: "rpz_mirror", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
 
 	tm := auth.NewTokenManager(jwtSecret, time.Hour)
 	srv1, err := NewServer(st1, b1, tm, mgr1, 800*time.Millisecond)

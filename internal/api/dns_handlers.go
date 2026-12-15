@@ -24,7 +24,6 @@ import (
 	"github.com/deka-dns/deka-dns/internal/cluster"
 	"github.com/deka-dns/deka-dns/internal/diag"
 	"github.com/deka-dns/deka-dns/internal/edge"
-	"github.com/deka-dns/deka-dns/internal/pki"
 	"github.com/deka-dns/deka-dns/internal/reverse"
 	"github.com/deka-dns/deka-dns/internal/rpz"
 	"github.com/deka-dns/deka-dns/internal/store"
@@ -77,8 +76,8 @@ type ClusterSyncAllResponse struct {
 }
 
 func (s *Server) handleInternalRPZBundle(w http.ResponseWriter, r *http.Request) {
-	if _, ok := pki.ExtractPeerNodeID(r.TLS); !ok {
-		writeError(w, http.StatusForbidden, "FORBIDDEN", "peer mTLS client certificate required")
+	if _, ok := s.activePeerID(r); !ok {
+		writeError(w, http.StatusForbidden, "FORBIDDEN", "active cluster member mTLS client certificate required")
 		return
 	}
 

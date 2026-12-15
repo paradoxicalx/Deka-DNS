@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -375,14 +377,28 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst 
 	return nil
 }
 
+// auditWriteTimeout bounds one audit insert once it is detached from the request.
+const auditWriteTimeout = 5 * time.Second
+
 func (s *Server) recordAudit(ctx context.Context, claims auth.Claims, nodeID, action, target string, detail any) {
 	id, err := newUUIDv4()
 	if err != nil {
+		log.Printf("audit: %s not recorded: %v", action, err)
 		return
 	}
 	detailBytes, err := json.Marshal(detail)
 	if err != nil || string(detailBytes) == "null" {
 		detailBytes = []byte("{}")
+	}
+	// Add who made the request when the detail is a JSON object (it always is in this package).
+	if ip, _ := ctx.Value(sourceIPKey{}).(string); ip != "" {
+		var obj map[string]any
+		if json.Unmarshal(detailBytes, &obj) == nil && obj != nil {
+			obj["source_ip"] = ip
+			if merged, mErr := json.Marshal(obj); mErr == nil {
+				detailBytes = merged
+			}
+		}
 	}
 	actor := claims.Username
 	if actor == "" {
@@ -392,7 +408,11 @@ func (s *Server) recordAudit(ctx context.Context, claims auth.Claims, nodeID, ac
 	if role == "" {
 		role = string(auth.RoleAdmin)
 	}
-	_ = s.store.InsertAuditLog(ctx, store.AuditLog{
+	// The change being audited has already happened, so a client that disconnects (cancelling the
+	// request context) must not make the record disappear.
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)
+	defer cancel()
+	if err := s.store.InsertAuditLog(writeCtx, store.AuditLog{
 		ID:           id,
 		TS:           time.Now().UTC().Unix(),
 		Actor:        actor,
@@ -402,7 +422,9 @@ func (s *Server) recordAudit(ctx context.Context, claims auth.Claims, nodeID, ac
 		Target:       target,
 		DetailJSON:   string(detailBytes),
 		OriginNodeID: s.mgr.SelfID(),
-	})
+	}); err != nil {
+		log.Printf("audit: %s by %s not recorded: %v", action, actor, err)
+	}
 }
 
 func newUUIDv4() (string, error) {
@@ -434,8 +456,24 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 			writeError(w, http.StatusForbidden, "CROSS_ORIGIN", "cross-origin write requests are not allowed")
 			return
 		}
+		if ip := sourceIPFromRemoteAddr(r.RemoteAddr); ip != "" {
+			r = r.WithContext(context.WithValue(r.Context(), sourceIPKey{}, ip))
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+type sourceIPKey struct{}
+
+// sourceIPFromRemoteAddr returns the host part of a connection's remote address. Forwarding
+// headers are deliberately ignored: the server has no trusted-proxy setting, so they are forgeable.
+// For requests relayed by another node this is that node's address, not the end user's.
+func sourceIPFromRemoteAddr(remote string) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(remote))
+	if err != nil {
+		return strings.TrimSpace(remote)
+	}
+	return host
 }
 
 func isStateChangingMethod(method string) bool {

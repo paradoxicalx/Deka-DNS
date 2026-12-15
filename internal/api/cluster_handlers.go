@@ -385,9 +385,19 @@ func (s *Server) handlePutPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
-	pol, err := s.commitPolicyUpdate(ctx, key, string(trimmed))
+	expect, err := parseIfMatch(r)
 	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		return
+	}
+
+	ctx := r.Context()
+	pol, err := s.commitPolicyUpdateIfMatch(ctx, key, string(trimmed), expect)
+	if err != nil {
+		if errors.Is(err, errPolicyConflict) {
+			writeError(w, http.StatusPreconditionFailed, "POLICY_CONFLICT", err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
@@ -400,10 +410,40 @@ func (s *Server) handlePutPolicy(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, pol)
 }
 
-func (s *Server) commitPolicyUpdate(ctx context.Context, key, payloadJSON string) (store.ClusterPolicy, error) {
-	return s.store.ApplyPolicyTransform(ctx, key, s.mgr.SelfID(), func(_ *store.ClusterPolicy) (string, error) {
+// errPolicyConflict means an If-Match precondition no longer holds.
+var errPolicyConflict = errors.New("policy was changed by someone else since it was read")
+
+// commitPolicyUpdateIfMatch stores payloadJSON like commitPolicyUpdate, but when expectVersion is
+// set it only does so if the stored policy still has that version (0 meaning "does not exist").
+// The comparison happens inside the store transaction, so two editors cannot both pass it.
+func (s *Server) commitPolicyUpdateIfMatch(ctx context.Context, key, payloadJSON string, expectVersion *int64) (store.ClusterPolicy, error) {
+	return s.store.ApplyPolicyTransform(ctx, key, s.mgr.SelfID(), func(existing *store.ClusterPolicy) (string, error) {
+		if expectVersion != nil {
+			var current int64
+			if existing != nil {
+				current = existing.Version
+			}
+			if current != *expectVersion {
+				return "", fmt.Errorf("%w (current version %d)", errPolicyConflict, current)
+			}
+		}
 		return payloadJSON, nil
 	})
+}
+
+// parseIfMatch reads an optional If-Match header holding a policy version, as a bare or quoted
+// integer. It returns nil when the header is absent.
+func parseIfMatch(r *http.Request) (*int64, error) {
+	raw := strings.TrimSpace(r.Header.Get("If-Match"))
+	if raw == "" {
+		return nil, nil
+	}
+	raw = strings.Trim(raw, `"`)
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || v < 0 {
+		return nil, fmt.Errorf("If-Match must be a policy version number, got %q", r.Header.Get("If-Match"))
+	}
+	return &v, nil
 }
 
 type createJoinTokenRequest struct {

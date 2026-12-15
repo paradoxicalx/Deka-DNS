@@ -1,0 +1,276 @@
+# Deka-DNS Code Audit Findings
+
+- **Date:** 2026-12-15
+- **Scope:** Go control plane (`cmd/`, `internal/`), Rust data plane (`edge/src/`), frontend (`web/src/`, grep-level only), deploy files.
+- **Method:** static reading plus targeted greps. No finding below has been reproduced by running code unless marked **Verified**.
+- **Status of this document:** a backlog. Nothing has been fixed. Per `AGENTS.md`, every fix must start with a failing test (TDD) and pass the quality gates before it is claimed done.
+
+## How to read this
+
+| Field | Meaning |
+| --- | --- |
+| Severity | Critical / High / Medium / Low, judged against the invariants in `AGENTS.md` section 3 and ISP-scale load. |
+| Confidence | **Read** = I read the code and the reasoning holds. **Verify** = plausible, but a test or a read of a third-party library is needed first. |
+| Location | File plus function. Line numbers are given only where I captured them; they may drift. |
+
+## Gate status observed during the audit
+
+| Gate | Result |
+| --- | --- |
+| `go vet ./...` (golang:1.26 container) | **Pass** (before and after group 1 fixes) |
+| `go test -race ./...` | First run (before any fix): 1 failure, `internal/api` `TestTelemetryClusterRemotePaginationOver1000` (`telemetry_alerts_test.go:1125`, got `Total=50 len=0`). After the group 1 fixes the full run passed, including that test, with no change to the pagination code, so it is **suspected flaky** and not yet investigated. Re-run it repeatedly before trusting it. |
+| `cargo fmt/clippy/test` | **Not run** (Rust toolchain not installed on the host) |
+| `npm run typecheck/build` | **Not run** (Node not installed on the host) |
+
+## Remediation status
+
+Work on group 1 ("security core") started on 2026-12-15. Each item below was written test-first (the new test was run and seen failing before the fix).
+
+| ID | Status | What changed | What is still open |
+| --- | --- | --- | --- |
+| HI-04 | **Fixed** | `newControlPlaneHTTPServer` in `cmd/deka-dns/main.go` sets `ReadHeaderTimeout` 10s, `IdleTimeout` 120s, `MaxHeaderBytes` 64 KiB. Shutdown now force-closes after the 2s grace period. No `WriteTimeout`, on purpose (exports and WebSockets). | - |
+| HI-05 | **Fixed** | Per-IP (10 failures / 10 min, block 10 min) and per-username (20 failures / 10 min, block 1 min) throttling with `429` + `Retry-After` (`internal/api/login_limiter.go`); at most 4 concurrent Argon2 verifications (`503` beyond that); unknown and disabled users now pay a full Argon2 cost (`auth.BurnPasswordVerify`); `VerifyPassword` caps stored parameters (m <= 256 MiB, t <= 10, p <= 16); a block event is written to the audit log as `auth.login_blocked`. | Individual failed logins are deliberately not audited (audit rows replicate by gossip and would be floodable); they are only throttled. The limiter is per node and in memory. |
+| HI-06 | **Mostly fixed** | Cookie/Bearer sessions are re-checked against the live user record on every request (`auth.AuthenticateWithLookup`): disabled or deleted users are rejected, the role comes from the store, and a password change invalidates older sessions through a password-hash fingerprint claim (`pv`). `reset-admin` therefore also ends old sessions. Tokens without `pv` are refused, so everyone logs in once after deploying. | Explicit logout still only clears the cookie; a stolen token stays valid until it expires (24h) unless the account changes. Needs a per-session or per-user epoch (schema change). |
+| HI-13 | **Mostly fixed** | `HandleJoin` serializes joins, refuses a `node_id` that already exists (including tombstones), signs the CSR and computes state before it consumes the token (a bad CSR no longer burns a single-use token), and validates `advertise_addr` (`host:port`, valid port, not unspecified/multicast/zoned, valid hostname). | `advertise_addr` can still point at private or loopback addresses (required by the lab and by tests), so the "other nodes dial it" concern is reduced, not removed. Token use is still burned if the final peer insert fails. |
+| CR-02 | **Partly fixed** | `handleInternalGossip` now merges state only from peers that are active members of the receiving node's own peer table. A node with a valid certificate that is unknown or removed gets `403` and nothing is merged. Reproduced first: an unknown node injected an admin user. | No certificate revocation list or shorter leaf lifetime; merged users and policies are still not schema-validated; a still-listed but compromised node remains trusted. |
+| CR-01 | **Not started** | - | Design decision needed: how joining nodes get signing material without receiving the CA key and the shared JWT secret (see section 1). |
+
+## Summary by severity
+
+| Severity | Count |
+| --- | --- |
+| Critical | 2 |
+| High | 13 |
+| Medium | 42 |
+| Low / Info | 14 |
+
+---
+
+## 1. Critical
+
+### CR-01 Joining node receives the cluster CA private key and the shared JWT secret
+- **Location:** `internal/cluster/join.go` (`JoinResponse`, `CAKeyPEM`, `jwt_secret`), `internal/pki/pki.go`.
+- **Confidence:** Read.
+- **Problem:** every node (and anyone holding a join token) obtains the Root CA key. Any node can mint a valid certificate for any node ID, and the same `jwt_secret` signs admin sessions and inter-node actor headers.
+- **Failure scenario:** one compromised or decommissioned node lets an attacker forge an `admin` JWT for the whole cluster and impersonate any peer over mTLS.
+- **Suggested fix:** keep the CA key on a single signer role (or use a short-lived intermediate per node); never ship `jwt_secret` to joiners, derive per-node keys instead; separate the key used for JWT from the key used for actor HMAC.
+
+### CR-02 No peer revocation, and gossip is not authorized or validated
+- **Location:** `internal/cluster/gossip.go` (`handleInternalGossip`, `mergeUsers`, `mergePolicies`, audit merge), `internal/api/cluster_handlers.go` (`handleDeletePeer`), `internal/pki/sni.go`.
+- **Confidence:** Read.
+- **Problem:** "delete peer" only soft-deletes the row. There is no CRL or certificate pinning, leaf certs live 5 years and the CA 10 years. The gossip handler checks only that the certificate node ID is well-formed, not that the peer is still known and not deleted. Merges accept user records (with password hashes and roles), policies and audit logs without authorization or schema checks.
+- **Failure scenario:** a deleted or hostile node keeps its certificate and pushes `{role: admin}` users or poisoned policies to all peers.
+- **Suggested fix:** reject gossip from deleted/unknown peers, add a revocation list distributed with metadata, shorten leaf lifetimes and add rotation, validate every merged record.
+
+---
+
+## 2. High
+
+### HI-01 Policy poison pill: one malformed policy breaks Sync on every node
+- **Location:** `internal/api/*` `handlePutPolicy` (no key allow-list or schema), `internal/syncer/syncer.go` `loadPolicyInput`.
+- **Confidence:** Read.
+- **Problem:** any valid JSON is accepted for any key. `loadPolicyInput` fails on a malformed policy, so **Sync Now fails everywhere**, and the bad policy replicates by gossip.
+- **Suggested fix:** validate on write (key allow-list, typed schema, size cap) using the same decoder the syncer uses; make `loadPolicyInput` skip-and-report instead of failing the whole sync.
+
+### HI-02 Policy version is `local MAX(version)+1`, not a cluster-wide counter
+- **Location:** policy write path in `internal/store`, `internal/syncer/syncer.go` (`applied_policy_version` vs target).
+- **Confidence:** Read (design level).
+- **Problem:** two nodes editing different keys at the same time both produce version N+1. A node that applied its own N+1 sees `applied == target` and reports **in sync** while missing the other change. This weakens invariant 4 (Pending Sync).
+- **Suggested fix:** derive the version from the Lamport clock or a content hash of the full policy set; compare hashes, not integers.
+
+### HI-03 `ApplyLocalNow` is not atomic after the edge reload
+- **Location:** `internal/syncer/syncer.go` (`compileAndReloadEdgeLocked`, backup removed by `defer`).
+- **Confidence:** Read.
+- **Problem:** after the edge accepts the new snapshot, a failure in block page `UpdateConfig` or `SetMeta` returns an error, but the edge already serves the new snapshot while `applied_policy_version` stays old. The backup is already deleted, so later failures cannot roll back.
+- **Suggested fix:** order steps so persistent state is written before the edge reload, or keep the backup until every step succeeds; make the whole apply idempotent.
+
+### HI-04 Public `:8443` server has no `ReadHeaderTimeout`, `IdleTimeout` or `MaxHeaderBytes`
+- **Location:** `cmd/deka-dns/main.go` (`http.Server{...}`).
+- **Confidence:** Read.
+- **Problem:** Slowloris-style connection holding on a public port. `Shutdown` also uses a 2s timeout and ignores the error with no forced `Close`, so hijacked WebSockets can linger.
+- **Suggested fix:** set `ReadHeaderTimeout`, `IdleTimeout`, `MaxHeaderBytes`; force-close after the grace period. (The block page server already sets these.)
+
+### HI-05 Login has no rate limit, lockout or audit; Argon2 cost is attacker-driven
+- **Location:** `internal/api/auth_handlers.go`, `internal/auth/password.go` (`VerifyPassword`).
+- **Confidence:** Read.
+- **Problem:** unauthenticated login runs Argon2id with m=64MB per attempt (memory/CPU DoS). Unknown users return faster than wrong passwords, a timing side channel for user enumeration. `VerifyPassword` trusts the Argon2 parameters stored in the hash with no upper cap, and users arrive through gossip, so a tampered hash can request huge memory. Failed logins are not audited.
+- **Suggested fix:** per-IP and per-user throttling with backoff, equalize timing with a dummy hash, cap parameters on decode, audit failures.
+
+### HI-06 Sessions are stateless and never re-checked
+- **Location:** `internal/auth/jwt.go`, `internal/auth/middleware.go`.
+- **Confidence:** Read.
+- **Problem:** a 24h HS256 JWT is not checked against the store. Disabled or deleted users, role changes and password resets take effect only at expiry. Logout does not revoke. `reset-admin` does not invalidate sessions.
+- **Suggested fix:** include a per-user `token_version` (or session id) and compare it in the middleware; bump it on password change, role change, disable and logout.
+
+### HI-07 Single SQLite connection: one long query stalls the whole control plane
+- **Location:** `internal/store/db.go` (`SetMaxOpenConns(1)`), `Compact`/`VACUUM`, telemetry queries.
+- **Confidence:** Read.
+- **Problem:** `VACUUM` on a DB up to 2 GB, or a slow export query, blocks login, gossip and API requests. PRAGMAs are applied once through `db.Exec`; if the connection is recycled, `foreign_keys` and `busy_timeout` are lost.
+- **Suggested fix:** one writer connection plus a small read pool (WAL allows concurrent readers); move pragmas into the DSN; run `VACUUM` off-peak with progress and a cap.
+
+### HI-08 Komdigi zone transfer: connection and goroutine leak, unbounded memory, long lock
+- **Location:** `internal/rpz/komdigi.go` (`transferZone`, `SyncOnce`).
+- **Confidence:** Read for memory and lock; **Verify** for the leak.
+- **Problems:**
+  1. `transferZone` dials a raw connection but only closes it on context cancel or on `tr.In` error. On normal completion, or on an early `return` from the `envCh` loop, the connection is never closed and the miekg producer goroutine can block on the unread channel. Check `miekg/dns` `Transfer` semantics, then add `defer dnsConn.Close()` and drain the channel.
+  2. `rrs = append(rrs, env.RR...)` keeps the whole zone as `dns.RR` objects (3M+ domains is on the order of GBs) with no record or byte cap. The cap `maxUncompressedBundleSize` is not applied to XFR.
+  3. `SyncOnce` holds `k.mu` for the entire network transfer, so `LoadDomains` (used by Sync Now) blocks for minutes.
+  4. `SyncOnce` also loads the previous bundle (`prevDomains`) while holding the transfer, doubling peak memory.
+  5. No TSIG and no sanity guard: an on-path attacker or a faulty upstream returning an empty or tiny zone can wipe the blocklist, or inject domains, with no "shrink more than X%" protection.
+- **Suggested fix:** close and drain properly, stream records into the compact domain list as they arrive, cap records and bytes, release the lock during network IO, add a shrink/empty guard before replacing the bundle.
+
+### HI-09 Edge: a slow upstream starves every other UDP packet
+- **Location:** `edge/src/server.rs:17` (`MAX_UDP_INFLIGHT = 4096`), `server.rs:103-120`; `edge/src/main.rs` (`DEFAULT_UPSTREAM_TIMEOUT` = 3s).
+- **Confidence:** Read.
+- **Problem:** one global semaphore covers all UDP work. When Unbound is slow or under a random-subdomain attack, up to 4096 tasks wait 3s each, and then packets that need no upstream at all (cache hits, blocked domains, reverse zones, REFUSED) are dropped too.
+- **Suggested fix:** acquire a separate, smaller permit only for the upstream stage; when it is exhausted, answer from cache/stale or SERVFAIL quickly instead of dropping.
+
+### HI-10 Edge: heavy per-query upstream cost
+- **Location:** `edge/src/upstream.rs:81` and `:86`.
+- **Confidence:** Read.
+- **Problem:** every cache-miss query binds a new UDP socket and allocates and zeroes a 65,535-byte buffer. At ISP load this is large CPU and memory churn (4096 in flight is about 256 MB of buffers). Identical in-flight queries are not coalesced, so a popular expiring name sends many duplicate queries to Unbound.
+- **Suggested fix:** a small pool of connected sockets (or one socket with ID demux), a stack or pooled 4 KB-ish buffer (grow only on demand), and single-flight per cache key.
+
+### HI-11 Edge: corrupt or missing snapshot at startup means a full outage
+- **Location:** `edge/src/main.rs` (`load_initial_snapshot`).
+- **Confidence:** Read.
+- **Problem:** on any load error the edge starts with an **empty snapshot**, so every client gets `REFUSED`. The Go side keeps a `.bak`, but the edge never tries it. This conflicts with invariant 2 (control plane restarts must never drop DNS).
+- **Suggested fix:** try the previous good snapshot (`.bak` or last-known-good link) before falling back to empty, and surface the condition in IPC stats and alerts.
+
+### HI-12 Edge: telemetry drain holds the ring lock and causes drops; no priority for important events
+- **Location:** `edge/src/telemetry.rs:96-103` (`drain`), `try_push` at about `:78`.
+- **Confidence:** Read.
+- **Problem:** `drain` holds the mutex while collecting up to 65,536 events; `try_push` uses `try_lock`, so every event arriving in that window is counted as dropped. The ring has no priority, so blocked and SERVFAIL events (which `AGENTS.md` invariant 7 wants kept at 100%) are dropped like any other. `dropped_events` is cumulative, so the Go side must handle the counter resetting when the edge restarts (**Verify** in `internal/telemetry`).
+- **Suggested fix:** swap the queue with an empty one under the lock (`mem::take`) and process outside; use a sharded or lock-free ring; keep a small separate priority queue for blocked/SERVFAIL/REFUSED.
+
+### HI-13 Cluster membership data trust (join)
+- **Location:** `internal/cluster/join.go`, `internal/cluster/token.go`.
+- **Confidence:** Read.
+- **Problem:** the joiner chooses its own `node_id` with no uniqueness check, and `UpsertPeer` overwrites an existing peer. `ConsumeJoinToken` burns a use before the CSR is signed and does not roll back on failure. `advertise_addr` is joiner-controlled and then dialed by every other node (blind SSRF and port-scan primitive).
+- **Suggested fix:** reject existing IDs, consume the token after success (or make it a transaction), validate and restrict `advertise_addr`.
+
+---
+
+## 3. Medium
+
+### Control plane: API and auth
+
+| ID | Location | Problem | Suggested fix |
+| --- | --- | --- | --- |
+| ME-01 | `internal/api/auth_handlers.go` `handleAuthSetup` | Unauthenticated, guarded only by an in-process mutex. A freshly joined node whose users have not replicated yet can be set up locally. No password policy (any non-empty password). | Refuse setup when the node is clustered; add a minimum password policy. |
+| ME-02 | actor header (HMAC) | Not bound to method, path or body, so it is replayable within its 30s window. Same secret as JWT. | Bind to request digest, use a separate key, add nonce. |
+| ME-03 | many handlers | Raw `err.Error()` returned to clients (SQL errors, peer addresses via the proxy error handler). | Map to stable error codes, log details server-side. |
+| ME-04 | server wiring | No security headers seen (CSP, `X-Frame-Options`, HSTS, `nosniff`) and no Origin/CSRF check on mutating calls; only `SameSite=Lax`. | Add a header middleware and Origin check. **Verify** with a grep for headers first. |
+| ME-05 | `recordAudit` | Swallows errors, uses the request context, and does not record the source IP. | Log failures, record client IP, use a detached context. |
+| ME-06 | `handleCreateJoinToken` | No cap on TTL or max uses. | Enforce upper bounds. |
+| ME-07 | `cmd/deka-dns` `reset-admin --password` | Password visible in the process list and shell history. | Read from stdin or a prompt. |
+| ME-08 | `handleLocalWSPing` | No `SetReadLimit` and no deadlines (memory and idle-connection DoS). | Add limit, deadlines and a pong handler. |
+| ME-09 | telemetry handlers | The lowest role (viewer) can export raw query logs with client IPs and live-stream them. Privacy and compliance exposure. | Restrict to operator/admin and audit exports. |
+| ME-10 | peer `ReverseProxy` transport | No `ResponseHeaderTimeout`; a hung peer holds the proxied request. | Add timeouts. |
+| ME-11 | `internal/api` | `handlePutPolicy` has no optimistic concurrency, so edits silently overwrite (lost update). | Add `If-Match`/version check. |
+
+### Control plane: cluster and PKI
+
+| ID | Location | Problem | Suggested fix |
+| --- | --- | --- | --- |
+| ME-12 | `upsertSelfPeer` | On restart it sets `Deleted=false` with a bumped Lamport, so a peer the admin deleted comes back. | Respect a tombstone; require re-join. |
+| ME-13 | `runJoin` / `JoinCluster` | No guard against an already-initialized data dir; PKI and node meta are overwritten, and a partial failure leaves a half-joined node (`missing node_id`). | Refuse if initialized; write atomically, then mark complete. |
+| ME-14 | `ensureNodeIdentity` | `ca.crt` (the marker) is written before the other files, so a crash leaves a permanently broken state. `writeFileWithPerm` is not atomic and writes before chmod on existing files. | Temp file + chmod + rename; write the marker last. |
+| ME-15 | `AdvanceLamport` | Accepts any remote value; near `MaxInt64`, `cur+1` wraps and breaks LWW. | Clamp and reject absurd jumps. |
+| ME-16 | `mergeUsers` | Silently deletes an active user on a username collision. The last-admin check is local, so concurrent demotions on two nodes can leave zero admins. | Deterministic conflict rule; guard in merge. |
+| ME-17 | gossip heartbeat | Every 10s per peer it sends full state (users with hashes, all policy payloads, 500 audit rows). The receiver does one insert per audit row under `mergeMu` without a transaction (partial merges). `NewPeerTransport` is rebuilt per peer per heartbeat (CA parse, key pair, fresh TLS handshake). | Delta gossip by Lamport watermark, batch in a transaction, cache transports. |
+| ME-18 | `pki.NewSNITLSConfig` | UI config allows TLS 1.2. No certificate rotation or renewal code exists, so the 5-year expiry will break the cluster. `SignNodeCSR` copies non-internal SANs/IPs from the CSR without validation. | Set TLS 1.3 minimum where possible, add rotation, whitelist SANs. |
+| ME-19 | `advertise_addr` default | Falls back to `127.0.0.1:port` when bound to `0.0.0.0`, a silent misconfiguration. | Fail with a clear error. |
+
+### Control plane: syncer, telemetry, storage
+
+| ID | Location | Problem | Suggested fix |
+| --- | --- | --- | --- |
+| ME-20 | `internal/syncer` `LoadDomains` | Loads all 3M+ domains into a `[]string` (about 150-250 MB) and rewrites the full snapshot, plus a backup copy, on every change. | Stream into the encoder; skip rewrite when the content hash is unchanged. |
+| ME-21 | `internal/telemetry/aggregator.go` | Top-K is first-come-first-served, not true top-K. A random-subdomain attack fills the 50k slots and sends all legitimate domains to `__other__` for that hour. Future timestamps (up to +24h) can advance `latestHourTS` and prune seen-sets early. | Space-saving / count-min sketch; clamp timestamps. |
+| ME-22 | `StreamHub` / WebSocket | No cap on subscribers per node; each evaluates glob filters (backtracking) on every event. | Per-user and global caps; compile filters once; linear-time matcher. |
+| ME-23 | telemetry pipeline | The drain loop caps around 8x2048 events per 250 ms (about 65k eps), below an ISP peak; the edge ring will drop. | Raise throughput or batch size; expose the drop rate in the UI. |
+| ME-24 | `query_events` | Indexed only on `ts`, `domain+ts`, `action+ts` (`003_telemetry_alerts.sql`). `LIKE '%x%'` on domain/client IP forces full scans; `COUNT(*)` on every page; `OFFSET` paging is O(n^2) and unstable. | Add `client_ip` and `rcode`/`qtype` indexes, keyset pagination, cached or approximate counts. |
+| ME-25 | cluster merge/export | Per-node top-N merge is approximate and silently truncates beyond `maxClusterFetchLimit`; exports load all rows in memory. | Stream, document the approximation. |
+| ME-26 | `komdigi` poll loop (`cmd/deka-dns/main.go`) | Ticks every 1s and reads SQLite plus unmarshals JSON each second. | Event-driven or a 15-30s tick. |
+| ME-27 | systemd units | No `User=`, no sandboxing (`NoNewPrivileges`, `ProtectSystem`, `PrivateTmp`), no ordering. The DB (holds `jwt_secret` and password hashes) permissions depend on umask. | Harden units; set DB mode 0600 explicitly. |
+| ME-28 | no per-key policy limits | Policy size and count are unbounded, so the DB grows via gossip. | Size and count limits. |
+
+### Provisioner and other Go
+
+| ID | Location | Problem | Suggested fix |
+| --- | --- | --- | --- |
+| ME-29 | `internal/provisioner/ssh_client.go` | Trust-on-first-use host key when no fingerprint is supplied. `syncBuffer` is unbounded (remote output can grow memory). Context cancel leaves a goroutine until `done`. `DownloadFile` with `maxBytes <= 0` does an unbounded `ReadAll`. `Run` relies on callers to `ShellQuote`. | Require or display the fingerprint, cap buffers, make `maxBytes` mandatory. |
+| ME-30 | `internal/unbound/manager.go` | `m.mu` is held across external commands and the probe, blocking other applies. Config and staging files are 0644. | Narrow the critical section; 0640. |
+| ME-31 | `internal/blockpage/server.go` | `generateLocalTLSConfig` creates a 10-year self-signed cert with `DNSNames: ["*"]` (not a valid wildcard) and TLS 1.2 minimum; per-request template execution with no output cap if admin-supplied template is heavy. `sanitizeCSS` strips only `</style` and `<script`. | Document or cap; consider a stricter CSS allowlist. Low exploitability (admin-only input). |
+
+### Edge (Rust)
+
+| ID | Location | Problem | Suggested fix |
+| --- | --- | --- | --- |
+| ME-32 | `edge/src/pipeline.rs:277` vs `:340` | Full `Message::from_vec` parse and allocations happen **before** RRL. A flood from an over-limit IP still costs a full parse per packet. | Run the RRL check first (it needs only the source IP); parse lazily only for slip. |
+| ME-33 | `edge/src/pipeline.rs:681-709` | `record_telemetry` builds a `QueryEvent` with 6 `String` allocations and a `to_string()` for every query, even when the ring is full or contended (the attack case). Also `qtype_str` and `norm_qname` allocate per query. | Check capacity first or push a compact struct; intern group names. |
+| ME-34 | `edge/src/cache.rs:133-151` | When a shard is full, every insert of a new key does a full `retain` scan and then repeated `min_by_key` scans under the shard mutex (shard of about 3k entries). Latency spikes on the hot path. | Real LRU/CLOCK with O(1) eviction, or batched eviction. |
+| ME-35 | `edge/src/rrl.rs:284-323` | Under a spoofed-IP flood, every new key in a full shard triggers `retain` (O(4096)) under the shard lock, and an eviction allocates a vector of all entries. Evicting the oldest 1/8 also resets limits for abusive IPs. | Amortize cleanup (time-based sweep), cap per-shard work. |
+| ME-36 | `edge/src/server.rs:105`, `:118`, `:165` | One UDP receive loop on one socket (single-core receive limit), a `to_vec()` and a task spawn per packet. `tracing::warn!` fires **per dropped packet** when limits are hit, so a flood becomes a log flood. | `SO_REUSEPORT` with N sockets, buffer reuse, rate-limited logging. |
+| ME-37 | `edge/src/server.rs:20` and TCP loop | 1024 global TCP slots, no per-IP limit, and no maximum connection lifetime or queries per connection. A client sending one query every 9s holds a slot forever. | Per-IP cap, max lifetime, max queries per connection. |
+| ME-38 | `edge/src/pipeline.rs:323-337` | NOTIMP and FORMERR responses are sent to any source before RRL, so they are not rate limited. Reverse zones answer any source IP by design (SOA, NS with glue), which is a reflection surface limited only by RRL on a spoofable address. | Apply RRL earlier (ME-32); keep reverse answers small. |
+| ME-39 | `edge/src/pipeline.rs:545-553` | The staleness guard (`ptr_eq` plus epoch) is checked before `cache.insert`, but a reload can complete between the check and the insert, leaving a pre-reload entry in the new cache until its TTL. Blocked domains are unaffected because blocking runs before the cache lookup. | Insert under an epoch check inside the shard, or store the epoch in the entry. Low impact. |
+| ME-40 | `edge/src/cache.rs` / `pipeline.rs` | The cached wire is the upstream answer including its OPT record, keyed only by the DO bit. A non-EDNS client may be served a response containing OPT. | **Verify** in `rewrite_cached_wire`; strip or add OPT per request. |
+| ME-41 | `edge/src/ipc.rs` | Snapshot reload reads the whole payload (up to 512 MiB) into memory, then decodes while the previous snapshot is still live (about 2x peak). No per-connection idle timeout or connection limit on the IPC socket (local root only). | Stream from file with a size check; add idle timeout. |
+| ME-42 | docs vs code | `AGENTS.md` mentions optional DoT on `:853`, but `edge/src/server.rs` has no TLS listener. | **Verify**; either implement or update the docs. |
+
+---
+
+## 4. Low / Info
+
+| ID | Area | Note |
+| --- | --- | --- |
+| LO-01 | Go | `cleanPeerHost` is duplicated in 3 places and `newUUIDv4` in 5 places. Consolidate. |
+| LO-02 | Go store | `ErrNotFound = sql.ErrNoRows` aliasing hides which layer produced it. |
+| LO-03 | Go cluster | `advertise_addr` and joiner node-ID validation is weak (only whitespace, `/` and `.` rejected). |
+| LO-04 | Go SPA | `handleSPA` builds `http.FileServerFS` per request and sets no cache headers; hashed assets could be `immutable`. |
+| LO-05 | Go edge snapshot | The snapshot is written with temp+fsync+rename, but the directory is not fsynced afterwards. Files are created 0600, which matters if the edge ever runs as a non-root user. |
+| LO-06 | Go webhook | `ForceAttemptHTTP2` with env proxies when `allowPrivate`; confirm intended. Secrets in URLs are redacted in errors (good). |
+| LO-07 | Rust RRL | `slip_counter` is global, so slip fairness is across all clients, not per client. |
+| LO-08 | Rust trie | `expect("label table overflow")` and similar are builder-side only; acceptable, but a snapshot with more than 2^32 labels would panic the reload thread (caught by `spawn_blocking`). |
+| LO-09 | Rust upstream | `forward` accepts the first response with matching ID and QR but does not compare the question section. Low risk on loopback. |
+| LO-10 | Frontend | `AccessedDomains.tsx`: `setLiveRows((prev) => [row, ...prev].slice(...))` copies the array and re-renders per message; batch with `requestAnimationFrame` at high `max_per_sec`. |
+| LO-11 | Frontend | `App.tsx:180` polls cluster state every 15s per open tab (a fan-out to all peers). Consider backoff when the tab is hidden. |
+| LO-12 | Frontend | No auto-reconnect on live stream close (manual only); acceptable, but note for UX. |
+| LO-13 | Deploy | `deka-lab.sh` is untracked; commit it (only under the owner's git identity, no AI trailer, per `AGENTS.md`). |
+| LO-14 | Docs | `AGENTS.md` paths point to `/home/dhedhy/...`, which does not exist on this machine. |
+
+---
+
+## 5. Checked and found sound (keep these when refactoring)
+
+- **Webhook SSRF guard:** dial-time IP checks, redirect handling and URL redaction in `internal/alerts/webhook.go`.
+- **Dig diagnostic:** the target server is the fixed local edge address (`EdgeDNSAddr`), not user input, so it is not an SSRF or amplification vector. Domain and qtype are validated.
+- **Block page rendering:** `html/template` auto-escaping, URL sanitizers for logo, website, WhatsApp and email, and server timeouts set.
+- **Snapshot loader (Rust):** size caps (512 MiB payload, 64 MiB meta), SHA-256 check, capped decompression, trailing-byte check.
+- **IPC socket (Rust):** directory 0700, socket 0600, refuses to remove a non-socket path, bounded request line (64 KiB), bounded drain (65,536).
+- **Atomic writes:** temp file, fsync and rename for the snapshot and Komdigi bundles.
+- **Provisioner secrets:** redaction of credentials in logs (`redactSecrets`) and RAM-only handling.
+- **Frontend:** no `dangerouslySetInnerHTML`, `eval` or `innerHTML`; tokens are not stored in `localStorage`; WebSocket and chart cleanup is present.
+- **Zero open resolver:** policy lookup precedes any recursion, with `REFUSED` for unlisted sources (also observed in the Docker lab traffic test).
+
+---
+
+## 6. Not yet audited (limits of this pass)
+
+- Go: `internal/rpz/importer.go`, `internal/alerts/{evaluator,rules}.go`, `internal/provisioner/{jobs,provisioner,preflight}.go` (only grepped), `internal/reverse/*`, `internal/telemetry/sampler.go`, most of `internal/store/telemetry_store.go` SQL, `internal/api/alerts_handlers.go`.
+- Rust: `edge/src/policy.rs` lookup structure, `reverse.rs` PTR parsing, `trie.rs` lookup, `pipeline.rs` response builders (`build_override_response`, `synthesize_block_response`) beyond the packet path. The invariant 6 behavior (AAAA/HTTPS/SVCB NODATA) was exercised by the lab test but not code-reviewed line by line.
+- Frontend: component-level review (grep-level only).
+- Dynamic checks: `cargo` gates, `npm` gates, `go test -race` result, fuzzing of the wire parser and snapshot decoder, load testing.
+
+## 7. Suggested fix order
+
+1. **Security core (CR-01, CR-02, HI-05, HI-06, HI-04, HI-13):** key distribution, revocation, login throttling, session revocation, server timeouts.
+2. **Correctness of sync (HI-01, HI-02, HI-03, ME-16, ME-12):** validate policies, fix versioning, make apply atomic.
+3. **Edge resilience (HI-09, HI-11, HI-12, ME-32 to ME-37):** upstream isolation, snapshot fallback, telemetry ring, RRL before parse.
+4. **Leaks and memory (HI-08, ME-20, ME-29):** zone transfer, snapshot build, SSH buffers.
+5. **Performance (HI-07, HI-10, ME-17, ME-24, ME-26):** DB connections, upstream sockets, gossip deltas, indexes.
+6. **Hardening and cleanup (remaining Medium and Low).**
+
+Each item should be fixed with a failing test first, and the Go, Rust and frontend gates run and their output observed before it is called done.

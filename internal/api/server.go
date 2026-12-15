@@ -51,6 +51,10 @@ type Server struct {
 	setupMu sync.Mutex
 	userMu  sync.Mutex
 
+	ipLimiter   *loginLimiter
+	userLimiter *loginLimiter
+	loginSlots  chan struct{}
+
 	dnsSvc       atomic.Pointer[DNSServices]
 	telemetrySvc atomic.Pointer[TelemetryServices]
 	provJM       atomic.Pointer[provisioner.JobManager]
@@ -100,6 +104,13 @@ func NewServer(
 		distFS:      distFS,
 		indexHTML:   indexHTML,
 		transports:  make(map[string]*http.Transport),
+		ipLimiter: newLoginLimiter(loginLimiterConfig{
+			Window: loginIPWindow, MaxFailures: loginIPMaxFailures, Block: loginIPBlock,
+		}),
+		userLimiter: newLoginLimiter(loginLimiterConfig{
+			Window: loginUserWindow, MaxFailures: loginUserMaxFailures, Block: loginUserBlock,
+		}),
+		loginSlots: make(chan struct{}, loginHashSlots),
 	}
 
 	s.registerRoutes()
@@ -208,12 +219,28 @@ func (s *Server) registerRoutes() {
 	topMux.HandleFunc("POST /api/v1/internal/gossip", s.handleInternalGossip)
 	topMux.HandleFunc("GET /api/v1/internal/rpz/bundle", s.handleInternalRPZBundle)
 
-	authedHandler := auth.Authenticate(s.tm, isPeerMTLS)(authedMux)
+	authedHandler := auth.AuthenticateWithLookup(s.tm, isPeerMTLS, s.lookupSessionUser)(authedMux)
 	topMux.Handle("/api/", authedHandler)
 	topMux.Handle("/api", authedHandler)
 	topMux.HandleFunc("/", s.handleSPA)
 
 	s.handler = s.bootstrapSNIGuard(topMux)
+}
+
+// lookupSessionUser resolves the live account state used to validate session cookies.
+func (s *Server) lookupSessionUser(ctx context.Context, userID string) (auth.UserState, bool, error) {
+	u, err := s.store.GetUserByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return auth.UserState{}, false, nil
+		}
+		return auth.UserState{}, false, err
+	}
+	return auth.UserState{
+		Role:                auth.Role(u.Role),
+		PasswordFingerprint: auth.PasswordFingerprint(u.PasswordHash),
+		Active:              !u.Deleted && !u.Disabled,
+	}, true, nil
 }
 
 func (s *Server) bootstrapSNIGuard(next http.Handler) http.Handler {

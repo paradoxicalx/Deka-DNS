@@ -58,6 +58,9 @@ type Claims struct {
 	Username string `json:"username"`
 	Role     Role   `json:"role"`
 	Exp      int64  `json:"exp"`
+	// PV is a fingerprint of the password hash the session was issued against. A password
+	// change (on any node) alters it, which invalidates every earlier session of that user.
+	PV string `json:"pv,omitempty"`
 }
 
 type jwtHeader struct {
@@ -87,8 +90,14 @@ func (tm *TokenManager) Secret() []byte {
 	return bytes.Clone(tm.secret)
 }
 
-// Issue creates a signed HS256 JWT for the given user and role.
+// Issue creates a signed HS256 JWT for the given user and role without a password fingerprint.
 func (tm *TokenManager) Issue(userID, username string, role Role) (string, error) {
+	return tm.IssueWithFingerprint(userID, username, role, "")
+}
+
+// IssueWithFingerprint creates a signed HS256 JWT bound to a password-hash fingerprint
+// (see PasswordFingerprint).
+func (tm *TokenManager) IssueWithFingerprint(userID, username string, role Role, pv string) (string, error) {
 	if tm == nil || len(tm.secret) == 0 {
 		return "", errors.New("token manager secret must not be empty")
 	}
@@ -108,6 +117,7 @@ func (tm *TokenManager) Issue(userID, username string, role Role) (string, error
 		Username: username,
 		Role:     role,
 		Exp:      time.Now().Add(tm.ttl).Unix(),
+		PV:       pv,
 	}
 	payloadBytes, err := json.Marshal(claims)
 	if err != nil {

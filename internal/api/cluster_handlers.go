@@ -170,6 +170,19 @@ func (s *Server) handleInternalGossip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A valid certificate only proves the CA once signed it. Merge state only from nodes this
+	// cluster currently lists as active members: unknown nodes cannot introduce themselves
+	// through the payload, and removed nodes cannot keep injecting users or policies.
+	member, err := s.store.GetPeer(r.Context(), peerID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	if err != nil || member.Deleted {
+		writeError(w, http.StatusForbidden, "UNKNOWN_PEER", "sender is not an active member of this cluster")
+		return
+	}
+
 	resp, err := s.mgr.MergeGossip(r.Context(), payload, time.Now().UTC())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "GOSSIP_ERROR", err.Error())

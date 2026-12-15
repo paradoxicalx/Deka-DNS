@@ -137,6 +137,31 @@ func VerifyActorHeaders(h http.Header, secret []byte, now time.Time) (Claims, er
 // Non-mTLS requests (and mTLS requests without actor headers) always strip X-Deka-Actor-* headers
 // before evaluating cookie or Bearer credentials.
 func Authenticate(tm *TokenManager, isPeerMTLS func(*http.Request) bool) func(http.Handler) http.Handler {
+	return AuthenticateWithLookup(tm, isPeerMTLS, nil)
+}
+
+// UserState is the live account state consulted for every session-authenticated request.
+type UserState struct {
+	Role                Role
+	PasswordFingerprint string
+	Active              bool
+}
+
+// UserLookup resolves the current state of userID. found=false means the user does not exist.
+type UserLookup func(ctx context.Context, userID string) (state UserState, found bool, err error)
+
+// PasswordFingerprint returns a short, non-reversible tag of a stored password hash.
+func PasswordFingerprint(passwordHash string) string {
+	sum := sha256.Sum256([]byte(passwordHash))
+	return base64.RawURLEncoding.EncodeToString(sum[:12])
+}
+
+// AuthenticateWithLookup behaves like Authenticate and, when lookup is non-nil, also re-checks
+// cookie or Bearer sessions against the live user record: disabled or deleted users, changed
+// passwords and tokens without a password fingerprint are rejected, and the role is taken from
+// the current record rather than the token. Signed peer actor headers skip the lookup because
+// the origin node already authenticated the user.
+func AuthenticateWithLookup(tm *TokenManager, isPeerMTLS func(*http.Request) bool, lookup UserLookup) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if tm == nil {
@@ -167,6 +192,20 @@ func Authenticate(tm *TokenManager, isPeerMTLS func(*http.Request) bool) func(ht
 			if err != nil {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
+			}
+
+			if lookup != nil {
+				state, found, lookupErr := lookup(r.Context(), claims.UserID)
+				if lookupErr != nil {
+					http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				if !found || !state.Active || !state.Role.IsValid() ||
+					claims.PV == "" || claims.PV != state.PasswordFingerprint {
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+				claims.Role = state.Role
 			}
 
 			ctx := context.WithValue(r.Context(), claimsContextKey, claims)

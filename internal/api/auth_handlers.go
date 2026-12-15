@@ -1,8 +1,11 @@
 package api
 
 import (
+	"context"
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/deka-dns/deka-dns/internal/auth"
@@ -105,27 +108,62 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ipKey := loginClientKey(r.RemoteAddr)
+	userKey := strings.ToLower(username)
+	if wait := max(s.ipLimiter.blockedFor(ipKey), s.userLimiter.blockedFor(userKey)); wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		writeError(w, http.StatusTooManyRequests, "TOO_MANY_ATTEMPTS", "too many failed login attempts, try again later")
+		return
+	}
+
+	// Bound the number of concurrent Argon2id verifications (each needs about 64 MiB).
+	select {
+	case s.loginSlots <- struct{}{}:
+		defer func() { <-s.loginSlots }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		writeError(w, http.StatusServiceUnavailable, "SERVER_BUSY", "login is busy, retry shortly")
+		return
+	}
+
+	fail := func() {
+		ipBlocked := s.ipLimiter.recordFailure(ipKey)
+		userBlocked := s.userLimiter.recordFailure(userKey)
+		if ipBlocked || userBlocked {
+			s.recordAudit(context.WithoutCancel(r.Context()), auth.Claims{Username: "anonymous", Role: auth.RoleViewer},
+				s.mgr.SelfID(), "auth.login_blocked", userKey, map[string]any{
+					"ip":         ipKey,
+					"username":   userKey,
+					"ip_blocked": ipBlocked,
+				})
+		}
+		writeError(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "invalid username or password")
+	}
+
 	u, err := s.store.GetUserByUsername(r.Context(), username)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "invalid username or password")
+			auth.BurnPasswordVerify(req.Password)
+			fail()
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
 	if u.Deleted || u.Disabled {
-		writeError(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "invalid username or password")
+		auth.BurnPasswordVerify(req.Password)
+		fail()
 		return
 	}
 
 	ok, err := auth.VerifyPassword(req.Password, u.PasswordHash)
 	if err != nil || !ok {
-		writeError(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "invalid username or password")
+		fail()
 		return
 	}
+	s.userLimiter.reset(userKey)
 
-	tok, err := s.tm.Issue(u.ID, u.Username, auth.Role(u.Role))
+	tok, err := s.tm.IssueWithFingerprint(u.ID, u.Username, auth.Role(u.Role), auth.PasswordFingerprint(u.PasswordHash))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "TOKEN_ERROR", err.Error())
 		return

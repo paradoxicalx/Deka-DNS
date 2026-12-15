@@ -425,7 +425,11 @@ func (n *runningNode) Shutdown() {
 		}
 		if n.httpSrv != nil {
 			shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = n.httpSrv.Shutdown(shutCtx)
+			if err := n.httpSrv.Shutdown(shutCtx); err != nil {
+				// Graceful drain timed out (for example hijacked WebSockets or slow clients):
+				// force-close remaining connections so shutdown cannot hang on them.
+				_ = n.httpSrv.Close()
+			}
 			cancel()
 		}
 		if n.listener != nil {
@@ -558,7 +562,7 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 	)
 	srv.SetProvisioner(provJM)
 
-	hs := &http.Server{Handler: srv.Handler()}
+	hs := newControlPlaneHTTPServer(srv.Handler())
 	hbCtx, hbCancel := context.WithCancel(ctx)
 	flushCtx, flushCancel := context.WithCancel(context.WithoutCancel(ctx))
 
@@ -1020,4 +1024,22 @@ func newUUIDv4() (string, error) {
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
 		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+const (
+	controlPlaneReadHeaderTimeout = 10 * time.Second
+	controlPlaneIdleTimeout       = 120 * time.Second
+	controlPlaneMaxHeaderBytes    = 64 << 10
+)
+
+// newControlPlaneHTTPServer builds the public :8443 server with Slowloris protections.
+// WriteTimeout and ReadTimeout are intentionally left unset: telemetry exports and
+// WebSocket streams are long-lived and enforce their own per-write deadlines.
+func newControlPlaneHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: controlPlaneReadHeaderTimeout,
+		IdleTimeout:       controlPlaneIdleTimeout,
+		MaxHeaderBytes:    controlPlaneMaxHeaderBytes,
+	}
 }

@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +59,7 @@ type Manager struct {
 	peerTimeout   time.Duration
 	edgeVersion   string
 	mergeMu       sync.Mutex
+	joinMu        sync.Mutex
 }
 
 // NewManager constructs a cluster Manager for the local node.
@@ -117,22 +121,36 @@ func (m *Manager) HandleJoin(ctx context.Context, req JoinRequest) (JoinResponse
 		return JoinResponse{}, errors.New("cluster jwt_secret is not initialized")
 	}
 
+	// Serialize joins so the node_id uniqueness check and the peer insert are atomic.
+	m.joinMu.Lock()
+	defer m.joinMu.Unlock()
+
+	// node_id is chosen by the joiner. Never let a join replace (or resurrect) an existing peer,
+	// including tombstones: removed nodes must re-join with a fresh identity.
+	if _, err := m.store.GetPeer(ctx, req.NodeID); err == nil {
+		return JoinResponse{}, fmt.Errorf("node_id %q is already registered in this cluster", req.NodeID)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return JoinResponse{}, fmt.Errorf("check existing node_id: %w", err)
+	}
+
+	// Do every step that can fail for reasons unrelated to the token before consuming it, so a
+	// malformed CSR or a transient error does not burn a single-use token.
+	leafCertPEM, err := pki.SignNodeCSR(m.bundle.CACertPEM, m.bundle.CAKeyPEM, []byte(req.CSRPEM), req.NodeID)
+	if err != nil {
+		return JoinResponse{}, fmt.Errorf("sign joining node CSR: %w", err)
+	}
+	targetVer, err := m.store.MaxTargetPolicyVersion(ctx)
+	if err != nil {
+		return JoinResponse{}, err
+	}
+
 	now := time.Now().UTC().Unix()
 	tok, err := m.store.ConsumeJoinToken(ctx, req.TokenID, hashSecretSHA256(req.BootstrapSecret), now)
 	if err != nil {
 		return JoinResponse{}, err
 	}
 
-	leafCertPEM, err := pki.SignNodeCSR(m.bundle.CACertPEM, m.bundle.CAKeyPEM, []byte(req.CSRPEM), req.NodeID)
-	if err != nil {
-		return JoinResponse{}, fmt.Errorf("sign joining node CSR: %w", err)
-	}
-
 	lamport, err := m.store.NextLamport(ctx)
-	if err != nil {
-		return JoinResponse{}, err
-	}
-	targetVer, err := m.store.MaxTargetPolicyVersion(ctx)
 	if err != nil {
 		return JoinResponse{}, err
 	}
@@ -409,8 +427,8 @@ func validateJoinRequest(req JoinRequest) error {
 	if strings.TrimSpace(req.NodeName) == "" {
 		return errors.New("node_name must not be empty")
 	}
-	if strings.TrimSpace(req.AdvertiseAddr) == "" {
-		return errors.New("advertise_addr must not be empty")
+	if err := validateAdvertiseAddr(req.AdvertiseAddr); err != nil {
+		return fmt.Errorf("invalid advertise_addr: %w", err)
 	}
 	if !isValidRole(config.NodeRole(req.Role)) {
 		return fmt.Errorf("invalid node role %q", req.Role)
@@ -428,4 +446,50 @@ func isValidRole(role config.NodeRole) bool {
 	default:
 		return false
 	}
+}
+
+// validateAdvertiseAddr checks the host:port a joining node asks every other node to dial.
+// It must be a concrete, routable-looking endpoint: never unspecified, multicast, scoped or
+// carrying URL syntax.
+func validateAdvertiseAddr(addr string) error {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return errors.New("must not be empty")
+	}
+	host, portStr, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		return fmt.Errorf("must be host:port: %w", err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("invalid port %q", portStr)
+	}
+	if host == "" {
+		return errors.New("host must not be empty")
+	}
+	if ip, perr := netip.ParseAddr(host); perr == nil {
+		if ip.Zone() != "" {
+			return errors.New("IPv6 zone identifiers are not allowed")
+		}
+		if ip.IsUnspecified() || ip.IsMulticast() {
+			return fmt.Errorf("host %s is not a valid peer address", host)
+		}
+		return nil
+	}
+	if len(host) > 253 {
+		return errors.New("hostname too long")
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return fmt.Errorf("invalid hostname %q", host)
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isAlnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+			if !isAlnum && c != '-' && c != '_' {
+				return fmt.Errorf("invalid hostname %q", host)
+			}
+		}
+	}
+	return nil
 }

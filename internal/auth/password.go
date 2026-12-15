@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -17,6 +18,12 @@ const (
 	argonThreads uint8  = 2
 	argonKeyLen  uint32 = 32
 	argonSaltLen        = 16
+
+	// Upper bounds applied to parameters read from a stored hash. Hashes replicate between
+	// nodes, so a tampered record must not be able to demand unbounded memory or CPU.
+	maxArgonMemoryKiB uint32 = 256 * 1024
+	maxArgonTime      uint32 = 10
+	maxArgonThreads   uint32 = 16
 )
 
 // HashPassword hashes a plaintext password using Argon2id (t=3, m=65536, p=2, keyLen=32)
@@ -60,7 +67,8 @@ func VerifyPassword(plain, encoded string) (bool, error) {
 	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &mem, &timeCost, &threads); err != nil || fmt.Sprintf("m=%d,t=%d,p=%d", mem, timeCost, threads) != parts[3] {
 		return false, errors.New("invalid argon2id parameters")
 	}
-	if mem == 0 || timeCost == 0 || threads == 0 || threads > 255 {
+	if mem == 0 || timeCost == 0 || threads == 0 ||
+		mem > maxArgonMemoryKiB || timeCost > maxArgonTime || threads > maxArgonThreads {
 		return false, errors.New("argon2id parameters out of range")
 	}
 
@@ -76,4 +84,22 @@ func VerifyPassword(plain, encoded string) (bool, error) {
 
 	derived := argon2.IDKey([]byte(plain), salt, timeCost, mem, uint8(threads), uint32(len(expectedHash)))
 	return subtle.ConstantTimeCompare(derived, expectedHash) == 1, nil
+}
+
+var (
+	burnHashOnce sync.Once
+	burnHash     string
+)
+
+// BurnPasswordVerify performs a full-cost Argon2id verification against a throwaway hash and
+// discards the result. Login calls it for unknown or disabled users so that response time does
+// not reveal whether a username exists.
+func BurnPasswordVerify(plain string) {
+	burnHashOnce.Do(func() {
+		burnHash, _ = HashPassword("deka-dns-timing-equalizer")
+	})
+	if burnHash == "" {
+		return
+	}
+	_, _ = VerifyPassword(plain, burnHash)
 }

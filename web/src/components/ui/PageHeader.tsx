@@ -18,9 +18,9 @@ export function PageHeader({ description, meta, actions }: PageHeaderProps) {
             {meta}
           </div>
         )}
-        <p className="m-0 text-body" style={{ color: 'var(--text-secondary)' }}>
+        <div className="text-body" style={{ color: 'var(--text-secondary)' }}>
           {description}
-        </p>
+        </div>
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>

@@ -1,4 +1,4 @@
-import { forwardRef, type InputHTMLAttributes, type ReactNode } from 'react';
+import { forwardRef, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react';
 
 interface FieldProps {
   label: string;
@@ -36,6 +36,18 @@ export const TextInput = forwardRef<HTMLInputElement, TextInputProps>(function T
       {...props}
       ref={ref}
       className="h-10 w-full rounded-ctl border border-[var(--border-strong)] bg-[var(--bg-surface-2)] px-3.5 text-body text-[var(--text-primary)] placeholder:text-[var(--text-muted)] disabled:opacity-60"
+    />
+  );
+});
+
+type SelectProps = Omit<SelectHTMLAttributes<HTMLSelectElement>, 'className' | 'style'>;
+
+export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select(props, ref) {
+  return (
+    <select
+      {...props}
+      ref={ref}
+      className="h-10 w-full cursor-pointer rounded-ctl border border-[var(--border-strong)] bg-[var(--bg-surface-2)] px-3 text-body text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-60"
     />
   );
 });

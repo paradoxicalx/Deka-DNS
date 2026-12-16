@@ -1,17 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import {
-  Activity,
-  AlertTriangle,
-  Download,
-  Filter,
-  Pause,
-  Play,
-  Radio,
-  RefreshCw,
-  RotateCcw,
-  Search,
-  Trash2,
-} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Download, Filter, Pause, Play, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang, type RouteId } from '../lib/i18n';
 import type {
@@ -28,10 +16,18 @@ import type {
   UnreachablePeer,
 } from '../lib/types';
 import { DomainDrilldown } from '../components/DomainDrilldown';
-import { HelpTip } from '../components/HelpTip';
 import { MetricsChart } from '../components/MetricsChart';
 import type { Theme } from '../components/Shell';
 import { StatusBadge, type BadgeVariant } from '../components/StatusBadge';
+import { Button } from '../components/ui/Button';
+import { DataTable, type Column } from '../components/ui/DataTable';
+import { EmptyState } from '../components/ui/EmptyState';
+import { Select, TextInput } from '../components/ui/Field';
+import { Notice } from '../components/ui/Notice';
+import { PageHeader } from '../components/ui/PageHeader';
+import { Panel } from '../components/ui/Panel';
+import { Segmented } from '../components/ui/Segmented';
+import { StatStrip } from '../components/ui/StatStrip';
 
 type RangePreset = 'realtime' | '15m' | '1h' | '24h' | '7d' | '30d' | 'custom';
 type ExplorerTab = 'live' | 'grouped' | 'raw';
@@ -208,6 +204,79 @@ interface LiveEventRow extends EdgeQueryEvent {
   _key: string;
 }
 
+interface RankRow {
+  key: string;
+  label: ReactNode;
+  count: number;
+  tone?: 'accent' | 'danger';
+  onPick: () => void;
+}
+
+/** A ranked list where each row carries a faint bar proportional to the largest count. */
+function RankList({ rows, emptyLabel }: { rows: ReadonlyArray<RankRow>; emptyLabel: string }) {
+  if (rows.length === 0) return <EmptyState title={emptyLabel} />;
+  const max = Math.max(...rows.map((r) => r.count), 1);
+  return (
+    <ul className="m-0 max-h-72 list-none divide-y overflow-y-auto p-0" style={{ borderColor: 'var(--divider-soft)' }}>
+      {rows.map((r) => (
+        <li key={r.key} style={{ borderColor: 'var(--divider-soft)' }}>
+          <button
+            type="button"
+            onClick={r.onPick}
+            className="apple-pressable relative flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-2.5 text-left hover:bg-[var(--bg-surface-hover)]"
+          >
+            <span
+              aria-hidden="true"
+              className="absolute inset-y-0 left-0"
+              style={{
+                width: `${(r.count / max) * 100}%`,
+                backgroundColor: `color-mix(in srgb, ${r.tone === 'danger' ? 'var(--danger)' : 'var(--accent)'} 9%, transparent)`,
+              }}
+            />
+            <span className="relative min-w-0 flex-1 truncate font-mono-tabular text-label">{r.label}</span>
+            <span className="relative shrink-0 text-label tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+              {r.count.toLocaleString()}
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+interface PaginationBarProps {
+  lang: Lang;
+  offset: number;
+  shown: number;
+  total: number;
+  canNext: boolean;
+  busy: boolean;
+  onPrev: () => void;
+  onNext: () => void;
+}
+
+function PaginationBar({ lang, offset, shown, total, canNext, busy, onPrev, onNext }: PaginationBarProps) {
+  const range = shown > 0 ? `${(offset + 1).toLocaleString()}–${(offset + shown).toLocaleString()}` : '0';
+  return (
+    <div
+      className="flex items-center justify-between gap-3 border-t px-4 py-3 text-label tabular-nums"
+      style={{ borderColor: 'var(--divider-soft)', color: 'var(--text-secondary)' }}
+    >
+      <span>
+        {translate(lang, 'explorer.showing')} {range} / {total.toLocaleString()}
+      </span>
+      <div className="flex items-center gap-2">
+        <Button variant="quiet" size="sm" disabled={offset === 0 || busy} onClick={onPrev}>
+          {translate(lang, 'explorer.prevPage')}
+        </Button>
+        <Button variant="quiet" size="sm" disabled={!canNext || busy} onClick={onNext}>
+          {translate(lang, 'explorer.nextPage')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function AccessedDomains({
   lang,
   theme,
@@ -276,6 +345,8 @@ export function AccessedDomains({
       .map(([id, name]) => ({ id, name }))
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [overview, peers]);
+
+  const nodeNameById = useMemo(() => new Map(nodeOptions.map((n) => [n.id, n.name])), [nodeOptions]);
 
   const activeTimeRange = useMemo(
     () => computeRangeSeconds(range, customFrom, customTo),
@@ -697,1111 +768,587 @@ export function AccessedDomains({
         ? translate(lang, 'explorer.wsConnecting')
         : translate(lang, 'explorer.wsDisconnected');
 
-  const domainLinkColor = theme === 'dark' ? '#2997ff' : '#0066cc';
+  const emptyState = { title: translate(lang, 'explorer.emptyTitle'), hint: translate(lang, 'explorer.emptyHint') };
+  const pct = (part: number, whole: number) => (whole > 0 ? ((part / whole) * 100).toFixed(2) : '0.00');
+
+  const rangeOptions = (
+    [
+      ['realtime', 'explorer.rangeRealtime'],
+      ['15m', 'explorer.range15m'],
+      ['1h', 'explorer.range1h'],
+      ['24h', 'explorer.range24h'],
+      ['7d', 'explorer.range7d'],
+      ['30d', 'explorer.range30d'],
+      ['custom', 'explorer.rangeCustom'],
+    ] as const
+  )
+    .filter(([key]) => canViewRaw || key !== 'realtime')
+    .map(([value, labelKey]) => ({ value, label: translate(lang, labelKey) }));
+
+  const tabOptions = (
+    [
+      ['grouped', 'explorer.tabGrouped'],
+      ['raw', 'explorer.tabRaw'],
+      ['live', 'explorer.tabLive'],
+    ] as const
+  )
+    .filter(([key]) => canViewRaw || key === 'grouped')
+    .map(([value, labelKey]) => ({ value, label: translate(lang, labelKey) }));
+
+  const domainButton = (domain: string) => (
+    <button
+      type="button"
+      onClick={() => setDrilldownDomain(domain)}
+      className="apple-pressable cursor-pointer text-left font-semibold hover:underline"
+      style={{ color: 'var(--accent-text)' }}
+    >
+      {domain}
+    </button>
+  );
+
+  const clientCell = (ip: string, subnet: string) => (
+    <div>
+      <div>{ip}</div>
+      {subnet && (
+        <div className="text-caption" style={{ color: 'var(--text-muted)' }}>
+          {subnet}
+        </div>
+      )}
+    </div>
+  );
+
+  const actionCell = (action: string, ruleSource: string) => (
+    <div className="space-y-0.5">
+      <StatusBadge variant={actionVariant(action, ruleSource)}>{action}</StatusBadge>
+      {ruleSource && (
+        <div className="text-caption" style={{ color: 'var(--text-muted)' }}>
+          {ruleSource}
+        </div>
+      )}
+    </div>
+  );
+
+  const domainColumns: Column<DomainHourlyStat>[] = [
+    { key: 'domain', header: translate(lang, 'explorer.colDomain'), mono: true, render: (d) => domainButton(d.domain) },
+    { key: 'total', header: translate(lang, 'explorer.colTotal'), align: 'right', render: (d) => d.total_count.toLocaleString() },
+    {
+      key: 'blocked',
+      header: translate(lang, 'explorer.colBlocked'),
+      align: 'right',
+      render: (d) => (
+        <span style={{ color: d.blocked_count > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
+          {d.blocked_count.toLocaleString()}
+        </span>
+      ),
+    },
+    {
+      key: 'cache',
+      header: translate(lang, 'explorer.colCacheHit'),
+      align: 'right',
+      render: (d) => d.cache_hit_count.toLocaleString(),
+    },
+    {
+      key: 'errors',
+      header: translate(lang, 'explorer.colErrors'),
+      align: 'right',
+      render: (d) => (
+        <span style={{ color: d.error_count > 0 ? 'var(--warn)' : 'var(--text-muted)' }}>
+          {d.error_count.toLocaleString()}
+        </span>
+      ),
+    },
+    {
+      key: 'latency',
+      header: translate(lang, 'explorer.colLatency'),
+      align: 'right',
+      render: (d) => `${d.total_count > 0 ? (d.latency_sum_us / d.total_count / 1000).toFixed(2) : '0.00'} ms`,
+    },
+  ];
+
+  const queryColumns: Column<NodeQueryEventRow>[] = [
+    {
+      key: 'ts',
+      header: translate(lang, 'explorer.colTime'),
+      mono: true,
+      render: (q) => <span style={{ color: 'var(--text-secondary)' }}>{formatTs(q.ts)}</span>,
+    },
+    {
+      key: 'node',
+      header: translate(lang, 'common.node'),
+      mono: true,
+      render: (q) => <span title={q.node_id}>{nodeNameById.get(q.node_id) ?? q.node_id}</span>,
+    },
+    { key: 'client', header: translate(lang, 'explorer.colClient'), mono: true, render: (q) => clientCell(q.client_ip, q.subnet_group) },
+    { key: 'domain', header: translate(lang, 'explorer.colDomain'), mono: true, render: (q) => domainButton(q.domain) },
+    { key: 'qtype', header: translate(lang, 'explorer.colQtype'), mono: true, render: (q) => q.qtype },
+    { key: 'rcode', header: translate(lang, 'explorer.colRcode'), render: (q) => <StatusBadge variant={rcodeVariant(q.rcode)}>{q.rcode}</StatusBadge> },
+    { key: 'action', header: translate(lang, 'explorer.colAction'), render: (q) => actionCell(q.action, q.rule_source) },
+    {
+      key: 'latency',
+      header: translate(lang, 'explorer.colLatency'),
+      align: 'right',
+      render: (q) => `${(q.latency_us / 1000).toFixed(2)} ms`,
+    },
+  ];
+
+  const liveColumns: Column<LiveEventRow>[] = [
+    {
+      key: 'ts',
+      header: translate(lang, 'explorer.colTime'),
+      mono: true,
+      render: (ev) => <span style={{ color: 'var(--text-secondary)' }}>{formatTs(ev.ts)}</span>,
+    },
+    { key: 'client', header: translate(lang, 'explorer.colClient'), mono: true, render: (ev) => clientCell(ev.client_ip, ev.subnet_group) },
+    { key: 'domain', header: translate(lang, 'explorer.colDomain'), mono: true, render: (ev) => domainButton(ev.domain) },
+    { key: 'qtype', header: translate(lang, 'explorer.colQtype'), mono: true, render: (ev) => ev.qtype },
+    { key: 'rcode', header: translate(lang, 'explorer.colRcode'), render: (ev) => <StatusBadge variant={rcodeVariant(ev.rcode)}>{ev.rcode}</StatusBadge> },
+    { key: 'action', header: translate(lang, 'explorer.colAction'), render: (ev) => actionCell(ev.action, ev.rule_source) },
+    {
+      key: 'latency',
+      header: translate(lang, 'explorer.colLatency'),
+      align: 'right',
+      render: (ev) => `${(ev.latency_us / 1000).toFixed(2)} ms`,
+    },
+  ];
+
+  const topDomainRows: RankRow[] = (summary ? (topDomainView === 'accessed' ? summary.top_domains : summary.top_blocked_domains) : []).map(
+    (d) => ({
+      key: d.domain,
+      label: <span style={{ color: 'var(--accent-text)' }}>{d.domain}</span>,
+      count: topDomainView === 'blocked' ? d.blocked_count : d.total_count,
+      tone: topDomainView === 'blocked' ? 'danger' : 'accent',
+      onPick: () => setDrilldownDomain(d.domain),
+    }),
+  );
+
+  const clientRows: RankRow[] = summary
+    ? clientView === 'clients'
+      ? summary.top_clients.map((c) => ({
+          key: `${c.client_ip}-${c.subnet_group}`,
+          label: (
+            <span>
+              {c.client_ip}
+              {c.subnet_group && (
+                <span className="ml-2 text-caption" style={{ color: 'var(--text-muted)' }}>
+                  {c.subnet_group}
+                </span>
+              )}
+            </span>
+          ),
+          count: c.total_count,
+          onPick: () => applyQuickFilter({ clientIp: c.client_ip }),
+        }))
+      : summary.top_subnets.map((sn) => ({
+          key: sn.subnet_group,
+          label: sn.subnet_group || '-',
+          count: sn.total_count,
+          onPick: () => applyQuickFilter({ subnetGroup: sn.subnet_group }),
+        }))
+    : [];
+
+  const qtypeRows: RankRow[] = (summary?.qtype_breakdown ?? []).map((q) => ({
+    key: `${q.qtype}-${q.rcode}`,
+    label: (
+      <span className="inline-flex items-center gap-2">
+        <span className="font-semibold">{q.qtype}</span>
+        <StatusBadge variant={rcodeVariant(q.rcode)}>{q.rcode}</StatusBadge>
+      </span>
+    ),
+    count: q.total_count,
+    onPick: () => applyQuickFilter({ qtype: q.qtype, rcode: q.rcode }),
+  }));
 
   return (
     <div className="space-y-5">
-      {/* Editorial Summary Strip & Controls */}
-      <section
-        className="rounded-[18px] border px-6 py-5 space-y-4"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 space-y-1">
-            <div
-              className="text-[11px] font-semibold uppercase tracking-[0.08em]"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              Cluster / Accessed Domains
-            </div>
-            <div className="flex items-center gap-2.5">
-              <Activity className="h-5 w-5 shrink-0" style={{ color: 'var(--accent)' }} />
-              <h1 className="font-display m-0 text-[26px] sm:text-[30px] font-semibold leading-[1.15] tracking-[-0.025em]">
-                {translate(lang, 'explorer.title')}
-              </h1>
-              <HelpTip lang={lang} text={translate(lang, 'help.accessedRealtime')} />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* Scope Selector */}
-            <select
-              aria-label={translate(lang, 'common.node')}
-              value={scopeNode}
-              onChange={(e) => {
-                setScopeNode(e.target.value);
-                setDomainsOffset(0);
-                setQueriesOffset(0);
-              }}
-              className="rounded-full border px-4 py-1.5 text-[13px] font-mono-tabular outline-none cursor-pointer"
-              style={{
-                backgroundColor: 'var(--bg-surface-2)',
-                borderColor: 'var(--border)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              <option value="cluster">{translate(lang, 'explorer.scopeCluster')}</option>
-              {nodeOptions.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.name} ({n.id})
-                </option>
-              ))}
-            </select>
-
-            {/* Export Buttons */}
-            <button
-              type="button"
-              disabled={exportBusy}
-              onClick={() => void handleExport('csv')}
-              className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-[13px] font-normal hover:opacity-85 disabled:opacity-50 cursor-pointer"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              <Download className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-              <span>{translate(lang, 'explorer.exportCsv')}</span>
-            </button>
-            <button
-              type="button"
-              disabled={exportBusy}
-              onClick={() => void handleExport('json')}
-              className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-[13px] font-normal hover:opacity-85 disabled:opacity-50 cursor-pointer"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              <Download className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-              <span>{translate(lang, 'explorer.exportJson')}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Range Preset Filter Chips */}
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          {(
-            [
-              ['realtime', 'explorer.rangeRealtime'],
-              ['15m', 'explorer.range15m'],
-              ['1h', 'explorer.range1h'],
-              ['24h', 'explorer.range24h'],
-              ['7d', 'explorer.range7d'],
-              ['30d', 'explorer.range30d'],
-              ['custom', 'explorer.rangeCustom'],
-            ] as const
-          )
-            .filter(([key]) => canViewRaw || key !== 'realtime')
-            .map(([key, labelKey]) => {
-            const active = range === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => handleRangeSelect(key)}
-                className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[13px] font-mono-tabular cursor-pointer"
-                style={{
-                  backgroundColor: active ? 'var(--accent)' : 'var(--bg-surface)',
-                  borderColor: active ? 'var(--accent)' : 'var(--border)',
-                  color: active ? 'var(--on-accent)' : 'var(--text-secondary)',
-                  fontWeight: active ? 600 : 400,
+      <PageHeader
+        description={translate(lang, 'explorer.pageDesc')}
+        actions={
+          <>
+            <div className="w-[220px]">
+              <Select
+                aria-label={translate(lang, 'common.node')}
+                value={scopeNode}
+                onChange={(e) => {
+                  setScopeNode(e.target.value);
+                  setDomainsOffset(0);
+                  setQueriesOffset(0);
                 }}
               >
-                {key === 'realtime' && <Radio className="h-3.5 w-3.5" />}
-                <span>{translate(lang, labelKey)}</span>
-              </button>
-            );
-          })}
-        </div>
+                <option value="cluster">{translate(lang, 'explorer.scopeCluster')}</option>
+                {nodeOptions.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.name} ({n.id})
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <Button variant="secondary" icon={Download} disabled={exportBusy} onClick={() => void handleExport('csv')}>
+              {translate(lang, 'explorer.exportCsv')}
+            </Button>
+            <Button variant="secondary" icon={Download} disabled={exportBusy} onClick={() => void handleExport('json')}>
+              {translate(lang, 'explorer.exportJson')}
+            </Button>
+          </>
+        }
+      />
 
-        {/* Custom Time Range Picker */}
+      <div className="flex flex-wrap items-center gap-3">
+        <Segmented ariaLabel={translate(lang, 'explorer.rangeAria')} options={rangeOptions} value={range} onChange={handleRangeSelect} />
         {range === 'custom' && (
-          <div
-            className="flex flex-wrap items-center gap-2.5 rounded-[14px] border px-4 py-3 text-[13px] font-mono-tabular"
-            style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
-          >
-            <span style={{ color: 'var(--text-muted)' }}>From:</span>
-            <input
-              type="datetime-local"
-              value={customFrom}
-              onChange={(e) => setCustomFrom(e.target.value)}
-              className="rounded-full border px-3.5 py-1.5 text-[13px] outline-none"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border)',
-                color: 'var(--text-primary)',
-              }}
-            />
-            <span style={{ color: 'var(--text-muted)' }}>To:</span>
-            <input
-              type="datetime-local"
-              value={customTo}
-              onChange={(e) => setCustomTo(e.target.value)}
-              className="rounded-full border px-3.5 py-1.5 text-[13px] outline-none"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border)',
-                color: 'var(--text-primary)',
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => void fetchHistorical()}
-              className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px] font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>{translate(lang, 'explorer.applyFilters')}</span>
-            </button>
+          <div className="flex flex-wrap items-center gap-2 text-label">
+            <label className="flex items-center gap-2" style={{ color: 'var(--text-muted)' }}>
+              {translate(lang, 'explorer.rangeFrom')}
+              <div className="w-[210px]">
+                <TextInput type="datetime-local" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} />
+              </div>
+            </label>
+            <label className="flex items-center gap-2" style={{ color: 'var(--text-muted)' }}>
+              {translate(lang, 'explorer.rangeTo')}
+              <div className="w-[210px]">
+                <TextInput type="datetime-local" value={customTo} onChange={(e) => setCustomTo(e.target.value)} />
+              </div>
+            </label>
+            <Button icon={RefreshCw} loading={loading} onClick={() => void fetchHistorical()}>
+              {translate(lang, 'explorer.applyFilters')}
+            </Button>
           </div>
         )}
-      </section>
+      </div>
 
-      {/* Unreachable Peers Warning Pills */}
+      {!canViewRaw && <Notice tone="info">{translate(lang, 'explorer.viewerNote')}</Notice>}
+
       {unreachable.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
-          {unreachable.map((u) => (
-            <span
-              key={u.node_id}
-              title={u.error}
-              className="inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12px] font-mono-tabular"
-              style={{
-                backgroundColor: 'var(--warn-soft)',
-                borderColor: 'color-mix(in srgb, var(--warn) 35%, transparent)',
-                color: 'var(--warn)',
-              }}
-            >
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              <span>
+        <Notice tone="warn" title={translate(lang, 'explorer.partialData')}>
+          <ul className="m-0 list-none p-0 font-mono-tabular text-label">
+            {unreachable.map((u) => (
+              <li key={u.node_id} title={u.error}>
                 {u.name || u.node_id}: {translate(lang, 'shell.unreachable')} ({u.error})
-              </span>
-            </span>
-          ))}
-        </div>
+              </li>
+            ))}
+          </ul>
+        </Notice>
       )}
 
-      {/* Quick Action Pending Sync Toast */}
       {quickToast && (
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 rounded-[18px] border px-5 py-3.5 text-[13px]"
-          style={{
-            backgroundColor: 'var(--warn-soft)',
-            borderColor: 'color-mix(in srgb, var(--warn) 40%, transparent)',
-            color: 'var(--warn)',
-          }}
+        <Notice
+          tone="warn"
+          onDismiss={() => setQuickToast(null)}
+          dismissLabel={translate(lang, 'common.close')}
+          action={
+            <Button size="sm" onClick={() => onNavigate('cluster-overview')}>
+              {translate(lang, 'drilldown.goSyncNow')}
+            </Button>
+          }
         >
           <span className="font-mono-tabular">
-            {translate(lang, 'drilldown.pendingNotice')}: <strong>{quickToast.domain}</strong> →{' '}
-            {quickToast.policy_key} (v{quickToast.target_policy_version})
+            {translate(lang, 'drilldown.pendingNotice')}: <strong>{quickToast.domain}</strong> → {quickToast.policy_key} (v
+            {quickToast.target_policy_version})
           </span>
-          <button
-            type="button"
-            onClick={() => onNavigate('cluster-overview')}
-            className="apple-pressable rounded-full px-4 py-1.5 text-[12px] font-semibold cursor-pointer"
-            style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-          >
-            {translate(lang, 'drilldown.goSyncNow')}
-          </button>
-        </div>
+        </Notice>
       )}
 
       {(dataError || exportError) && (
-        <div
-          className="flex items-center gap-2 rounded-[18px] border px-5 py-3.5 text-[13px] font-mono-tabular"
-          style={{
-            backgroundColor: 'var(--danger-soft)',
-            borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
-            color: 'var(--danger)',
-          }}
-        >
-          <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span>{dataError || exportError}</span>
-        </div>
+        <Notice tone="danger">
+          <span className="font-mono-tabular">{dataError || exportError}</span>
+        </Notice>
       )}
 
-      {/* Historical Summary & Breakdowns */}
       {range !== 'realtime' && summary && (
-        <div className="space-y-4">
-          {/* KPI Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
-            {[
-              { label: translate(lang, 'explorer.kpiTotal'), value: summary.total_queries.toLocaleString() },
+        <>
+          <StatStrip
+            items={[
+              {
+                label: translate(lang, 'explorer.kpiTotal'),
+                value: summary.total_queries.toLocaleString(),
+                sub: `${translate(lang, 'explorer.kpiUniqueDomains')}: ${summary.unique_domains.toLocaleString()} · ${translate(lang, 'explorer.kpiUniqueClients')}: ${summary.unique_clients.toLocaleString()}`,
+              },
               {
                 label: translate(lang, 'explorer.kpiBlocked'),
                 value: summary.blocked_queries.toLocaleString(),
-                color: summary.blocked_queries > 0 ? 'var(--danger)' : undefined,
+                tone: summary.blocked_queries > 0 ? 'danger' : 'default',
+                sub: `${pct(summary.blocked_queries, summary.total_queries)}% ${translate(lang, 'explorer.ofQueries')}`,
               },
               {
                 label: translate(lang, 'explorer.kpiCacheHit'),
-                value: `${
-                  summary.total_queries > 0
-                    ? ((summary.cache_hit_queries / summary.total_queries) * 100).toFixed(1)
-                    : '0.0'
-                }%`,
-                color: 'var(--ok)',
+                value: `${pct(summary.cache_hit_queries, summary.total_queries).replace(/\.00$/, '')}%`,
+                tone: 'ok',
+                sub: `${translate(lang, 'explorer.kpiAvgLatency')}: ${summary.avg_latency_ms.toFixed(2)} ms`,
               },
               {
                 label: translate(lang, 'explorer.kpiErrors'),
                 value: summary.error_queries.toLocaleString(),
-                color: summary.error_queries > 0 ? 'var(--warn)' : undefined,
+                tone: summary.error_queries > 0 ? 'warn' : 'default',
+                sub: `${pct(summary.error_queries, summary.total_queries)}% ${translate(lang, 'explorer.ofQueries')}`,
               },
-              { label: translate(lang, 'explorer.kpiUniqueDomains'), value: summary.unique_domains.toLocaleString() },
-              { label: translate(lang, 'explorer.kpiUniqueClients'), value: summary.unique_clients.toLocaleString() },
-              { label: translate(lang, 'explorer.kpiAvgLatency'), value: `${summary.avg_latency_ms.toFixed(2)} ms` },
-            ].map((k) => (
-              <div
-                key={k.label}
-                className="rounded-[18px] border px-4 py-4"
-                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-              >
-                <div className="truncate text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                  {k.label}
-                </div>
-                <div
-                  className="font-display mt-1.5 truncate text-[28px] leading-[1.1] font-semibold tracking-[-0.025em] tabular-nums"
-                  style={{ color: k.color ?? 'var(--text-primary)' }}
-                >
-                  {k.value}
-                </div>
-              </div>
-            ))}
+            ]}
+          />
+
+          <MetricsChart
+            lang={lang}
+            theme={theme}
+            title={translate(lang, 'explorer.chartTitle')}
+            series={(summary.hourly_series.length ?? 0) < 2 ? [] : hourlyChartSeries}
+            emptyText={translate(lang, 'explorer.chartNeedsMore')}
+            height={200}
+            loading={loading}
+          />
+
+          <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
+            <Panel
+              flush
+              title={translate(lang, topDomainView === 'accessed' ? 'explorer.topAccessed' : 'explorer.topBlocked')}
+              actions={
+                <Segmented
+                  ariaLabel={translate(lang, 'explorer.topAccessed')}
+                  options={[
+                    { value: 'accessed', label: translate(lang, 'explorer.topAll') },
+                    { value: 'blocked', label: translate(lang, 'explorer.topBlockedTab') },
+                  ]}
+                  value={topDomainView}
+                  onChange={setTopDomainView}
+                />
+              }
+            >
+              <RankList rows={topDomainRows} emptyLabel={translate(lang, 'common.noData')} />
+            </Panel>
+
+            <Panel
+              flush
+              title={translate(lang, clientView === 'clients' ? 'explorer.topClients' : 'explorer.topSubnets')}
+              actions={
+                <Segmented
+                  ariaLabel={translate(lang, 'explorer.topClients')}
+                  options={[
+                    { value: 'clients', label: 'IP' },
+                    { value: 'subnets', label: 'PPPoE' },
+                  ]}
+                  value={clientView}
+                  onChange={setClientView}
+                />
+              }
+            >
+              <RankList rows={clientRows} emptyLabel={translate(lang, 'common.noData')} />
+            </Panel>
+
+            <Panel flush title={translate(lang, 'explorer.qtypeBreakdown')}>
+              <RankList rows={qtypeRows} emptyLabel={translate(lang, 'common.noData')} />
+            </Panel>
           </div>
-
-          {/* Chart + Top Panels */}
-          <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-            <div className="xl:col-span-3">
-              <MetricsChart
-                lang={lang}
-                theme={theme}
-                title={translate(lang, 'explorer.chartTitle')}
-                series={hourlyChartSeries}
-                height={200}
-                loading={loading}
-              />
-            </div>
-
-            {/* Top Domains (Accessed / Blocked) */}
-            <div
-              className="overflow-hidden rounded-[18px] border"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-            >
-              <div
-                className="flex items-center justify-between border-b px-5 py-3.5"
-                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
-              >
-                <span className="text-[15px] font-semibold tracking-[-0.015em]">
-                  {translate(lang, topDomainView === 'accessed' ? 'explorer.topAccessed' : 'explorer.topBlocked')}
-                </span>
-                <div
-                  className="inline-flex rounded-full border p-0.5 text-[12px]"
-                  style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setTopDomainView('accessed')}
-                    className="apple-pressable rounded-full px-3 py-1 cursor-pointer"
-                    style={{
-                      backgroundColor: topDomainView === 'accessed' ? 'var(--accent-focus)' : 'transparent',
-                      color: topDomainView === 'accessed' ? 'var(--on-accent)' : 'var(--text-secondary)',
-                      fontWeight: topDomainView === 'accessed' ? 600 : 400,
-                    }}
-                  >
-                    {translate(lang, 'explorer.topAll')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTopDomainView('blocked')}
-                    className="apple-pressable rounded-full px-3 py-1 cursor-pointer"
-                    style={{
-                      backgroundColor: topDomainView === 'blocked' ? 'var(--danger)' : 'transparent',
-                      color: topDomainView === 'blocked' ? 'var(--on-accent)' : 'var(--text-secondary)',
-                      fontWeight: topDomainView === 'blocked' ? 600 : 400,
-                    }}
-                  >
-                    {translate(lang, 'explorer.topBlockedTab')}
-                  </button>
-                </div>
-              </div>
-              <div
-                className="max-h-64 overflow-y-auto divide-y text-[13px] font-mono-tabular"
-                style={{ borderColor: 'var(--divider-soft)' }}
-              >
-                {(topDomainView === 'accessed' ? summary.top_domains : summary.top_blocked_domains).length === 0 ? (
-                  <div className="py-8 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
-                    {translate(lang, 'common.noData')}
-                  </div>
-                ) : (
-                  (topDomainView === 'accessed' ? summary.top_domains : summary.top_blocked_domains).map((d) => (
-                    <button
-                      key={d.domain}
-                      type="button"
-                      onClick={() => setDrilldownDomain(d.domain)}
-                      className="apple-pressable flex w-full items-center justify-between gap-3 px-5 py-3 text-left hover:bg-[var(--bg-surface-hover)] cursor-pointer"
-                      style={{ borderColor: 'var(--divider-soft)' }}
-                    >
-                      <span className="truncate font-semibold" style={{ color: domainLinkColor }}>
-                        {d.domain}
-                      </span>
-                      <span className="shrink-0 text-[12px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                        {topDomainView === 'blocked'
-                          ? d.blocked_count.toLocaleString()
-                          : d.total_count.toLocaleString()}
-                      </span>
-                    </button>
-                  ))
-                )}
-              </div>
-            </div>
-
-            {/* Top Clients & PPPoE Subnets */}
-            <div
-              className="overflow-hidden rounded-[18px] border"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-            >
-              <div
-                className="flex items-center justify-between border-b px-5 py-3.5"
-                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
-              >
-                <span className="text-[15px] font-semibold tracking-[-0.015em]">
-                  {translate(lang, clientView === 'clients' ? 'explorer.topClients' : 'explorer.topSubnets')}
-                </span>
-                <div
-                  className="inline-flex rounded-full border p-0.5 text-[12px]"
-                  style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setClientView('clients')}
-                    className="apple-pressable rounded-full px-3 py-1 cursor-pointer"
-                    style={{
-                      backgroundColor: clientView === 'clients' ? 'var(--accent-focus)' : 'transparent',
-                      color: clientView === 'clients' ? 'var(--on-accent)' : 'var(--text-secondary)',
-                      fontWeight: clientView === 'clients' ? 600 : 400,
-                    }}
-                  >
-                    IP
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setClientView('subnets')}
-                    className="apple-pressable rounded-full px-3 py-1 cursor-pointer"
-                    style={{
-                      backgroundColor: clientView === 'subnets' ? 'var(--accent-focus)' : 'transparent',
-                      color: clientView === 'subnets' ? 'var(--on-accent)' : 'var(--text-secondary)',
-                      fontWeight: clientView === 'subnets' ? 600 : 400,
-                    }}
-                  >
-                    PPPoE
-                  </button>
-                </div>
-              </div>
-              <div
-                className="max-h-64 overflow-y-auto divide-y text-[13px] font-mono-tabular"
-                style={{ borderColor: 'var(--divider-soft)' }}
-              >
-                {clientView === 'clients' ? (
-                  summary.top_clients.length === 0 ? (
-                    <div className="py-8 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
-                      {translate(lang, 'common.noData')}
-                    </div>
-                  ) : (
-                    summary.top_clients.map((c) => (
-                      <button
-                        key={`${c.client_ip}-${c.subnet_group}`}
-                        type="button"
-                        onClick={() => applyQuickFilter({ clientIp: c.client_ip })}
-                        className="apple-pressable flex w-full items-center justify-between gap-3 px-5 py-3 text-left hover:bg-[var(--bg-surface-hover)] cursor-pointer"
-                        style={{ borderColor: 'var(--divider-soft)' }}
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate font-semibold">{c.client_ip}</div>
-                          {c.subnet_group && (
-                            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                              {c.subnet_group}
-                            </div>
-                          )}
-                        </div>
-                        <span className="shrink-0 text-[12px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                          {c.total_count.toLocaleString()}
-                        </span>
-                      </button>
-                    ))
-                  )
-                ) : summary.top_subnets.length === 0 ? (
-                  <div className="py-8 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
-                    {translate(lang, 'common.noData')}
-                  </div>
-                ) : (
-                  summary.top_subnets.map((s) => (
-                    <button
-                      key={s.subnet_group}
-                      type="button"
-                      onClick={() => applyQuickFilter({ subnetGroup: s.subnet_group })}
-                      className="apple-pressable flex w-full items-center justify-between gap-3 px-5 py-3 text-left hover:bg-[var(--bg-surface-hover)] cursor-pointer"
-                      style={{ borderColor: 'var(--divider-soft)' }}
-                    >
-                      <span className="truncate font-semibold">{s.subnet_group || '-'}</span>
-                      <span className="shrink-0 text-[12px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                        {s.total_count.toLocaleString()}
-                      </span>
-                    </button>
-                  ))
-                )}
-              </div>
-            </div>
-
-            {/* QType / RCODE Breakdown */}
-            <div
-              className="overflow-hidden rounded-[18px] border"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-            >
-              <div
-                className="border-b px-5 py-3.5 text-[15px] font-semibold tracking-[-0.015em]"
-                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
-              >
-                {translate(lang, 'explorer.qtypeBreakdown')}
-              </div>
-              <div
-                className="max-h-64 overflow-y-auto divide-y text-[13px] font-mono-tabular"
-                style={{ borderColor: 'var(--divider-soft)' }}
-              >
-                {summary.qtype_breakdown.length === 0 ? (
-                  <div className="py-8 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
-                    {translate(lang, 'common.noData')}
-                  </div>
-                ) : (
-                  summary.qtype_breakdown.map((q) => (
-                    <button
-                      key={`${q.qtype}-${q.rcode}`}
-                      type="button"
-                      onClick={() => applyQuickFilter({ qtype: q.qtype, rcode: q.rcode })}
-                      className="apple-pressable flex w-full items-center justify-between gap-3 px-5 py-3 text-left hover:bg-[var(--bg-surface-hover)] cursor-pointer"
-                      style={{ borderColor: 'var(--divider-soft)' }}
-                    >
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold">{q.qtype}</span>
-                        <StatusBadge variant={rcodeVariant(q.rcode)}>{q.rcode}</StatusBadge>
-                      </div>
-                      <span className="text-[12px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                        {q.total_count.toLocaleString()}
-                      </span>
-                    </button>
-                  ))
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
+        </>
       )}
 
-      {/* Search & Filter Bar */}
-      <form
-        onSubmit={handleApplyFilters}
-        className="rounded-[18px] border p-5 space-y-3.5"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+      <Panel
+        title={translate(lang, 'explorer.filtersTitle')}
+        actions={
+          <>
+            <Button variant="quiet" size="sm" icon={RotateCcw} onClick={handleResetFilters}>
+              {translate(lang, 'explorer.clearFilters')}
+            </Button>
+            <Button size="sm" icon={Filter} type="submit" form="explorer-filters">
+              {translate(lang, 'explorer.applyFilters')}
+            </Button>
+          </>
+        }
       >
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-          <div className="relative flex-1 min-w-0">
-            <Search
-              className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2"
-              style={{ color: 'var(--text-muted)' }}
-            />
-            <input
+        <form id="explorer-filters" onSubmit={handleApplyFilters} className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="sm:col-span-2">
+            <TextInput
               type="text"
+              aria-label={translate(lang, 'explorer.filterDomain')}
+              placeholder={translate(lang, 'explorer.filterDomain')}
               value={draftFilters.domain}
               onChange={(e) => setDraftFilters({ ...draftFilters, domain: e.target.value })}
-              placeholder={translate(lang, 'explorer.filterDomain')}
-              className="h-11 w-full rounded-full border pl-11 pr-5 text-[15px] font-mono-tabular outline-none"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border)',
-                color: 'var(--text-primary)',
-              }}
             />
           </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleResetFilters}
-              className="apple-pressable inline-flex h-11 items-center justify-center gap-1.5 rounded-full border px-5 text-[14px] font-normal cursor-pointer"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border)',
-                color: 'var(--text-secondary)',
-              }}
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>{translate(lang, 'explorer.clearFilters')}</span>
-            </button>
-            <button
-              type="submit"
-              className="apple-pressable inline-flex h-11 items-center justify-center gap-1.5 rounded-full px-6 text-[14px] font-semibold cursor-pointer"
-              style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-            >
-              <Filter className="h-3.5 w-3.5" />
-              <span>{translate(lang, 'explorer.applyFilters')}</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
-          <input
+          <TextInput
             type="text"
+            aria-label={translate(lang, range === 'realtime' ? 'explorer.filterClient' : 'explorer.filterClientHist')}
+            placeholder={translate(lang, range === 'realtime' ? 'explorer.filterClient' : 'explorer.filterClientHist')}
             value={draftFilters.clientIp}
             onChange={(e) => setDraftFilters({ ...draftFilters, clientIp: e.target.value })}
-            placeholder={translate(
-              lang,
-              range === 'realtime' ? 'explorer.filterClient' : 'explorer.filterClientHist',
-            )}
-            className="min-w-[180px] flex-1 rounded-full border px-4 py-1.5 text-[13px] font-mono-tabular outline-none"
-            style={{
-              backgroundColor: 'var(--bg-surface-2)',
-              borderColor: 'var(--border)',
-              color: 'var(--text-primary)',
-            }}
           />
-          <input
+          <TextInput
             type="text"
+            aria-label={translate(lang, 'explorer.filterSubnet')}
+            placeholder={translate(lang, 'explorer.filterSubnet')}
             value={draftFilters.subnetGroup}
             onChange={(e) => setDraftFilters({ ...draftFilters, subnetGroup: e.target.value })}
-            placeholder={translate(lang, 'explorer.filterSubnet')}
-            className="min-w-[170px] flex-1 rounded-full border px-4 py-1.5 text-[13px] font-mono-tabular outline-none"
-            style={{
-              backgroundColor: 'var(--bg-surface-2)',
-              borderColor: 'var(--border)',
-              color: 'var(--text-primary)',
-            }}
           />
-
-          <select
-            aria-label="QType"
-            value={draftFilters.qtype}
-            onChange={(e) => setDraftFilters({ ...draftFilters, qtype: e.target.value })}
-            className="rounded-full border px-3.5 py-1.5 text-[13px] font-mono-tabular outline-none cursor-pointer"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: draftFilters.qtype ? 'var(--accent)' : 'var(--border)',
-              color: draftFilters.qtype ? 'var(--accent)' : 'var(--text-primary)',
-              fontWeight: draftFilters.qtype ? 600 : 400,
-            }}
-          >
+          <Select aria-label="QType" value={draftFilters.qtype} onChange={(e) => setDraftFilters({ ...draftFilters, qtype: e.target.value })}>
             <option value="">{translate(lang, 'explorer.filterQtype')}</option>
             {QTYPE_OPTIONS.filter(Boolean).map((qt) => (
               <option key={qt} value={qt}>
                 {qt}
               </option>
             ))}
-          </select>
-
-          <select
-            aria-label="RCODE"
-            value={draftFilters.rcode}
-            onChange={(e) => setDraftFilters({ ...draftFilters, rcode: e.target.value })}
-            className="rounded-full border px-3.5 py-1.5 text-[13px] font-mono-tabular outline-none cursor-pointer"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: draftFilters.rcode ? 'var(--accent)' : 'var(--border)',
-              color: draftFilters.rcode ? 'var(--accent)' : 'var(--text-primary)',
-              fontWeight: draftFilters.rcode ? 600 : 400,
-            }}
-          >
+          </Select>
+          <Select aria-label="RCODE" value={draftFilters.rcode} onChange={(e) => setDraftFilters({ ...draftFilters, rcode: e.target.value })}>
             <option value="">{translate(lang, 'explorer.filterRcode')}</option>
             {RCODE_OPTIONS.filter(Boolean).map((rc) => (
               <option key={rc} value={rc}>
                 {rc}
               </option>
             ))}
-          </select>
-
-          <select
-            aria-label="Action"
-            value={draftFilters.action}
-            onChange={(e) => setDraftFilters({ ...draftFilters, action: e.target.value })}
-            className="rounded-full border px-3.5 py-1.5 text-[13px] font-mono-tabular outline-none cursor-pointer"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: draftFilters.action ? 'var(--accent)' : 'var(--border)',
-              color: draftFilters.action ? 'var(--accent)' : 'var(--text-primary)',
-              fontWeight: draftFilters.action ? 600 : 400,
-            }}
-          >
+          </Select>
+          <Select aria-label="Action" value={draftFilters.action} onChange={(e) => setDraftFilters({ ...draftFilters, action: e.target.value })}>
             <option value="">{translate(lang, 'explorer.filterAction')}</option>
             {ACTION_OPTIONS.filter(Boolean).map((act) => (
               <option key={act} value={act}>
                 {act}
               </option>
             ))}
-          </select>
-
-          <label
-            className="apple-pressable inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-[13px] cursor-pointer select-none"
-            style={{
-              backgroundColor: draftFilters.onlyBlocked ? 'var(--accent)' : 'var(--bg-surface)',
-              borderColor: draftFilters.onlyBlocked ? 'var(--accent)' : 'var(--border)',
-              color: draftFilters.onlyBlocked ? 'var(--on-accent)' : 'var(--text-secondary)',
-              fontWeight: draftFilters.onlyBlocked ? 600 : 400,
-            }}
-          >
+          </Select>
+          <label className="inline-flex h-10 cursor-pointer select-none items-center gap-2.5 text-body">
             <input
               type="checkbox"
               checked={draftFilters.onlyBlocked}
               onChange={(e) => setDraftFilters({ ...draftFilters, onlyBlocked: e.target.checked })}
-              className="sr-only"
+              className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
             />
-            <span>{translate(lang, 'explorer.onlyBlocked')}</span>
+            {translate(lang, 'explorer.onlyBlocked')}
           </label>
-        </div>
-      </form>
+        </form>
+      </Panel>
 
-      {/* Apple Pill Segmented Tab Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          className="inline-flex flex-wrap items-center gap-1 rounded-full border p-1"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          {(
-            [
-              ['grouped', 'explorer.tabGrouped'],
-              ['raw', 'explorer.tabRaw'],
-              ['live', 'explorer.tabLive'],
-            ] as const
-          )
-            .filter(([tKey]) => canViewRaw || tKey === 'grouped')
-            .map(([tKey, labelKey]) => {
-            const active = tab === tKey;
-            return (
-              <button
-                key={tKey}
-                type="button"
-                onClick={() => handleTabSelect(tKey)}
-                className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px] cursor-pointer"
-                style={{
-                  backgroundColor: active ? 'var(--accent-focus)' : 'transparent',
-                  color: active ? 'var(--on-accent)' : 'var(--text-secondary)',
-                  fontWeight: active ? 600 : 400,
-                }}
-              >
-                {tKey === 'live' && <Radio className="h-3.5 w-3.5" />}
-                <span>{translate(lang, labelKey)}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      {canViewRaw && (
+        <Segmented ariaLabel={translate(lang, 'explorer.viewAria')} options={tabOptions} value={tab} onChange={handleTabSelect} />
+      )}
 
-      {/* Tab Content: Live Stream (Apple Near-Black Tile 3: #252527) */}
       {tab === 'live' && (
         <div
           data-theme="dark"
-          className="overflow-hidden rounded-[18px] border"
-          style={{
-            backgroundColor: '#252527',
-            borderColor: 'rgba(255, 255, 255, 0.12)',
-            color: '#ffffff',
-          }}
+          className="overflow-hidden rounded-card border"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
         >
-          {/* Console Header Bar */}
           <div
-            className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3.5 text-[12px] font-mono-tabular"
-            style={{
-              backgroundColor: '#272729',
-              borderColor: 'rgba(255, 255, 255, 0.10)',
-            }}
+            className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3"
+            style={{ borderColor: 'var(--divider-soft)' }}
           >
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-label">
               <StatusBadge variant={wsBadgeVariant} dot pulse={wsStatus === 'open' && !wsPaused}>
                 {wsStatusLabel}
               </StatusBadge>
-              <span style={{ color: '#cccccc' }}>
+              <span style={{ color: 'var(--text-secondary)' }}>
                 {translate(lang, 'explorer.wsNodeNotice')}{' '}
-                <strong style={{ color: '#ffffff' }}>
+                <strong className="font-mono-tabular" style={{ color: 'var(--text-primary)' }}>
                   {scopeNode === 'cluster' ? 'local' : scopeNode}
                 </strong>
               </span>
-              <span style={{ color: '#cccccc' }}>
-                {translate(lang, 'explorer.wsDropped')}: <strong style={{ color: '#ffffff' }}>{wsDropped}</strong>
+              <span style={{ color: 'var(--text-secondary)' }}>
+                {translate(lang, 'explorer.wsDropped')}:{' '}
+                <strong className="tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                  {wsDropped}
+                </strong>
               </span>
             </div>
-
             <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label={translate(lang, 'explorer.wsMaxPerSec')}
-                value={wsMaxPerSec}
-                onChange={(e) => setWsMaxPerSec(Number(e.target.value))}
-                className="rounded-full border px-3.5 py-1.5 text-[12px] outline-none cursor-pointer"
-                style={{
-                  backgroundColor: '#2a2a2c',
-                  borderColor: 'rgba(255, 255, 255, 0.16)',
-                  color: '#ffffff',
-                }}
-              >
-                {[25, 50, 100].map((v) => (
-                  <option key={v} value={v}>
-                    {v}/s
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => setWsPaused((p) => !p)}
-                className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12px] font-normal cursor-pointer"
-                style={{
-                  backgroundColor: '#2a2a2c',
-                  borderColor: 'rgba(255, 255, 255, 0.16)',
-                  color: wsPaused ? '#30d158' : '#ff9f0a',
-                }}
-              >
-                {wsPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-                <span>{translate(lang, wsPaused ? 'explorer.wsResume' : 'explorer.wsPause')}</span>
-              </button>
-              <button
-                type="button"
+              <Segmented
+                ariaLabel={translate(lang, 'explorer.wsMaxPerSec')}
+                options={[25, 50, 100].map((v) => ({ value: String(v), label: `${v}/s` }))}
+                value={String(wsMaxPerSec)}
+                onChange={(v) => setWsMaxPerSec(Number(v))}
+              />
+              <Button variant="quiet" size="sm" icon={wsPaused ? Play : Pause} onClick={() => setWsPaused((p) => !p)}>
+                {translate(lang, wsPaused ? 'explorer.wsResume' : 'explorer.wsPause')}
+              </Button>
+              <Button
+                variant="quiet"
+                size="sm"
+                icon={Trash2}
                 onClick={() => {
                   setLiveRows([]);
                   setWsDropped(0);
                 }}
-                className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12px] font-normal cursor-pointer"
-                style={{
-                  backgroundColor: '#2a2a2c',
-                  borderColor: 'rgba(255, 255, 255, 0.16)',
-                  color: '#cccccc',
-                }}
               >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>{translate(lang, 'explorer.wsClear')}</span>
-              </button>
+                {translate(lang, 'explorer.wsClear')}
+              </Button>
               {(wsStatus === 'closed' || wsStatus === 'error') && (
-                <button
-                  type="button"
+                <Button
+                  size="sm"
+                  icon={RefreshCw}
                   onClick={() => {
                     setWsDropped(0);
                     setWsReconnectTick((t) => t + 1);
                   }}
-                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[12px] font-semibold cursor-pointer"
-                  style={{ backgroundColor: '#0066cc', color: '#ffffff' }}
                 >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  <span>{translate(lang, 'explorer.wsReconnect')}</span>
-                </button>
+                  {translate(lang, 'explorer.wsReconnect')}
+                </Button>
               )}
             </div>
           </div>
 
-          {/* Live WebSocket Error Banner */}
           {wsError && (
-            <div
-              className="flex items-center gap-2 border-b px-5 py-3 text-[12px] font-mono-tabular"
-              style={{
-                backgroundColor: 'rgba(255, 69, 58, 0.16)',
-                borderColor: 'rgba(255, 255, 255, 0.10)',
-                color: '#ff453a',
-              }}
-            >
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-              <span>{wsError}</span>
+            <div className="px-4 pt-3">
+              <Notice tone="danger">
+                <span className="font-mono-tabular">{wsError}</span>
+              </Notice>
             </div>
           )}
 
-          {/* Live Stream Table */}
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-[12.5px] font-mono-tabular">
-              <thead>
-                <tr
-                  className="border-b text-[12px] font-semibold uppercase tracking-wider"
-                  style={{
-                    backgroundColor: '#272729',
-                    borderColor: 'rgba(255, 255, 255, 0.10)',
-                    color: '#cccccc',
-                  }}
-                >
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colTime')}</th>
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colClient')}</th>
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colSubnet')}</th>
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colDomain')}</th>
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colQtype')}</th>
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colRcode')}</th>
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colAction')}</th>
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colRuleSource')}</th>
-                  <th className="px-4 py-3 text-right">{translate(lang, 'explorer.colLatency')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y" style={{ borderColor: 'rgba(255, 255, 255, 0.08)' }}>
-                {liveRows.length === 0 ? (
-                  <tr>
-                    <td colSpan={9} className="px-4 py-10 text-center text-[13px]" style={{ color: '#cccccc' }}>
-                      {wsStatus === 'open'
-                        ? translate(lang, 'explorer.wsWaiting')
-                        : translate(lang, 'common.noData')}
-                    </td>
-                  </tr>
-                ) : (
-                  liveRows.map((ev) => (
-                    <tr
-                      key={ev._key}
-                      className="hover:bg-white/[0.04]"
-                      style={{ borderColor: 'rgba(255, 255, 255, 0.08)' }}
-                    >
-                      <td className="px-4 py-3 whitespace-nowrap" style={{ color: '#cccccc' }}>
-                        {formatTs(ev.ts)}
-                      </td>
-                      <td className="px-4 py-3" style={{ color: '#ffffff' }}>
-                        {ev.client_ip}
-                      </td>
-                      <td className="px-4 py-3" style={{ color: '#cccccc' }}>
-                        {ev.subnet_group || '-'}
-                      </td>
-                      <td className="px-4 py-3">
-                        <button
-                          type="button"
-                          onClick={() => setDrilldownDomain(ev.domain)}
-                          className="apple-pressable font-semibold hover:underline cursor-pointer text-left"
-                          style={{ color: '#2997ff' }}
-                        >
-                          {ev.domain}
-                        </button>
-                      </td>
-                      <td className="px-4 py-3" style={{ color: '#ffffff' }}>
-                        {ev.qtype}
-                      </td>
-                      <td className="px-4 py-3">
-                        <StatusBadge variant={rcodeVariant(ev.rcode)}>{ev.rcode}</StatusBadge>
-                      </td>
-                      <td className="px-4 py-3">
-                        <StatusBadge variant={actionVariant(ev.action, ev.rule_source)}>
-                          {ev.action}
-                        </StatusBadge>
-                      </td>
-                      <td className="px-4 py-3" style={{ color: '#cccccc' }}>
-                        {ev.rule_source || '-'}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums" style={{ color: '#ffffff' }}>
-                        {(ev.latency_us / 1000).toFixed(2)} ms
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            caption={translate(lang, 'explorer.tabLive')}
+            columns={liveColumns}
+            rows={liveRows}
+            rowKey={(ev) => ev._key}
+            empty={{
+              title: wsStatus === 'open' ? translate(lang, 'explorer.wsWaiting') : translate(lang, 'common.noData'),
+            }}
+          />
         </div>
       )}
 
-      {/* Tab Content: Domain Leaderboard (Grouped Domains) */}
       {tab === 'grouped' && (
-        <div
-          className="overflow-hidden rounded-[18px] border"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-[13px] font-mono-tabular">
-              <thead>
-                <tr
-                  className="border-b text-[12px] font-semibold uppercase tracking-wider"
-                  style={{
-                    backgroundColor: 'var(--bg-surface-2)',
-                    borderColor: 'var(--divider-soft)',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colDomain')}</th>
-                  <th className="px-4 py-3 text-right">{translate(lang, 'explorer.colTotal')}</th>
-                  <th className="px-4 py-3 text-right">{translate(lang, 'explorer.colBlocked')}</th>
-                  <th className="px-4 py-3 text-right">{translate(lang, 'explorer.colCacheHit')}</th>
-                  <th className="px-4 py-3 text-right">{translate(lang, 'explorer.colErrors')}</th>
-                  <th className="px-4 py-3 text-right">{translate(lang, 'explorer.colLatency')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y" style={{ borderColor: 'var(--divider-soft)' }}>
-                {domains.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="px-4 py-10 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
-                      {loading ? translate(lang, 'common.loading') : translate(lang, 'common.noData')}
-                    </td>
-                  </tr>
-                ) : (
-                  domains.map((d) => (
-                    <tr
-                      key={d.domain}
-                      onClick={() => setDrilldownDomain(d.domain)}
-                      className="cursor-pointer hover:bg-[var(--bg-surface-hover)]"
-                      style={{ borderColor: 'var(--divider-soft)' }}
-                    >
-                      <td className="px-4 py-3 font-semibold" style={{ color: domainLinkColor }}>
-                        {d.domain}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums">{d.total_count.toLocaleString()}</td>
-                      <td
-                        className="px-4 py-3 text-right tabular-nums"
-                        style={{ color: d.blocked_count > 0 ? 'var(--danger)' : 'var(--text-muted)' }}
-                      >
-                        {d.blocked_count.toLocaleString()}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums" style={{ color: 'var(--ok)' }}>
-                        {d.cache_hit_count.toLocaleString()}
-                      </td>
-                      <td
-                        className="px-4 py-3 text-right tabular-nums"
-                        style={{ color: d.error_count > 0 ? 'var(--warn)' : 'var(--text-muted)' }}
-                      >
-                        {d.error_count.toLocaleString()}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums">
-                        {d.total_count > 0 ? (d.latency_sum_us / d.total_count / 1000).toFixed(2) : '0.00'} ms
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          <div
-            className="flex items-center justify-between border-t px-4 py-3 text-[13px] font-mono-tabular"
-            style={{ borderColor: 'var(--divider-soft)', color: 'var(--text-secondary)' }}
-          >
-            <span>
-              {translate(lang, 'explorer.showing')} {domains.length} / {domainsTotal}
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={domainsOffset === 0 || loading}
-                onClick={() => setDomainsOffset((o) => Math.max(0, o - PAGE_SIZE))}
-                className="apple-pressable rounded-full border px-4 py-1.5 text-[12.5px] disabled:opacity-45 cursor-pointer"
-                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-              >
-                {translate(lang, 'explorer.prevPage')}
-              </button>
-              <button
-                type="button"
-                disabled={domains.length < PAGE_SIZE || loading}
-                onClick={() => setDomainsOffset((o) => o + PAGE_SIZE)}
-                className="apple-pressable rounded-full border px-4 py-1.5 text-[12.5px] disabled:opacity-45 cursor-pointer"
-                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-              >
-                {translate(lang, 'explorer.nextPage')}
-              </button>
-            </div>
-          </div>
-        </div>
+        <Panel flush>
+          <DataTable
+            caption={translate(lang, 'explorer.tabGrouped')}
+            columns={domainColumns}
+            rows={domains}
+            rowKey={(d) => d.domain}
+            loading={loading}
+            loadingLabel={translate(lang, 'common.loading')}
+            empty={emptyState}
+          />
+          {domains.length > 0 && (
+            <PaginationBar
+              lang={lang}
+              offset={domainsOffset}
+              shown={domains.length}
+              total={domainsTotal}
+              canNext={domains.length >= PAGE_SIZE}
+              busy={loading}
+              onPrev={() => setDomainsOffset((o) => Math.max(0, o - PAGE_SIZE))}
+              onNext={() => setDomainsOffset((o) => o + PAGE_SIZE)}
+            />
+          )}
+        </Panel>
       )}
 
-      {/* Tab Content: Raw Query Log */}
       {tab === 'raw' && (
-        <div
-          className="overflow-hidden rounded-[18px] border"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-[12.5px] font-mono-tabular">
-              <thead>
-                <tr
-                  className="border-b text-[12px] font-semibold uppercase tracking-wider"
-                  style={{
-                    backgroundColor: 'var(--bg-surface-2)',
-                    borderColor: 'var(--divider-soft)',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colTime')}</th>
-                  <th className="px-4 py-3">{translate(lang, 'common.node')}</th>
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colClient')}</th>
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colSubnet')}</th>
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colDomain')}</th>
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colQtype')}</th>
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colRcode')}</th>
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colAction')}</th>
-                  <th className="px-4 py-3">{translate(lang, 'explorer.colRuleSource')}</th>
-                  <th className="px-4 py-3 text-right">{translate(lang, 'explorer.colLatency')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y" style={{ borderColor: 'var(--divider-soft)' }}>
-                {queries.length === 0 ? (
-                  <tr>
-                    <td colSpan={10} className="px-4 py-10 text-center text-[13px]" style={{ color: 'var(--text-muted)' }}>
-                      {loading ? translate(lang, 'common.loading') : translate(lang, 'common.noData')}
-                    </td>
-                  </tr>
-                ) : (
-                  queries.map((q) => (
-                    <tr
-                      key={`${q.node_id}-${q.id}-${q.ts}`}
-                      className="hover:bg-[var(--bg-surface-hover)]"
-                      style={{ borderColor: 'var(--divider-soft)' }}
-                    >
-                      <td className="px-4 py-3 whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
-                        {formatTs(q.ts)}
-                      </td>
-                      <td className="px-4 py-3">{q.node_id}</td>
-                      <td className="px-4 py-3">{q.client_ip}</td>
-                      <td className="px-4 py-3" style={{ color: 'var(--text-secondary)' }}>
-                        {q.subnet_group || '-'}
-                      </td>
-                      <td className="px-4 py-3">
-                        <button
-                          type="button"
-                          onClick={() => setDrilldownDomain(q.domain)}
-                          className="apple-pressable font-semibold hover:underline cursor-pointer text-left"
-                          style={{ color: domainLinkColor }}
-                        >
-                          {q.domain}
-                        </button>
-                      </td>
-                      <td className="px-4 py-3">{q.qtype}</td>
-                      <td className="px-4 py-3">
-                        <StatusBadge variant={rcodeVariant(q.rcode)}>{q.rcode}</StatusBadge>
-                      </td>
-                      <td className="px-4 py-3">
-                        <StatusBadge variant={actionVariant(q.action, q.rule_source)}>
-                          {q.action}
-                        </StatusBadge>
-                      </td>
-                      <td className="px-4 py-3" style={{ color: 'var(--text-secondary)' }}>
-                        {q.rule_source || '-'}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums">{(q.latency_us / 1000).toFixed(2)} ms</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          <div
-            className="flex items-center justify-between border-t px-4 py-3 text-[13px] font-mono-tabular"
-            style={{ borderColor: 'var(--divider-soft)', color: 'var(--text-secondary)' }}
-          >
-            <span>
-              {translate(lang, 'explorer.showing')} {queries.length} / {queriesTotal}
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={queriesOffset === 0 || loading}
-                onClick={() => setQueriesOffset((o) => Math.max(0, o - PAGE_SIZE))}
-                className="apple-pressable rounded-full border px-4 py-1.5 text-[12.5px] disabled:opacity-45 cursor-pointer"
-                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-              >
-                {translate(lang, 'explorer.prevPage')}
-              </button>
-              <button
-                type="button"
-                disabled={queriesOffset + queries.length >= queriesTotal || loading}
-                onClick={() => setQueriesOffset((o) => o + PAGE_SIZE)}
-                className="apple-pressable rounded-full border px-4 py-1.5 text-[12.5px] disabled:opacity-45 cursor-pointer"
-                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-              >
-                {translate(lang, 'explorer.nextPage')}
-              </button>
-            </div>
-          </div>
-        </div>
+        <Panel flush>
+          <DataTable
+            caption={translate(lang, 'explorer.tabRaw')}
+            columns={queryColumns}
+            rows={queries}
+            rowKey={(q) => `${q.node_id}-${q.id}-${q.ts}`}
+            loading={loading}
+            loadingLabel={translate(lang, 'common.loading')}
+            empty={emptyState}
+          />
+          {queries.length > 0 && (
+            <PaginationBar
+              lang={lang}
+              offset={queriesOffset}
+              shown={queries.length}
+              total={queriesTotal}
+              canNext={queriesOffset + queries.length < queriesTotal}
+              busy={loading}
+              onPrev={() => setQueriesOffset((o) => Math.max(0, o - PAGE_SIZE))}
+              onNext={() => setQueriesOffset((o) => o + PAGE_SIZE)}
+            />
+          )}
+        </Panel>
       )}
 
-      {/* Domain Drilldown Slide-Over */}
       <DomainDrilldown
         lang={lang}
         theme={theme}

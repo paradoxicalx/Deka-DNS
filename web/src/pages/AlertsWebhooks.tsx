@@ -489,7 +489,7 @@ export function AlertsWebhooks({
       mono: true,
       render: (ev) => <span title={ev.source_node_id || ev.node_id || undefined}>{nodeName(ev.source_node_id || ev.node_id)}</span>,
     },
-    { key: 'msg', header: translate(lang, 'alerts.colMessage'), wrap: true, render: (ev) => <span className="inline-block min-w-[18rem]">{humanize(ev.message)}</span> },
+    { key: 'msg', header: translate(lang, 'alerts.colMessage'), wrap: true, render: (ev) => <span className="inline-block min-w-[11rem]">{humanize(ev.message)}</span> },
     { key: 'ts', header: translate(lang, 'alerts.colTriggered'), mono: true, render: (ev) => formatTs(ev.triggered_at) },
     {
       key: 'ack',

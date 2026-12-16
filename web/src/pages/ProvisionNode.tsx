@@ -795,7 +795,7 @@ export function ProvisionNode({
               rowKey={(tok) => tok.id}
               loading={tokensLoading && tokens.length === 0}
               loadingLabel={translate(lang, 'common.loading')}
-              empty={{ title: translate(lang, 'provision.emptyTokens'), hint: translate(lang, 'provision.emptyTokensHint') }}
+              empty={{ title: translate(lang, 'provision.emptyTokens'), hint: translate(lang, isAdmin ? 'provision.emptyTokensHint' : 'provision.emptyTokensViewer') }}
             />
           </Panel>
         </div>
@@ -1154,7 +1154,7 @@ export function ProvisionNode({
               rowKey={(job) => job.id}
               loading={jobsLoading && jobs.length === 0}
               loadingLabel={translate(lang, 'common.loading')}
-              empty={{ title: translate(lang, 'provision.emptyJobs'), hint: translate(lang, 'provision.emptyJobsHint') }}
+              empty={{ title: translate(lang, 'provision.emptyJobs'), hint: translate(lang, isAdmin ? 'provision.emptyJobsHint' : 'provision.emptyJobsViewer') }}
             />
           </Panel>
         </div>

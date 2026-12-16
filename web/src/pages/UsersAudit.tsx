@@ -383,7 +383,12 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
     },
     { key: 'action', header: translate(lang, 'audit.colAction'), render: (row) => <StatusBadge variant="info">{row.action}</StatusBadge> },
     { key: 'target', header: translate(lang, 'audit.colTarget'), mono: true, wrap: true, render: (row) => row.target || '-' },
-    { key: 'node', header: translate(lang, 'audit.colNode'), mono: true, render: (row) => row.node_id || row.origin_node_id || '-' },
+    { key: 'node', header: translate(lang, 'audit.colNode'), mono: true, render: (row) => {
+        const id = row.node_id || row.origin_node_id;
+        if (!id) return '-';
+        return <span title={id}>{id.length > 14 ? `${id.slice(0, 8)}…` : id}</span>;
+      },
+    },
     {
       key: 'details',
       header: translate(lang, 'audit.colDetails'),

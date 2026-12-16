@@ -594,20 +594,20 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
                 <span className="font-mono-tabular">{addError}</span>
               </Notice>
             )}
-            <Field label={translate(lang, 'auth.username')} htmlFor="nu-name">
+            <Field label={translate(lang, 'auth.username')} htmlFor="nu-name" lang={lang} help={translate(lang, 'help.usersUsername')}>
               <TextInput id="nu-name" type="text" autoComplete="off" value={newUsername} onChange={(e) => setNewUsername(e.target.value)} placeholder="noc-operator" />
             </Field>
-            <Field label={translate(lang, 'users.colRole')} htmlFor="nu-role">
+            <Field label={translate(lang, 'users.colRole')} htmlFor="nu-role" lang={lang} help={translate(lang, 'help.usersRole')}>
               <Select id="nu-role" value={newRole} onChange={(e) => setNewRole(e.target.value as Role)}>
                 <option value="admin">admin</option>
                 <option value="operator">operator</option>
                 <option value="viewer">viewer</option>
               </Select>
             </Field>
-            <Field label={`${translate(lang, 'auth.password')} (min 10)`} htmlFor="nu-pass">
+            <Field label={`${translate(lang, 'auth.password')} (min 10)`} htmlFor="nu-pass" lang={lang} help={translate(lang, 'help.usersPassword')}>
               <TextInput id="nu-pass" type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
             </Field>
-            <Field label={translate(lang, 'auth.confirmPassword')} htmlFor="nu-pass2">
+            <Field label={translate(lang, 'auth.confirmPassword')} htmlFor="nu-pass2" lang={lang} help={translate(lang, 'help.usersConfirm')}>
               <TextInput id="nu-pass2" type="password" autoComplete="new-password" value={newConfirmPassword} onChange={(e) => setNewConfirmPassword(e.target.value)} />
             </Field>
           </form>
@@ -637,10 +637,10 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
                 <span className="font-mono-tabular">{resetError}</span>
               </Notice>
             )}
-            <Field label={`${translate(lang, 'auth.password')} (min 10)`} htmlFor="rp-pass">
+            <Field label={`${translate(lang, 'auth.password')} (min 10)`} htmlFor="rp-pass" lang={lang} help={translate(lang, 'help.usersPassword')}>
               <TextInput id="rp-pass" type="password" autoComplete="new-password" value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} />
             </Field>
-            <Field label={translate(lang, 'auth.confirmPassword')} htmlFor="rp-pass2">
+            <Field label={translate(lang, 'auth.confirmPassword')} htmlFor="rp-pass2" lang={lang} help={translate(lang, 'help.usersConfirm')}>
               <TextInput id="rp-pass2" type="password" autoComplete="new-password" value={resetConfirmPassword} onChange={(e) => setResetConfirmPassword(e.target.value)} />
             </Field>
           </form>

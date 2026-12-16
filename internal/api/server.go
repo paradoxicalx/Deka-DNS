@@ -140,6 +140,7 @@ func (s *Server) registerRoutes() {
 
 	// Node-local endpoints (reached directly or via /api/v1/nodes/{nodeId}/{rest...}).
 	s.localMux.Handle("GET /api/v1/local/info", requireViewer(http.HandlerFunc(s.handleLocalInfo)))
+	s.localMux.Handle("PATCH /api/v1/local/config", requireAdmin(http.HandlerFunc(s.handleLocalUpdateConfig)))
 	s.localMux.Handle("GET /api/v1/local/health", requireViewer(http.HandlerFunc(s.handleLocalHealth)))
 	s.localMux.Handle("GET /api/v1/local/ws/ping", requireViewer(http.HandlerFunc(s.handleLocalWSPing)))
 	s.localMux.Handle("GET /api/v1/local/edge/stats", requireViewer(http.HandlerFunc(s.handleLocalEdgeStats)))
@@ -164,6 +165,7 @@ func (s *Server) registerRoutes() {
 	s.localMux.Handle("GET /api/v1/local/telemetry/domains", requireViewer(http.HandlerFunc(s.handleLocalTelemetryDomains)))
 	s.localMux.Handle("GET /api/v1/local/telemetry/domains/{domain}", requireViewer(http.HandlerFunc(s.handleLocalTelemetryDomainDetail)))
 	s.localMux.Handle("GET /api/v1/local/telemetry/queries", requireOperator(http.HandlerFunc(s.handleLocalTelemetryQueries)))
+	s.localMux.Handle("GET /api/v1/local/telemetry/refused-clients", requireOperator(http.HandlerFunc(s.handleLocalTelemetryRefusedClients)))
 	s.localMux.Handle("GET /api/v1/local/telemetry/export", requireViewer(http.HandlerFunc(s.handleLocalTelemetryExport)))
 	s.localMux.Handle("GET /api/v1/local/ws/queries", requireOperator(http.HandlerFunc(s.handleLocalWSQueries)))
 	s.localMux.Handle("GET /api/v1/local/alerts", requireViewer(http.HandlerFunc(s.handleLocalAlerts)))
@@ -195,6 +197,7 @@ func (s *Server) registerRoutes() {
 	authedMux.Handle("GET /api/v1/cluster/telemetry/summary", requireViewer(http.HandlerFunc(s.handleClusterTelemetrySummary)))
 	authedMux.Handle("GET /api/v1/cluster/telemetry/domains", requireViewer(http.HandlerFunc(s.handleClusterTelemetryDomains)))
 	authedMux.Handle("GET /api/v1/cluster/telemetry/queries", requireOperator(http.HandlerFunc(s.handleClusterTelemetryQueries)))
+	authedMux.Handle("GET /api/v1/cluster/telemetry/refused-clients", requireOperator(http.HandlerFunc(s.handleClusterTelemetryRefusedClients)))
 	authedMux.Handle("GET /api/v1/cluster/telemetry/export", requireViewer(http.HandlerFunc(s.handleClusterTelemetryExport)))
 	authedMux.Handle("GET /api/v1/cluster/alerts", requireViewer(http.HandlerFunc(s.handleClusterAlerts)))
 

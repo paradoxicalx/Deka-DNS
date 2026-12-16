@@ -11,10 +11,11 @@ import type {
   ClusterPolicy,
   Peer,
 } from '../lib/types';
+import { HelpTip } from '../components/HelpTip';
 import { PendingSyncNotice } from '../components/PendingSyncNotice';
 import { StatusBadge } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
-import { Field, TextArea, TextInput } from '../components/ui/Field';
+import { CheckboxField, Field, TextArea, TextInput } from '../components/ui/Field';
 import { Notice } from '../components/ui/Notice';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Panel } from '../components/ui/Panel';
@@ -342,22 +343,20 @@ export function BlockPageEditor({
             }
           >
             <div className="space-y-5">
-              <label className="inline-flex cursor-pointer items-center gap-2.5 text-body">
-                <input
-                  type="checkbox"
-                  disabled={!canMutate}
-                  checked={cfg.enabled}
-                  onChange={(e) => setCfg((p) => ({ ...p, enabled: e.target.checked }))}
-                  className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
-                />
-                <span>{translate(lang, 'blockpage.enabled')}</span>
-              </label>
+              <CheckboxField
+                label={translate(lang, 'blockpage.enabled')}
+                checked={cfg.enabled}
+                disabled={!canMutate}
+                onChange={(checked) => setCfg((p) => ({ ...p, enabled: checked }))}
+                lang={lang}
+                help={translate(lang, 'help.bpEnabled')}
+              />
 
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <Field label={translate(lang, 'blockpage.brandName')} htmlFor="bp-brand">
+                <Field label={translate(lang, 'blockpage.brandName')} htmlFor="bp-brand" lang={lang} help={translate(lang, 'help.bpBrandName')}>
                   <TextInput id="bp-brand" disabled={!canMutate} value={cfg.brand_name} onChange={(e) => setCfg((p) => ({ ...p, brand_name: e.target.value }))} />
                 </Field>
-                <Field label={translate(lang, 'blockpage.logoUrl')} htmlFor="bp-logo">
+                <Field label={translate(lang, 'blockpage.logoUrl')} htmlFor="bp-logo" lang={lang} help={translate(lang, 'help.bpLogoUrl')}>
                   <TextInput
                     id="bp-logo"
                     disabled={!canMutate}
@@ -368,13 +367,13 @@ export function BlockPageEditor({
                 </Field>
               </div>
 
-              <Field label={translate(lang, 'blockpage.pageTitle')} htmlFor="bp-title">
+              <Field label={translate(lang, 'blockpage.pageTitle')} htmlFor="bp-title" lang={lang} help={translate(lang, 'help.bpTitle')}>
                 <TextInput id="bp-title" disabled={!canMutate} value={cfg.title} onChange={(e) => setCfg((p) => ({ ...p, title: e.target.value }))} />
               </Field>
-              <Field label={translate(lang, 'blockpage.message')} htmlFor="bp-message">
+              <Field label={translate(lang, 'blockpage.message')} htmlFor="bp-message" lang={lang} help={translate(lang, 'help.bpMessage')}>
                 <TextArea id="bp-message" rows={2} disabled={!canMutate} value={cfg.message} onChange={(e) => setCfg((p) => ({ ...p, message: e.target.value }))} />
               </Field>
-              <Field label={translate(lang, 'blockpage.regulationText')} htmlFor="bp-regulation">
+              <Field label={translate(lang, 'blockpage.regulationText')} htmlFor="bp-regulation" lang={lang} help={translate(lang, 'help.bpRegulation')}>
                 <TextArea
                   id="bp-regulation"
                   rows={2}
@@ -385,21 +384,22 @@ export function BlockPageEditor({
               </Field>
 
               <div className="grid grid-cols-1 gap-4 border-t pt-5 md:grid-cols-3" style={{ borderColor: 'var(--divider-soft)' }}>
-                <Field label={translate(lang, 'blockpage.whatsapp')} htmlFor="bp-wa">
+                <Field label={translate(lang, 'blockpage.whatsapp')} htmlFor="bp-wa" lang={lang} help={translate(lang, 'help.bpWhatsapp')}>
                   <TextInput id="bp-wa" disabled={!canMutate} value={cfg.helpdesk_whatsapp} onChange={(e) => setCfg((p) => ({ ...p, helpdesk_whatsapp: e.target.value }))} placeholder="+6281234567890" />
                 </Field>
-                <Field label={translate(lang, 'blockpage.email')} htmlFor="bp-email">
+                <Field label={translate(lang, 'blockpage.email')} htmlFor="bp-email" lang={lang} help={translate(lang, 'help.bpEmail')}>
                   <TextInput id="bp-email" disabled={!canMutate} value={cfg.helpdesk_email} onChange={(e) => setCfg((p) => ({ ...p, helpdesk_email: e.target.value }))} placeholder="noc@isp.net.id" />
                 </Field>
-                <Field label={translate(lang, 'blockpage.website')} htmlFor="bp-web">
+                <Field label={translate(lang, 'blockpage.website')} htmlFor="bp-web" lang={lang} help={translate(lang, 'help.bpWebsite')}>
                   <TextInput id="bp-web" disabled={!canMutate} value={cfg.helpdesk_website} onChange={(e) => setCfg((p) => ({ ...p, helpdesk_website: e.target.value }))} placeholder="https://helpdesk.isp.net.id" />
                 </Field>
               </div>
 
               <div className="space-y-4 border-t pt-5" style={{ borderColor: 'var(--divider-soft)' }}>
                 <div className="space-y-1.5">
-                  <div className="text-label font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'blockpage.httpsMode')}
+                  <div className="flex items-center gap-1 text-label font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    <span>{translate(lang, 'blockpage.httpsMode')}</span>
+                    <HelpTip lang={lang} text={translate(lang, 'help.bpHttpsMode')} title={translate(lang, 'blockpage.httpsMode')} size="sm" />
                   </div>
                   <Segmented
                     ariaLabel={translate(lang, 'blockpage.httpsMode')}
@@ -415,23 +415,23 @@ export function BlockPageEditor({
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                  <Field label={translate(lang, 'blockpage.defaultIpv4')} htmlFor="bp-v4">
+                  <Field label={translate(lang, 'blockpage.defaultIpv4')} htmlFor="bp-v4" lang={lang} help={translate(lang, 'help.bpDefaultIpv4')}>
                     <TextInput id="bp-v4" disabled={!canMutate} value={ipv4Text} onChange={(e) => setIpv4Text(e.target.value)} placeholder="103.180.196.10" />
                   </Field>
-                  <Field label={translate(lang, 'blockpage.defaultIpv6')} htmlFor="bp-v6">
+                  <Field label={translate(lang, 'blockpage.defaultIpv6')} htmlFor="bp-v6" lang={lang} help={translate(lang, 'help.bpDefaultIpv6')}>
                     <TextInput id="bp-v6" disabled={!canMutate} value={ipv6Text} onChange={(e) => setIpv6Text(e.target.value)} placeholder="(blank = anti-leak NODATA)" />
                   </Field>
-                  <Field label={translate(lang, 'blockpage.blockTtl')} htmlFor="bp-ttl">
+                  <Field label={translate(lang, 'blockpage.blockTtl')} htmlFor="bp-ttl" lang={lang} help={translate(lang, 'help.bpBlockTtl')}>
                     <TextInput id="bp-ttl" type="number" min={1} disabled={!canMutate} value={blockTtlText} onChange={(e) => setBlockTtlText(e.target.value)} />
                   </Field>
                 </div>
               </div>
 
               <div className="space-y-4 border-t pt-5" style={{ borderColor: 'var(--divider-soft)' }}>
-                <Field label={translate(lang, 'blockpage.customCss')} htmlFor="bp-css">
+                <Field label={translate(lang, 'blockpage.customCss')} htmlFor="bp-css" lang={lang} help={translate(lang, 'help.bpCustomCss')}>
                   <TextArea id="bp-css" rows={4} disabled={!canMutate} value={cfg.custom_css} onChange={(e) => setCfg((p) => ({ ...p, custom_css: e.target.value }))} placeholder=".card { border-color: #0066cc; }" />
                 </Field>
-                <Field label={translate(lang, 'blockpage.customHtml')} htmlFor="bp-html" hint={translate(lang, 'blockpage.customHtmlHint')}>
+                <Field label={translate(lang, 'blockpage.customHtml')} htmlFor="bp-html" hint={translate(lang, 'blockpage.customHtmlHint')} lang={lang} help={translate(lang, 'help.bpCustomHtml')}>
                   <TextArea id="bp-html" rows={5} disabled={!canMutate} value={cfg.custom_html} onChange={(e) => setCfg((p) => ({ ...p, custom_html: e.target.value }))} placeholder="<!DOCTYPE html>..." />
                 </Field>
               </div>
@@ -453,10 +453,10 @@ export function BlockPageEditor({
           >
             <div className="space-y-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <Field label={translate(lang, 'blockpage.sampleDomain')} htmlFor="bp-sample-domain">
+                <Field label={translate(lang, 'blockpage.sampleDomain')} htmlFor="bp-sample-domain" lang={lang} help={translate(lang, 'help.bpSampleDomain')}>
                   <TextInput id="bp-sample-domain" disabled={!canMutate} value={sampleDomain} onChange={(e) => setSampleDomain(e.target.value)} />
                 </Field>
-                <Field label={translate(lang, 'blockpage.sampleClientIp')} htmlFor="bp-sample-ip">
+                <Field label={translate(lang, 'blockpage.sampleClientIp')} htmlFor="bp-sample-ip" lang={lang} help={translate(lang, 'help.bpSampleIp')}>
                   <TextInput id="bp-sample-ip" disabled={!canMutate} value={sampleClientIp} onChange={(e) => setSampleClientIp(e.target.value)} />
                 </Field>
               </div>

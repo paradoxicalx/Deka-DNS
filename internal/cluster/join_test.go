@@ -426,3 +426,60 @@ func TestJoinClusterRefusesAnAlreadyInitializedDataDir(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateNodeConfigPersistsAndValidates(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "node.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	b, err := pki.InitClusterCA(filepath.Join(dir, "pki"), "c1", "n1", "10.0.0.1:8443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertPeer(ctx, store.Peer{
+		NodeID: "n1", Name: "old-name", AdvertiseAddr: "10.0.0.1:8443", Role: string(config.RoleRPZPuller),
+		Status: "online", LastSeenAt: 100, UpdatedLamport: 1, UpdatedBy: "n1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(st, b, "n1", "c1", "old-name", "10.0.0.1:8443", config.RoleRPZPuller, time.Second)
+
+	// Invalid inputs must fail before mutating state.
+	if _, err := mgr.UpdateNodeConfig(ctx, "bad\nname", "", ""); err == nil {
+		t.Fatal("expected control character in name to be rejected")
+	}
+	if _, err := mgr.UpdateNodeConfig(ctx, "", config.NodeRole("invalid_role"), ""); err == nil {
+		t.Fatal("expected invalid role to be rejected")
+	}
+	if _, err := mgr.UpdateNodeConfig(ctx, "", "", "not-host-port"); err == nil {
+		t.Fatal("expected invalid advertise_addr to be rejected")
+	}
+
+	updated, err := mgr.UpdateNodeConfig(ctx, "dns-jkt-01", config.RoleResolver, "10.0.0.10:8443")
+	if err != nil {
+		t.Fatalf("UpdateNodeConfig failed: %v", err)
+	}
+	if updated.Name != "dns-jkt-01" || updated.Role != string(config.RoleResolver) || updated.AdvertiseAddr != "10.0.0.10:8443" || updated.UpdatedLamport <= 1 {
+		t.Fatalf("unexpected updated peer: %+v", updated)
+	}
+	if mgr.NodeName() != "dns-jkt-01" || mgr.Role() != config.RoleResolver || mgr.AdvertiseAddr() != "10.0.0.10:8443" {
+		t.Fatalf("manager getters not updated: name=%q role=%q adv=%q", mgr.NodeName(), mgr.Role(), mgr.AdvertiseAddr())
+	}
+
+	for k, want := range map[string]string{
+		"node_name":           "dns-jkt-01",
+		"node_role":           string(config.RoleResolver),
+		"advertise_addr":      "10.0.0.10:8443",
+		"node_config_managed": "1",
+	} {
+		got, ok, err := st.GetMeta(ctx, k)
+		if err != nil || !ok || got != want {
+			t.Fatalf("meta %q = (%q, %v, %v), want %q", k, got, ok, err, want)
+		}
+	}
+}

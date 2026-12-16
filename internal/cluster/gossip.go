@@ -138,7 +138,7 @@ func (m *Manager) MergeGossip(ctx context.Context, remote GossipPayload, now tim
 	return GossipResponse{
 		ReceiverNodeID:               m.selfID,
 		ReceiverLamport:              lamport,
-		ReceiverEdgeVersion:          m.edgeVersion,
+		ReceiverEdgeVersion:          m.EdgeVersion(),
 		ReceiverAppliedPolicyVersion: appliedVer,
 		State:                        state,
 	}, nil
@@ -167,7 +167,7 @@ func (m *Manager) mergePeers(ctx context.Context, incoming []store.Peer) (map[st
 			merged.AppliedPolicyVersion = 0
 			if merged.NodeID == m.selfID {
 				merged.Status = "online"
-				merged.EdgeVersion = m.edgeVersion
+				merged.EdgeVersion = m.EdgeVersion()
 			}
 			if err := m.store.UpsertPeer(ctx, merged); err != nil {
 				return nil, fmt.Errorf("insert merged peer %q: %w", rp.NodeID, err)
@@ -449,7 +449,7 @@ func (m *Manager) RunHeartbeatOnce(ctx context.Context, now time.Time) {
 	payloadBytes, err := json.Marshal(GossipPayload{
 		SenderNodeID:               m.selfID,
 		SenderLamport:              lamport,
-		SenderEdgeVersion:          m.edgeVersion,
+		SenderEdgeVersion:          m.EdgeVersion(),
 		SenderAppliedPolicyVersion: appliedVer,
 		State:                      state,
 	})

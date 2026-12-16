@@ -725,7 +725,7 @@ export function ReverseDNS({
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
               <div className="md:col-span-2">
                 {editingIndex === null && inputMode === 'cidr' ? (
-                  <Field label={translate(lang, 'reverse.cidrInput')} htmlFor="rz-cidr">
+                  <Field label={translate(lang, 'reverse.cidrInput')} htmlFor="rz-cidr" lang={lang} help={translate(lang, 'help.reverseCidr')}>
                     <TextInput
                       id="rz-cidr"
                       type="text"
@@ -739,7 +739,7 @@ export function ReverseDNS({
                     />
                   </Field>
                 ) : (
-                  <Field label={translate(lang, 'reverse.zoneName')} htmlFor="rz-name">
+                  <Field label={translate(lang, 'reverse.zoneName')} htmlFor="rz-name" lang={lang} help={translate(lang, 'help.reverseZoneName')}>
                     <TextInput
                       id="rz-name"
                       type="text"
@@ -758,43 +758,43 @@ export function ReverseDNS({
                   </Field>
                 )}
               </div>
-              <Field label={translate(lang, 'reverse.ttl')} htmlFor="rz-ttl">
+              <Field label={translate(lang, 'reverse.ttl')} htmlFor="rz-ttl" lang={lang} help={translate(lang, 'help.reverseTtl')}>
                 <TextInput id="rz-ttl" type="number" min={1} value={ttl} onChange={(e) => setTtl(e.target.value)} />
               </Field>
             </div>
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <Field label={translate(lang, 'reverse.soaMname')} htmlFor="rz-mname">
+              <Field label={translate(lang, 'reverse.soaMname')} htmlFor="rz-mname" lang={lang} help={translate(lang, 'help.reverseSoaMname')}>
                 <TextInput id="rz-mname" type="text" value={soaMname} onChange={(e) => setSoaMname(e.target.value)} />
               </Field>
-              <Field label={translate(lang, 'reverse.soaRname')} htmlFor="rz-rname">
+              <Field label={translate(lang, 'reverse.soaRname')} htmlFor="rz-rname" lang={lang} help={translate(lang, 'help.reverseSoaRname')}>
                 <TextInput id="rz-rname" type="text" value={soaRname} onChange={(e) => setSoaRname(e.target.value)} />
               </Field>
             </div>
 
             <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
-              <Field label={translate(lang, 'reverse.soaSerial')} htmlFor="rz-serial">
+              <Field label={translate(lang, 'reverse.soaSerial')} htmlFor="rz-serial" lang={lang} help={translate(lang, 'help.reverseSoaSerial')}>
                 <TextInput id="rz-serial" type="number" value={soaSerial} onChange={(e) => setSoaSerial(e.target.value)} />
               </Field>
-              <Field label={translate(lang, 'reverse.soaRefresh')} htmlFor="rz-refresh">
+              <Field label={translate(lang, 'reverse.soaRefresh')} htmlFor="rz-refresh" lang={lang} help={translate(lang, 'help.reverseSoaRefresh')}>
                 <TextInput id="rz-refresh" type="number" value={soaRefresh} onChange={(e) => setSoaRefresh(e.target.value)} />
               </Field>
-              <Field label={translate(lang, 'reverse.soaRetry')} htmlFor="rz-retry">
+              <Field label={translate(lang, 'reverse.soaRetry')} htmlFor="rz-retry" lang={lang} help={translate(lang, 'help.reverseSoaRetry')}>
                 <TextInput id="rz-retry" type="number" value={soaRetry} onChange={(e) => setSoaRetry(e.target.value)} />
               </Field>
-              <Field label={translate(lang, 'reverse.soaExpire')} htmlFor="rz-expire">
+              <Field label={translate(lang, 'reverse.soaExpire')} htmlFor="rz-expire" lang={lang} help={translate(lang, 'help.reverseSoaExpire')}>
                 <TextInput id="rz-expire" type="number" value={soaExpire} onChange={(e) => setSoaExpire(e.target.value)} />
               </Field>
-              <Field label={translate(lang, 'reverse.soaMinimum')} htmlFor="rz-min">
+              <Field label={translate(lang, 'reverse.soaMinimum')} htmlFor="rz-min" lang={lang} help={translate(lang, 'help.reverseSoaMin')}>
                 <TextInput id="rz-min" type="number" value={soaMinimum} onChange={(e) => setSoaMinimum(e.target.value)} />
               </Field>
             </div>
 
             <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2">
-              <Field label={translate(lang, 'reverse.nsRecords')} htmlFor="rz-ns">
+              <Field label={translate(lang, 'reverse.nsRecords')} htmlFor="rz-ns" lang={lang} help={translate(lang, 'help.reverseNs')}>
                 <TextArea id="rz-ns" rows={2} value={nsText} onChange={(e) => setNsText(e.target.value)} />
               </Field>
-              <Field label={translate(lang, 'reverse.autoPtrTemplate')} htmlFor="rz-tpl" hint={translate(lang, 'reverse.autoPtrHint')}>
+              <Field label={translate(lang, 'reverse.autoPtrTemplate')} htmlFor="rz-tpl" hint={translate(lang, 'reverse.autoPtrHint')} lang={lang} help={translate(lang, 'help.reverseAutoPtr')}>
                 <TextInput id="rz-tpl" type="text" value={autoPtrTemplate} onChange={(e) => setAutoPtrTemplate(e.target.value)} placeholder="{a}-{b}-{c}-{d}.as149369.deka.net.id." />
               </Field>
             </div>

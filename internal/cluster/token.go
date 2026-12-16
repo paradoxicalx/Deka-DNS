@@ -75,7 +75,8 @@ func (m *Manager) CreateJoinToken(ctx context.Context, actor string, ttl time.Du
 	if maxUses <= 0 {
 		return "", store.JoinToken{}, errors.New("join token maxUses must be > 0")
 	}
-	if strings.TrimSpace(m.advertiseAddr) == "" {
+	advAddr := m.AdvertiseAddr()
+	if strings.TrimSpace(advAddr) == "" {
 		return "", store.JoinToken{}, errors.New("advertiseAddr must not be empty")
 	}
 	if strings.TrimSpace(m.bundle.CASHA256) == "" {
@@ -113,7 +114,7 @@ func (m *Manager) CreateJoinToken(ctx context.Context, actor string, ttl time.Du
 
 	tokenString, err := EncodeJoinToken(JoinTokenPayload{
 		ClusterID:       m.clusterID,
-		SeedAddr:        m.advertiseAddr,
+		SeedAddr:        advAddr,
 		CASHA256:        m.bundle.CASHA256,
 		TokenID:         tokenID,
 		BootstrapSecret: secret,

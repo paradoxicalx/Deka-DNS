@@ -106,6 +106,7 @@ func (a *Aggregator) Ingest(events []edge.QueryEvent) {
 		rcode := normalizeToken(ev.Rcode)
 
 		blocked := isBlockedEvent(ev.Action, ev.RuleSource)
+		isRefused := rcode == "REFUSED" || strings.EqualFold(strings.TrimSpace(ev.Action), "refuse")
 		isError := rcode == "SERVFAIL" || rcode == "REFUSED"
 		latencyUs := clampInt64(ev.LatencyUs)
 
@@ -142,6 +143,12 @@ func (a *Aggregator) Ingest(events []edge.QueryEvent) {
 		}
 		if isError {
 			cStat.ErrorCount++
+		}
+		if isRefused {
+			cStat.RefusedCount++
+		}
+		if ts > cStat.LastSeenTS {
+			cStat.LastSeenTS = ts
 		}
 
 		sStat := bucket.subnets[subnetGroup]
@@ -286,6 +293,10 @@ func (a *Aggregator) restoreBucketsLocked(drained map[int64]*hourBucket) {
 			cur.TotalCount += s.TotalCount
 			cur.BlockedCount += s.BlockedCount
 			cur.ErrorCount += s.ErrorCount
+			cur.RefusedCount += s.RefusedCount
+			if s.LastSeenTS > cur.LastSeenTS {
+				cur.LastSeenTS = s.LastSeenTS
+			}
 		}
 		for sg, s := range src.subnets {
 			cur := dst.subnets[sg]

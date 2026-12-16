@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -223,18 +224,20 @@ func (s *Store) UpsertHourlyRollups(
 	if len(clients) > 0 {
 		if err := execPreparedTx(ctx, tx,
 			`INSERT INTO client_hourly_stats (
-				hour_ts, client_ip, subnet_group, total_count, blocked_count, error_count
-			) VALUES (?, ?, ?, ?, ?, ?)
+				hour_ts, client_ip, subnet_group, total_count, blocked_count, error_count, refused_count, last_seen_ts
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(hour_ts, client_ip) DO UPDATE SET
 				subnet_group = CASE WHEN excluded.subnet_group != '' THEN excluded.subnet_group ELSE client_hourly_stats.subnet_group END,
 				total_count = total_count + excluded.total_count,
 				blocked_count = blocked_count + excluded.blocked_count,
-				error_count = error_count + excluded.error_count`,
+				error_count = error_count + excluded.error_count,
+				refused_count = refused_count + excluded.refused_count,
+				last_seen_ts = MAX(last_seen_ts, excluded.last_seen_ts)`,
 			"client_hourly_stats",
 			func(stmt *sql.Stmt) error {
 				for _, c := range clients {
 					if _, err := stmt.ExecContext(ctx,
-						c.HourTS, c.ClientIP, c.SubnetGroup, c.TotalCount, c.BlockedCount, c.ErrorCount,
+						c.HourTS, c.ClientIP, c.SubnetGroup, c.TotalCount, c.BlockedCount, c.ErrorCount, c.RefusedCount, c.LastSeenTS,
 					); err != nil {
 						return fmt.Errorf("upsert client_hourly_stats (%d,%s): %w", c.HourTS, c.ClientIP, err)
 					}
@@ -540,6 +543,161 @@ func (s *Store) ListDomainRollups(
 		 FROM domain_hourly_stats` + where + ` GROUP BY domain` + having + orderBy + ` LIMIT ? OFFSET ?`
 
 	return queryGroupedDomainStats(ctx, s.db, query, args...)
+}
+
+// ListRefusedClients returns client IPs that received REFUSED responses over [fromTS, toTS],
+// merging hourly client rollups with raw query_events for latest sample_domain and exact timestamps.
+func (s *Store) ListRefusedClients(
+	ctx context.Context,
+	fromTS, toTS int64,
+	search string,
+	limit, offset int,
+) ([]RefusedClientStat, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin list refused clients tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	merged := make(map[string]*RefusedClientStat)
+
+	hourClauses, hourArgs := buildHourRangeClauses("hour_ts", fromTS, toTS)
+	hourClauses = append(hourClauses, "refused_count > 0", "client_ip != '__other__'")
+	hourWhere := " WHERE " + strings.Join(hourClauses, " AND ")
+
+	rollupRows, err := tx.QueryContext(ctx,
+		`SELECT client_ip, MAX(subnet_group), SUM(refused_count), SUM(total_count), MAX(last_seen_ts)
+		 FROM client_hourly_stats`+hourWhere+` GROUP BY client_ip`,
+		hourArgs...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query refused client rollups: %w", err)
+	}
+	for rollupRows.Next() {
+		var item RefusedClientStat
+		if err := rollupRows.Scan(&item.ClientIP, &item.SubnetGroup, &item.RefusedCount, &item.TotalCount, &item.LastSeenTS); err != nil {
+			rollupRows.Close()
+			return nil, fmt.Errorf("scan refused client rollup: %w", err)
+		}
+		cp := item
+		merged[item.ClientIP] = &cp
+	}
+	if err := rollupRows.Err(); err != nil {
+		rollupRows.Close()
+		return nil, fmt.Errorf("iterate refused client rollups: %w", err)
+	}
+	rollupRows.Close()
+
+	rawClauses, rawArgs := buildRangeClauses("ts", fromTS, toTS)
+	rawClauses = append(rawClauses, "(LOWER(action) = 'refuse' OR UPPER(rcode) = 'REFUSED')", "client_ip != ''", "client_ip != '__other__'")
+	rawWhere := " WHERE " + strings.Join(rawClauses, " AND ")
+
+	rawRows, err := tx.QueryContext(ctx,
+		`SELECT
+			client_ip,
+			MAX(subnet_group),
+			COUNT(*),
+			MAX(ts),
+			COALESCE((
+				SELECT qe2.domain
+				FROM query_events qe2
+				`+strings.ReplaceAll(rawWhere, "ts", "qe2.ts")+` AND qe2.client_ip = qe.client_ip
+				ORDER BY qe2.ts DESC, qe2.id DESC
+				LIMIT 1
+			), '')
+		 FROM query_events qe`+strings.ReplaceAll(rawWhere, "ts", "qe.ts")+`
+		 GROUP BY qe.client_ip`,
+		append(append([]any(nil), rawArgs...), rawArgs...)...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query refused raw events: %w", err)
+	}
+	for rawRows.Next() {
+		var (
+			ip           string
+			subnetGroup  string
+			rawCount     int64
+			rawLastTS    int64
+			sampleDomain string
+		)
+		if err := rawRows.Scan(&ip, &subnetGroup, &rawCount, &rawLastTS, &sampleDomain); err != nil {
+			rawRows.Close()
+			return nil, fmt.Errorf("scan refused raw event: %w", err)
+		}
+		cur, exists := merged[ip]
+		if !exists {
+			merged[ip] = &RefusedClientStat{
+				ClientIP:     ip,
+				SubnetGroup:  subnetGroup,
+				RefusedCount: rawCount,
+				TotalCount:   rawCount,
+				LastSeenTS:   rawLastTS,
+				SampleDomain: sampleDomain,
+			}
+			continue
+		}
+		if rawCount > cur.RefusedCount {
+			cur.RefusedCount = rawCount
+		}
+		if rawCount > cur.TotalCount {
+			cur.TotalCount = rawCount
+		}
+		if rawLastTS > cur.LastSeenTS {
+			cur.LastSeenTS = rawLastTS
+		}
+		if cur.SubnetGroup == "" && subnetGroup != "" {
+			cur.SubnetGroup = subnetGroup
+		}
+		if sampleDomain != "" {
+			cur.SampleDomain = sampleDomain
+		}
+	}
+	if err := rawRows.Err(); err != nil {
+		rawRows.Close()
+		return nil, fmt.Errorf("iterate refused raw events: %w", err)
+	}
+	rawRows.Close()
+
+	needle := strings.ToLower(strings.TrimSpace(search))
+	out := make([]RefusedClientStat, 0, len(merged))
+	for _, item := range merged {
+		if needle != "" &&
+			!strings.Contains(strings.ToLower(item.ClientIP), needle) &&
+			!strings.Contains(strings.ToLower(item.SubnetGroup), needle) &&
+			!strings.Contains(strings.ToLower(item.SampleDomain), needle) {
+			continue
+		}
+		out = append(out, *item)
+	}
+
+	sortRefusedClients(out)
+	if offset >= len(out) {
+		return make([]RefusedClientStat, 0), nil
+	}
+	end := offset + limit
+	if end > len(out) {
+		end = len(out)
+	}
+	return out[offset:end], nil
+}
+
+func sortRefusedClients(items []RefusedClientStat) {
+	slices.SortFunc(items, func(a, b RefusedClientStat) int {
+		if a.RefusedCount != b.RefusedCount {
+			return cmp.Compare(b.RefusedCount, a.RefusedCount)
+		}
+		if a.LastSeenTS != b.LastSeenTS {
+			return cmp.Compare(b.LastSeenTS, a.LastSeenTS)
+		}
+		return strings.Compare(a.ClientIP, b.ClientIP)
+	})
 }
 
 // GetDomainDrilldown returns hourly history, top clients, qtype breakdown, and recent raw hits for a single domain.

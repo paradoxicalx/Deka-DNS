@@ -16,13 +16,14 @@ import type {
   UnreachablePeer,
 } from '../lib/types';
 import { DomainDrilldown } from '../components/DomainDrilldown';
+import { HelpTip } from '../components/HelpTip';
 import { MetricsChart } from '../components/MetricsChart';
 import type { Theme } from '../components/Shell';
 import { StatusBadge, type BadgeVariant } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
 import { DataTable, type Column } from '../components/ui/DataTable';
 import { EmptyState } from '../components/ui/EmptyState';
-import { Select, TextInput } from '../components/ui/Field';
+import { CheckboxField, Select, TextInput } from '../components/ui/Field';
 import { Notice } from '../components/ui/Notice';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Panel } from '../components/ui/Panel';
@@ -1057,29 +1058,34 @@ export function AccessedDomains({
       {range !== 'realtime' && summary && (
         <>
           <StatStrip
+            lang={lang}
             items={[
               {
                 label: translate(lang, 'explorer.kpiTotal'),
                 value: summary.total_queries.toLocaleString(),
                 sub: `${translate(lang, 'explorer.kpiUniqueDomains')}: ${summary.unique_domains.toLocaleString()} · ${translate(lang, 'explorer.kpiUniqueClients')}: ${summary.unique_clients.toLocaleString()}`,
+                help: translate(lang, 'help.explorerStatTotal'),
               },
               {
                 label: translate(lang, 'explorer.kpiBlocked'),
                 value: summary.blocked_queries.toLocaleString(),
                 tone: summary.blocked_queries > 0 ? 'danger' : 'default',
                 sub: `${pct(summary.blocked_queries, summary.total_queries)}% ${translate(lang, 'explorer.ofQueries')}`,
+                help: translate(lang, 'help.explorerStatBlocked'),
               },
               {
                 label: translate(lang, 'explorer.kpiCacheHit'),
                 value: `${pct(summary.cache_hit_queries, summary.total_queries).replace(/\.00$/, '')}%`,
                 tone: 'ok',
                 sub: `${translate(lang, 'explorer.kpiAvgLatency')}: ${summary.avg_latency_ms.toFixed(2)} ms`,
+                help: translate(lang, 'help.explorerStatCacheHit'),
               },
               {
                 label: translate(lang, 'explorer.kpiErrors'),
                 value: summary.error_queries.toLocaleString(),
                 tone: summary.error_queries > 0 ? 'warn' : 'default',
                 sub: `${pct(summary.error_queries, summary.total_queries)}% ${translate(lang, 'explorer.ofQueries')}`,
+                help: translate(lang, 'help.explorerStatLatency'),
               },
             ]}
           />
@@ -1121,7 +1127,7 @@ export function AccessedDomains({
                   ariaLabel={translate(lang, 'explorer.topClients')}
                   options={[
                     { value: 'clients', label: 'IP' },
-                    { value: 'subnets', label: 'PPPoE' },
+                    { value: 'subnets', label: 'Subnet' },
                   ]}
                   value={clientView}
                   onChange={setClientView}
@@ -1152,62 +1158,90 @@ export function AccessedDomains({
         }
       >
         <form id="explorer-filters" onSubmit={handleApplyFilters} className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <div className="sm:col-span-2">
-            <TextInput
-              type="text"
-              aria-label={translate(lang, 'explorer.filterDomain')}
-              placeholder={translate(lang, 'explorer.filterDomain')}
-              value={draftFilters.domain}
-              onChange={(e) => setDraftFilters({ ...draftFilters, domain: e.target.value })}
+          <div className="sm:col-span-2 flex items-center gap-1.5">
+            <div className="min-w-0 flex-1">
+              <TextInput
+                type="text"
+                aria-label={translate(lang, 'explorer.filterDomain')}
+                placeholder={translate(lang, 'explorer.filterDomain')}
+                value={draftFilters.domain}
+                onChange={(e) => setDraftFilters({ ...draftFilters, domain: e.target.value })}
+              />
+            </div>
+            <HelpTip lang={lang} text={translate(lang, 'help.explorerFilterDomain')} size="sm" />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <div className="min-w-0 flex-1">
+              <TextInput
+                type="text"
+                aria-label={translate(lang, range === 'realtime' ? 'explorer.filterClient' : 'explorer.filterClientHist')}
+                placeholder={translate(lang, range === 'realtime' ? 'explorer.filterClient' : 'explorer.filterClientHist')}
+                value={draftFilters.clientIp}
+                onChange={(e) => setDraftFilters({ ...draftFilters, clientIp: e.target.value })}
+              />
+            </div>
+            <HelpTip lang={lang} text={translate(lang, 'help.explorerFilterClient')} size="sm" />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <div className="min-w-0 flex-1">
+              <TextInput
+                type="text"
+                aria-label={translate(lang, 'explorer.filterSubnet')}
+                placeholder={translate(lang, 'explorer.filterSubnet')}
+                value={draftFilters.subnetGroup}
+                onChange={(e) => setDraftFilters({ ...draftFilters, subnetGroup: e.target.value })}
+              />
+            </div>
+            <HelpTip lang={lang} text={translate(lang, 'help.explorerFilterSubnet')} size="sm" />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <div className="min-w-0 flex-1">
+              <Select aria-label="QType" value={draftFilters.qtype} onChange={(e) => setDraftFilters({ ...draftFilters, qtype: e.target.value })}>
+                <option value="">{translate(lang, 'explorer.filterQtype')}</option>
+                {QTYPE_OPTIONS.filter(Boolean).map((qt) => (
+                  <option key={qt} value={qt}>
+                    {qt}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <HelpTip lang={lang} text={translate(lang, 'help.explorerFilterQtype')} size="sm" />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <div className="min-w-0 flex-1">
+              <Select aria-label="RCODE" value={draftFilters.rcode} onChange={(e) => setDraftFilters({ ...draftFilters, rcode: e.target.value })}>
+                <option value="">{translate(lang, 'explorer.filterRcode')}</option>
+                {RCODE_OPTIONS.filter(Boolean).map((rc) => (
+                  <option key={rc} value={rc}>
+                    {rc}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <HelpTip lang={lang} text={translate(lang, 'help.explorerFilterRcode')} size="sm" />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <div className="min-w-0 flex-1">
+              <Select aria-label="Action" value={draftFilters.action} onChange={(e) => setDraftFilters({ ...draftFilters, action: e.target.value })}>
+                <option value="">{translate(lang, 'explorer.filterAction')}</option>
+                {ACTION_OPTIONS.filter(Boolean).map((act) => (
+                  <option key={act} value={act}>
+                    {act}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <HelpTip lang={lang} text={translate(lang, 'help.explorerFilterAction')} size="sm" />
+          </div>
+          <div className="flex h-10 items-center">
+            <CheckboxField
+              label={translate(lang, 'explorer.onlyBlocked')}
+              checked={draftFilters.onlyBlocked}
+              onChange={(checked) => setDraftFilters({ ...draftFilters, onlyBlocked: checked })}
+              lang={lang}
+              help={translate(lang, 'help.explorerOnlyBlocked')}
             />
           </div>
-          <TextInput
-            type="text"
-            aria-label={translate(lang, range === 'realtime' ? 'explorer.filterClient' : 'explorer.filterClientHist')}
-            placeholder={translate(lang, range === 'realtime' ? 'explorer.filterClient' : 'explorer.filterClientHist')}
-            value={draftFilters.clientIp}
-            onChange={(e) => setDraftFilters({ ...draftFilters, clientIp: e.target.value })}
-          />
-          <TextInput
-            type="text"
-            aria-label={translate(lang, 'explorer.filterSubnet')}
-            placeholder={translate(lang, 'explorer.filterSubnet')}
-            value={draftFilters.subnetGroup}
-            onChange={(e) => setDraftFilters({ ...draftFilters, subnetGroup: e.target.value })}
-          />
-          <Select aria-label="QType" value={draftFilters.qtype} onChange={(e) => setDraftFilters({ ...draftFilters, qtype: e.target.value })}>
-            <option value="">{translate(lang, 'explorer.filterQtype')}</option>
-            {QTYPE_OPTIONS.filter(Boolean).map((qt) => (
-              <option key={qt} value={qt}>
-                {qt}
-              </option>
-            ))}
-          </Select>
-          <Select aria-label="RCODE" value={draftFilters.rcode} onChange={(e) => setDraftFilters({ ...draftFilters, rcode: e.target.value })}>
-            <option value="">{translate(lang, 'explorer.filterRcode')}</option>
-            {RCODE_OPTIONS.filter(Boolean).map((rc) => (
-              <option key={rc} value={rc}>
-                {rc}
-              </option>
-            ))}
-          </Select>
-          <Select aria-label="Action" value={draftFilters.action} onChange={(e) => setDraftFilters({ ...draftFilters, action: e.target.value })}>
-            <option value="">{translate(lang, 'explorer.filterAction')}</option>
-            {ACTION_OPTIONS.filter(Boolean).map((act) => (
-              <option key={act} value={act}>
-                {act}
-              </option>
-            ))}
-          </Select>
-          <label className="inline-flex h-10 cursor-pointer select-none items-center gap-2.5 text-body">
-            <input
-              type="checkbox"
-              checked={draftFilters.onlyBlocked}
-              onChange={(e) => setDraftFilters({ ...draftFilters, onlyBlocked: e.target.checked })}
-              className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
-            />
-            {translate(lang, 'explorer.onlyBlocked')}
-          </label>
         </form>
       </Panel>
 

@@ -59,6 +59,7 @@ type Manager struct {
 	role          config.NodeRole
 	peerTimeout   time.Duration
 	edgeVersion   string
+	cfgMu         sync.RWMutex
 	mergeMu       sync.Mutex
 	secretHandler func([]byte)
 	joinMu        sync.Mutex
@@ -99,16 +100,127 @@ func (m *Manager) SelfID() string { return m.selfID }
 func (m *Manager) ClusterID() string { return m.clusterID }
 
 // NodeName returns the local node's display hostname.
-func (m *Manager) NodeName() string { return m.nodeName }
+func (m *Manager) NodeName() string {
+	m.cfgMu.RLock()
+	defer m.cfgMu.RUnlock()
+	return m.nodeName
+}
 
 // AdvertiseAddr returns the local node's reachable host:port address.
-func (m *Manager) AdvertiseAddr() string { return m.advertiseAddr }
+func (m *Manager) AdvertiseAddr() string {
+	m.cfgMu.RLock()
+	defer m.cfgMu.RUnlock()
+	return m.advertiseAddr
+}
 
 // Role returns the local node's replication role.
-func (m *Manager) Role() config.NodeRole { return m.role }
+func (m *Manager) Role() config.NodeRole {
+	m.cfgMu.RLock()
+	defer m.cfgMu.RUnlock()
+	return m.role
+}
 
 // EdgeVersion returns the reported deka-edge data-plane version for this node.
-func (m *Manager) EdgeVersion() string { return m.edgeVersion }
+func (m *Manager) EdgeVersion() string {
+	m.cfgMu.RLock()
+	defer m.cfgMu.RUnlock()
+	return m.edgeVersion
+}
+
+// UpdateNodeConfig validates, persists, and propagates updates to the local node's display name,
+// replication role, and/or cluster advertise address.
+func (m *Manager) UpdateNodeConfig(ctx context.Context, name string, role config.NodeRole, advertiseAddr string) (store.Peer, error) {
+	if m == nil || m.store == nil {
+		return store.Peer{}, errors.New("cluster manager is not initialized")
+	}
+
+	m.cfgMu.RLock()
+	nextName := m.nodeName
+	nextRole := m.role
+	nextAdv := m.advertiseAddr
+	edgeVer := m.edgeVersion
+	m.cfgMu.RUnlock()
+
+	trimmedName := strings.TrimSpace(name)
+	if name != "" {
+		if trimmedName == "" || len(trimmedName) > 64 {
+			return store.Peer{}, errors.New("node name must be 1..64 characters")
+		}
+		for i := 0; i < len(trimmedName); i++ {
+			b := trimmedName[i]
+			if b < 0x20 || b == 0x7f {
+				return store.Peer{}, errors.New("node name contains control characters")
+			}
+		}
+		nextName = trimmedName
+	}
+
+	if strings.TrimSpace(string(role)) != "" {
+		r := config.NodeRole(strings.TrimSpace(string(role)))
+		if !isValidRole(r) {
+			return store.Peer{}, fmt.Errorf("invalid role %q", role)
+		}
+		nextRole = r
+	}
+
+	if strings.TrimSpace(advertiseAddr) != "" {
+		trimmedAdv := strings.TrimSpace(advertiseAddr)
+		if err := validateAdvertiseAddr(trimmedAdv); err != nil {
+			return store.Peer{}, fmt.Errorf("invalid advertise_addr: %w", err)
+		}
+		nextAdv = trimmedAdv
+	}
+
+	metaUpdates := map[string]string{
+		"node_name":           nextName,
+		"node_role":           string(nextRole),
+		"advertise_addr":      nextAdv,
+		"node_config_managed": "1",
+	}
+	for k, v := range metaUpdates {
+		if err := m.store.SetMeta(ctx, k, v); err != nil {
+			return store.Peer{}, fmt.Errorf("persist %s: %w", k, err)
+		}
+	}
+
+	existing, err := m.store.GetPeer(ctx, m.selfID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return store.Peer{}, fmt.Errorf("load self peer: %w", err)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		existing = store.Peer{
+			NodeID: m.selfID,
+			Status: "online",
+		}
+	}
+	lamport, err := m.store.AdvanceLamport(ctx, existing.UpdatedLamport)
+	if err != nil {
+		return store.Peer{}, fmt.Errorf("allocate lamport: %w", err)
+	}
+	existing.Name = nextName
+	existing.Role = string(nextRole)
+	existing.AdvertiseAddr = nextAdv
+	if existing.Status == "" {
+		existing.Status = "online"
+	}
+	if edgeVer != "" {
+		existing.EdgeVersion = edgeVer
+	}
+	existing.LastSeenAt = time.Now().UTC().Unix()
+	existing.UpdatedLamport = lamport
+	existing.UpdatedBy = m.selfID
+	if err := m.store.UpsertPeer(ctx, existing); err != nil {
+		return store.Peer{}, fmt.Errorf("upsert self peer: %w", err)
+	}
+
+	m.cfgMu.Lock()
+	m.nodeName = nextName
+	m.role = nextRole
+	m.advertiseAddr = nextAdv
+	m.cfgMu.Unlock()
+
+	return existing, nil
+}
 
 // HandleJoin validates and consumes a join token, signs the joining node's CSR, registers the peer,
 // records an audit event, and returns the cluster CA bundle and initial state snapshot.

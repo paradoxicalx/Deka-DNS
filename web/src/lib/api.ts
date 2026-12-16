@@ -12,6 +12,7 @@ import type {
   ClusterOverview,
   ClusterPolicy,
   ClusterQueriesResponse,
+  ClusterRefusedClientsResponse,
   ClusterSyncAllResponse,
   ClusterTelemetrySummaryResponse,
   CreateJoinTokenRequest,
@@ -32,6 +33,7 @@ import type {
   LocalInfo,
   LocalMetricsResponse,
   LocalQueriesResponse,
+  LocalRefusedClientsResponse,
   LoginResponse,
   PatchUserRequest,
   Peer,
@@ -44,6 +46,7 @@ import type {
   TelemetrySummary,
   UnboundConfig,
   UnboundSnapshot,
+  UpdateNodeConfigRequest,
   User,
   WebhookTarget,
   WebhookTestResponse,
@@ -346,6 +349,12 @@ export const api = {
       { method: 'GET' },
     ),
 
+  clusterTelemetryRefusedClients: (params?: TimeRangeParams & { search?: string; limit?: number; offset?: number }) =>
+    request<ClusterRefusedClientsResponse>(
+      `/api/v1/cluster/telemetry/refused-clients${buildQuery(params ? { ...params } : undefined)}`,
+      { method: 'GET' },
+    ),
+
   clusterTelemetryExportUrl: (params?: ExportParams) =>
     `/api/v1/cluster/telemetry/export${buildQuery(params ? { ...params } : undefined)}`,
 
@@ -376,6 +385,12 @@ export const api = {
 
   nodeInfo: (nodeId: string) =>
     request<LocalInfo>(`${nodeBase(nodeId)}/info`, { method: 'GET' }),
+
+  updateNodeConfig: (nodeId: string, req: UpdateNodeConfigRequest) =>
+    request<LocalInfo>(`${nodeBase(nodeId)}/config`, {
+      method: 'PATCH',
+      body: JSON.stringify(req),
+    }),
 
   nodeHealth: (nodeId: string) =>
     request<LocalHealthResponse>(`${nodeBase(nodeId)}/health`, { method: 'GET' }),
@@ -454,6 +469,12 @@ export const api = {
   nodeTelemetryQueries: (nodeId: string, params?: QueryListParams) =>
     request<LocalQueriesResponse>(
       `${nodeBase(nodeId)}/telemetry/queries${buildQuery(params ? { ...params } : undefined)}`,
+      { method: 'GET' },
+    ),
+
+  nodeTelemetryRefusedClients: (nodeId: string, params?: TimeRangeParams & { search?: string; limit?: number; offset?: number }) =>
+    request<LocalRefusedClientsResponse>(
+      `${nodeBase(nodeId)}/telemetry/refused-clients${buildQuery(params ? { ...params } : undefined)}`,
       { method: 'GET' },
     ),
 

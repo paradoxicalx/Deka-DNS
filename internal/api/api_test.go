@@ -1021,3 +1021,106 @@ func TestMTLSActorValidationJoinTokenUserTombstoneAndTransportEviction(t *testin
 		t.Fatal("expected cached transport for n2 to be evicted on DELETE peer")
 	}
 }
+
+func TestUpdateNodeConfigEndpointAndProxy(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	jwtSecret := []byte("0123456789abcdef0123456789abcdef")
+
+	st1, _ := store.Open(filepath.Join(dir, "n1.db"))
+	defer st1.Close()
+	_ = st1.SetMeta(ctx, "jwt_secret", string(jwtSecret))
+	b1, err := pki.InitClusterCA(filepath.Join(dir, "pki1"), "c1", "n1", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tls1, _ := pki.NewSNITLSConfig(b1, "", "")
+	ln1, _ := tls.Listen("tcp", "127.0.0.1:0", tls1)
+	defer ln1.Close()
+
+	csr2, key2, _ := pki.GenerateNodeCSR("n2", "127.0.0.1")
+	leaf2, _ := pki.SignNodeCSR(b1.CACertPEM, b1.CAKeyPEM, csr2, "n2")
+	b2 := &pki.Bundle{CACertPEM: b1.CACertPEM, CAKeyPEM: b1.CAKeyPEM, NodeCertPEM: leaf2, NodeKeyPEM: key2, CASHA256: b1.CASHA256}
+	st2, _ := store.Open(filepath.Join(dir, "n2.db"))
+	defer st2.Close()
+	_ = st2.SetMeta(ctx, "jwt_secret", string(jwtSecret))
+	tls2, _ := pki.NewSNITLSConfig(b2, "", "")
+	ln2, _ := tls.Listen("tcp", "127.0.0.1:0", tls2)
+	defer ln2.Close()
+
+	addr1, addr2 := ln1.Addr().String(), ln2.Addr().String()
+	mgr1 := cluster.NewManager(st1, b1, "n1", "c1", "ns1", addr1, config.RoleRPZPuller, 800*time.Millisecond)
+	mgr2 := cluster.NewManager(st2, b2, "n2", "c1", "ns2", addr2, config.RoleRPZMirror, 800*time.Millisecond)
+	_ = st1.UpsertPeer(ctx, store.Peer{NodeID: "n1", Name: "ns1", AdvertiseAddr: addr1, Role: "rpz_puller", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
+	_ = st1.UpsertPeer(ctx, store.Peer{NodeID: "n2", Name: "ns2", AdvertiseAddr: addr2, Role: "rpz_mirror", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n2"})
+	_ = st2.UpsertPeer(ctx, store.Peer{NodeID: "n1", Name: "ns1", AdvertiseAddr: addr1, Role: "rpz_puller", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"})
+	_ = st2.UpsertPeer(ctx, store.Peer{NodeID: "n2", Name: "ns2", AdvertiseAddr: addr2, Role: "rpz_mirror", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n2"})
+
+	tm := auth.NewTokenManager(jwtSecret, time.Hour)
+	srv1, err := NewServer(st1, b1, tm, mgr1, 800*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv2, err := NewServer(st2, b2, tm, mgr2, 800*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs1 := &http.Server{Handler: srv1.Handler()}
+	hs2 := &http.Server{Handler: srv2.Handler()}
+	go hs1.Serve(ln1)
+	go hs2.Serve(ln2)
+	defer hs1.Close()
+	defer hs2.Close()
+
+	seedFirstAdmin(t, st1)
+	adminHash, _ := auth.HashPassword("op-password-123456")
+	_ = st1.UpsertUser(ctx, store.User{ID: "u-op", Username: "op1", PasswordHash: adminHash, Role: "operator", UpdatedLamport: 2, UpdatedBy: "n1"})
+
+	loginAs := func(username, pass string) *http.Client {
+		jar, _ := cookiejar.New(nil)
+		c := &http.Client{Jar: jar, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+		resp, err := c.Post("https://"+addr1+"/api/v1/auth/login", "application/json", strings.NewReader(fmt.Sprintf(`{"username":%q,"password":%q}`, username, pass)))
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("login %s failed: %v %v", username, resp, err)
+		}
+		resp.Body.Close()
+		return c
+	}
+
+	opClient := loginAs("op1", "op-password-123456")
+	adminClient := loginAs("admin", "strong-password-123")
+
+	// Operator must get 403 Forbidden.
+	reqOp, _ := http.NewRequest(http.MethodPatch, "https://"+addr1+"/api/v1/local/config", strings.NewReader(`{"name":"denied"}`))
+	respOp, err := opClient.Do(reqOp)
+	if err != nil || respOp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for operator PATCH /local/config, got %v err=%v", respOp, err)
+	}
+	respOp.Body.Close()
+
+	// Admin updates local node name via /local/config.
+	reqLocal, _ := http.NewRequest(http.MethodPatch, "https://"+addr1+"/api/v1/local/config", strings.NewReader(`{"name":"dns-core-01"}`))
+	respLocal, err := adminClient.Do(reqLocal)
+	if err != nil || respLocal.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH /local/config failed: %v err=%v", respLocal, err)
+	}
+	var info1 LocalInfo
+	_ = json.NewDecoder(respLocal.Body).Decode(&info1)
+	respLocal.Body.Close()
+	if info1.Name != "dns-core-01" || mgr1.NodeName() != "dns-core-01" {
+		t.Fatalf("unexpected updated local info: %+v", info1)
+	}
+
+	// Admin updates remote peer n2 via /nodes/n2/config proxy.
+	reqRemote, _ := http.NewRequest(http.MethodPatch, "https://"+addr1+"/api/v1/nodes/n2/config", strings.NewReader(`{"name":"dns-edge-02","role":"resolver"}`))
+	respRemote, err := adminClient.Do(reqRemote)
+	if err != nil || respRemote.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH /nodes/n2/config failed: %v err=%v", respRemote, err)
+	}
+	var info2 LocalInfo
+	_ = json.NewDecoder(respRemote.Body).Decode(&info2)
+	respRemote.Body.Close()
+	if info2.Name != "dns-edge-02" || info2.Role != "resolver" || mgr2.NodeName() != "dns-edge-02" {
+		t.Fatalf("unexpected updated remote info: %+v", info2)
+	}
+}

@@ -33,7 +33,7 @@ import { PendingSyncNotice } from '../components/PendingSyncNotice';
 import { StatusBadge } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
 import { DataTable, type Column } from '../components/ui/DataTable';
-import { Field, Select, TextArea, TextInput } from '../components/ui/Field';
+import { CheckboxField, Field, Select, TextArea, TextInput } from '../components/ui/Field';
 import { IconButton } from '../components/ui/IconButton';
 import { Modal } from '../components/ui/Modal';
 import { Notice } from '../components/ui/Notice';
@@ -1207,7 +1207,7 @@ export function RpzBlocklist({
               style={{ borderColor: 'var(--divider-soft)' }}
             >
               <div className="md:col-span-5">
-                <Field label={translate(lang, 'rpz.addRuleDomain')} htmlFor="kd-new-domain">
+                <Field label={translate(lang, 'rpz.addRuleDomain')} htmlFor="kd-new-domain" lang={lang} help={translate(lang, 'help.rpzAddDomain')}>
                   <TextInput
                     id="kd-new-domain"
                     type="text"
@@ -1218,7 +1218,7 @@ export function RpzBlocklist({
                 </Field>
               </div>
               <div className="md:col-span-3">
-                <Field label={translate(lang, 'rpz.ruleAction')} htmlFor="kd-new-kind">
+                <Field label={translate(lang, 'rpz.ruleAction')} htmlFor="kd-new-kind" lang={lang} help={translate(lang, 'help.rpzRuleAction')}>
                   <Select id="kd-new-kind" value={newBlockKind} onChange={(e) => setNewBlockKind(e.target.value as ActionKind)}>
                     {actionOptions}
                   </Select>
@@ -1226,7 +1226,7 @@ export function RpzBlocklist({
               </div>
               <div className="md:col-span-2">
                 {newBlockKind === 'cname' && (
-                  <Field label={translate(lang, 'rpz.cnameTarget')} htmlFor="kd-new-cname">
+                  <Field label={translate(lang, 'rpz.cnameTarget')} htmlFor="kd-new-cname" lang={lang} help={translate(lang, 'help.rpzCnameTarget')}>
                     <TextInput
                       id="kd-new-cname"
                       type="text"
@@ -1343,14 +1343,14 @@ export function RpzBlocklist({
             <form onSubmit={handleSaveOverrideItem} className="space-y-4 border-b px-5 py-4" style={{ borderColor: 'var(--divider-soft)' }}>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
                 <div className="md:col-span-2">
-                  <Field label={translate(lang, 'rpz.overrideName')} htmlFor="kd-ov-name">
+                  <Field label={translate(lang, 'rpz.overrideName')} htmlFor="kd-ov-name" lang={lang} help={translate(lang, 'help.rpzOverrideName')}>
                     <TextInput id="kd-ov-name" type="text" value={ovName} onChange={(e) => setOvName(e.target.value)} placeholder="portal.isp.internal" />
                   </Field>
                 </div>
-                <Field label={translate(lang, 'rpz.overrideTtl')} htmlFor="kd-ov-ttl">
+                <Field label={translate(lang, 'rpz.overrideTtl')} htmlFor="kd-ov-ttl" lang={lang} help={translate(lang, 'help.rpzOverrideTtl')}>
                   <TextInput id="kd-ov-ttl" type="number" min={1} value={ovTtl} onChange={(e) => setOvTtl(e.target.value)} />
                 </Field>
-                <Field label={translate(lang, 'rpz.overrideCname')} htmlFor="kd-ov-cname">
+                <Field label={translate(lang, 'rpz.overrideCname')} htmlFor="kd-ov-cname" lang={lang} help={translate(lang, 'help.rpzOverrideCname')}>
                   <TextInput
                     id="kd-ov-cname"
                     type="text"
@@ -1363,7 +1363,7 @@ export function RpzBlocklist({
               </div>
 
               <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                <Field label={translate(lang, 'rpz.overrideA')} htmlFor="kd-ov-a">
+                <Field label={translate(lang, 'rpz.overrideA')} htmlFor="kd-ov-a" lang={lang} help={translate(lang, 'help.rpzOverrideA')}>
                   <TextInput
                     id="kd-ov-a"
                     type="text"
@@ -1373,7 +1373,7 @@ export function RpzBlocklist({
                     placeholder="10.10.10.5, 10.10.10.6"
                   />
                 </Field>
-                <Field label={translate(lang, 'rpz.overrideAaaa')} htmlFor="kd-ov-aaaa">
+                <Field label={translate(lang, 'rpz.overrideAaaa')} htmlFor="kd-ov-aaaa" lang={lang} help={translate(lang, 'help.rpzOverrideAaaa')}>
                   <TextInput
                     id="kd-ov-aaaa"
                     type="text"
@@ -1383,7 +1383,7 @@ export function RpzBlocklist({
                     placeholder="2001:db8::5"
                   />
                 </Field>
-                <Field label={translate(lang, 'rpz.overrideTxt')} htmlFor="kd-ov-txt">
+                <Field label={translate(lang, 'rpz.overrideTxt')} htmlFor="kd-ov-txt" lang={lang} help={translate(lang, 'help.rpzOverrideTxt')}>
                   <TextArea
                     id="kd-ov-txt"
                     rows={1}
@@ -1448,7 +1448,7 @@ export function RpzBlocklist({
           <form id="rpz-source-form" onSubmit={handleDraftSubmit} className="space-y-4">
             {draftError && <Notice tone="danger">{draftError}</Notice>}
             <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
-              <Field label={translate(lang, 'rpz.srcName')} htmlFor="rpz-name" hint={translate(lang, 'rpz.srcNameHint')}>
+              <Field label={translate(lang, 'rpz.srcName')} htmlFor="rpz-name" hint={translate(lang, 'rpz.srcNameHint')} lang={lang} help={translate(lang, 'help.rpzSrcName')}>
                 <TextInput
                   id="rpz-name"
                   type="text"
@@ -1458,7 +1458,7 @@ export function RpzBlocklist({
                   }
                 />
               </Field>
-              <Field label={translate(lang, 'rpz.srcId')} htmlFor="rpz-id" hint={translate(lang, 'rpz.srcIdHint')}>
+              <Field label={translate(lang, 'rpz.srcId')} htmlFor="rpz-id" hint={translate(lang, 'rpz.srcIdHint')} lang={lang} help={translate(lang, 'help.rpzSrcId')}>
                 <TextInput
                   id="rpz-id"
                   type="text"
@@ -1469,10 +1469,10 @@ export function RpzBlocklist({
               </Field>
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field label={translate(lang, 'rpz.zone')} htmlFor="rpz-zone">
+              <Field label={translate(lang, 'rpz.zone')} htmlFor="rpz-zone" lang={lang} help={translate(lang, 'help.rpzZone')}>
                 <TextInput id="rpz-zone" type="text" value={draft.zone} onChange={(e) => setDraft((d) => (d ? { ...d, zone: e.target.value } : d))} />
               </Field>
-              <Field label={translate(lang, 'rpz.pollInterval')} htmlFor="rpz-poll">
+              <Field label={translate(lang, 'rpz.pollInterval')} htmlFor="rpz-poll" lang={lang} help={translate(lang, 'help.rpzPoll')}>
                 <TextInput
                   id="rpz-poll"
                   type="number"
@@ -1482,7 +1482,7 @@ export function RpzBlocklist({
                 />
               </Field>
             </div>
-            <Field label={translate(lang, 'rpz.syncMode')} htmlFor="rpz-mode">
+            <Field label={translate(lang, 'rpz.syncMode')} htmlFor="rpz-mode" lang={lang} help={translate(lang, 'help.rpzMode')}>
               <Select
                 id="rpz-mode"
                 value={draft.mode}
@@ -1493,7 +1493,7 @@ export function RpzBlocklist({
               </Select>
             </Field>
             {draft.mode === 'direct_pull' && (
-              <Field label={translate(lang, 'rpz.primaries')} htmlFor="rpz-servers" hint={translate(lang, 'rpz.primariesHint')}>
+              <Field label={translate(lang, 'rpz.primaries')} htmlFor="rpz-servers" hint={translate(lang, 'rpz.primariesHint')} lang={lang} help={translate(lang, 'help.rpzPrimaries')}>
                 <TextArea
                   id="rpz-servers"
                   rows={3}
@@ -1502,25 +1502,21 @@ export function RpzBlocklist({
                 />
               </Field>
             )}
-            <label className="flex cursor-pointer items-center gap-2.5 text-body">
-              <input
-                type="checkbox"
-                checked={draft.enabled}
-                onChange={(e) => setDraft((d) => (d ? { ...d, enabled: e.target.checked } : d))}
-                className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
-              />
-              <span>{translate(lang, 'rpz.enabled')}</span>
-            </label>
+            <CheckboxField
+              label={translate(lang, 'rpz.enabled')}
+              checked={draft.enabled}
+              onChange={(checked) => setDraft((d) => (d ? { ...d, enabled: checked } : d))}
+              lang={lang}
+              help={translate(lang, 'help.rpzEnabled')}
+            />
             <div className="space-y-1">
-              <label className="flex cursor-pointer items-center gap-2.5 text-body">
-                <input
-                  type="checkbox"
-                  checked={draft.allowShrink}
-                  onChange={(e) => setDraft((d) => (d ? { ...d, allowShrink: e.target.checked } : d))}
-                  className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
-                />
-                <span>{translate(lang, 'rpz.srcAllowShrink')}</span>
-              </label>
+              <CheckboxField
+                label={translate(lang, 'rpz.srcAllowShrink')}
+                checked={draft.allowShrink}
+                onChange={(checked) => setDraft((d) => (d ? { ...d, allowShrink: checked } : d))}
+                lang={lang}
+                help={translate(lang, 'rpz.srcAllowShrinkHint')}
+              />
               <p className="m-0 pl-[26px] text-caption" style={{ color: 'var(--text-muted)' }}>
                 {translate(lang, 'rpz.srcAllowShrinkHint')}
               </p>

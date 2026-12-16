@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Plus, RefreshCw, Save, ShieldPlus, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang, type RouteId } from '../lib/i18n';
 import {
@@ -17,23 +17,29 @@ import type {
   BlockAction,
   ClusterOverview,
   ClusterPolicy,
+  ClusterRefusedClientsResponse,
   Peer,
+  RefusedClientStat,
   RrlConfig,
   SubnetPolicySpec,
+  UnreachablePeer,
 } from '../lib/types';
 import { HelpTip } from '../components/HelpTip';
 import { PendingSyncNotice } from '../components/PendingSyncNotice';
 import { StatusBadge } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
 import { DataTable, type Column } from '../components/ui/DataTable';
-import { Field, Select, TextInput } from '../components/ui/Field';
+import { CheckboxField, Field, Select, TextInput } from '../components/ui/Field';
 import { IconButton } from '../components/ui/IconButton';
 import { Notice } from '../components/ui/Notice';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Panel } from '../components/ui/Panel';
+import { Segmented } from '../components/ui/Segmented';
 import { StatStrip } from '../components/ui/StatStrip';
 
 type ActionKind = 'block_page_redirect' | 'nx_domain' | 'no_data' | 'cname';
+type SubnetsTab = 'subnets' | 'refused' | 'rrl';
+type RefusedRange = '24h' | '7d' | '30d';
 
 interface ClientSubnetsProps {
   lang: Lang;
@@ -64,6 +70,51 @@ function actionToCname(action: BlockAction): string {
   return '';
 }
 
+function expandIPv6ToGroups(ip: string): string[] | null {
+  const clean = ip.trim().split('%')[0];
+  if (!clean.includes(':')) return null;
+  const halves = clean.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 && left.length !== 8) return null;
+  if (halves.length === 2 && missing < 0) return null;
+  const groups = [...left, ...Array.from({ length: Math.max(0, missing) }, () => '0'), ...right];
+  if (groups.length !== 8) return null;
+  return groups.map((g) => g.padStart(4, '0').toLowerCase());
+}
+
+function ipToAllowCidrs(rawIp: string): { hostCidr: string; netCidr: string; isV6: boolean } | null {
+  const ip = rawIp.trim();
+  if (isValidIPv4(ip)) {
+    const octets = ip.split('.');
+    return {
+      hostCidr: `${ip}/32`,
+      netCidr: `${octets[0]}.${octets[1]}.${octets[2]}.0/24`,
+      isV6: false,
+    };
+  }
+  const groups = expandIPv6ToGroups(ip);
+  if (groups) {
+    return {
+      hostCidr: `${ip}/128`,
+      netCidr: `${groups.slice(0, 4).join(':')}::/64`,
+      isV6: true,
+    };
+  }
+  return null;
+}
+
+function formatTs(ts: number): string {
+  if (!ts) return '-';
+  try {
+    return new Date(ts * 1000).toLocaleString();
+  } catch {
+    return String(ts);
+  }
+}
+
 export function ClientSubnets({
   lang,
   user,
@@ -73,6 +124,7 @@ export function ClientSubnets({
   onRefreshCluster,
 }: ClientSubnetsProps) {
   const canMutate = user.role !== 'viewer';
+  const [tab, setTab] = useState<SubnetsTab>('subnets');
 
   const [policies, setPolicies] = useState<ClusterPolicy[]>([]);
   const [subnets, setSubnets] = useState<SubnetPolicySpec[]>([]);
@@ -103,7 +155,26 @@ export function ClientSubnets({
   const [blockIpv6, setBlockIpv6] = useState('');
   const [whitelistText, setWhitelistText] = useState('');
 
+  // Refused client IPs tab state
+  const [refusedRange, setRefusedRange] = useState<RefusedRange>('24h');
+  const [refusedScope, setRefusedScope] = useState<'cluster' | string>('cluster');
+  const [refusedSearchInput, setRefusedSearchInput] = useState('');
+  const [refusedSearch, setRefusedSearch] = useState('');
+  const [refusedClients, setRefusedClients] = useState<RefusedClientStat[]>([]);
+  const [refusedUnreachable, setRefusedUnreachable] = useState<UnreachablePeer[]>([]);
+  const [refusedLoading, setRefusedLoading] = useState(false);
+  const [refusedError, setRefusedError] = useState<string | null>(null);
+
   const loadSeqRef = useRef(0);
+
+  const nodeOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of peers) map.set(p.node_id, p.name || p.node_id);
+    for (const n of overview?.nodes ?? []) map.set(n.node_id, n.name || n.node_id);
+    return Array.from(map.entries())
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [overview, peers]);
 
   const loadPolicies = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -135,9 +206,42 @@ export function ClientSubnets({
     }
   }, []);
 
+  const loadRefusedClients = useCallback(async () => {
+    if (!canMutate) return;
+    setRefusedLoading(true);
+    setRefusedError(null);
+    const now = Math.floor(Date.now() / 1000);
+    const secs = refusedRange === '24h' ? 86400 : refusedRange === '7d' ? 7 * 86400 : 30 * 86400;
+    try {
+      const params = {
+        from: now - secs,
+        to: now,
+        search: refusedSearch || undefined,
+        limit: 100,
+        offset: 0,
+      };
+      const res =
+        refusedScope === 'cluster'
+          ? await api.clusterTelemetryRefusedClients(params)
+          : await api.nodeTelemetryRefusedClients(refusedScope, params);
+      setRefusedClients(res.clients ?? []);
+      setRefusedUnreachable('unreachable' in res ? ((res as ClusterRefusedClientsResponse).unreachable ?? []) : []);
+    } catch (err) {
+      setRefusedError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRefusedLoading(false);
+    }
+  }, [canMutate, refusedRange, refusedScope, refusedSearch]);
+
   useEffect(() => {
     void loadPolicies();
   }, [loadPolicies]);
+
+  useEffect(() => {
+    if (tab === 'refused') {
+      void loadRefusedClients();
+    }
+  }, [tab, loadRefusedClients]);
 
   const policyMeta = (key: string) => policies.find((p) => p.key === key);
 
@@ -250,7 +354,7 @@ export function ClientSubnets({
     setFeedback(null);
   };
 
-  const savePolicy = async (key: string, payload: unknown) => {
+  const savePolicy = async (key: string, payload: unknown, customOkMsg?: string) => {
     if (!canMutate || savingKey) return;
     setSavingKey(key);
     setFeedback(null);
@@ -268,7 +372,7 @@ export function ClientSubnets({
       setJustSavedKey(key);
       setFeedback({
         kind: 'ok',
-        text: `${translate(lang, 'policy.savedPending')} (${key} → v${updated.version})`,
+        text: customOkMsg ?? `${translate(lang, 'policy.savedPending')} (${key} → v${updated.version})`,
       });
       await onRefreshCluster();
     } catch (err) {
@@ -279,6 +383,34 @@ export function ClientSubnets({
     } finally {
       setSavingKey(null);
     }
+  };
+
+  const handleQuickAllowCidr = async (targetCidr: string) => {
+    if (!canMutate || savingKey) return;
+    const existingIdx = subnets.findIndex((s) => s.cidr.trim() === targetCidr);
+    let nextSubnets: SubnetPolicySpec[];
+    if (existingIdx >= 0) {
+      if (subnets[existingIdx].allow_recursion) {
+        setFeedback({ kind: 'ok', text: `${targetCidr}: ${translate(lang, 'subnets.refusedAlreadyCovered')}` });
+        return;
+      }
+      nextSubnets = subnets.map((s, i) => (i === existingIdx ? { ...s, allow_recursion: true } : s));
+    } else {
+      const entry: SubnetPolicySpec = {
+        cidr: targetCidr,
+        group_name: 'Client-Subnet',
+        policy_profile: 0,
+        allow_recursion: true,
+        filtering_enabled: true,
+        block_action: 'block_page_redirect',
+        block_ipv4: null,
+        block_ipv6: null,
+        whitelist_domains: [],
+      };
+      nextSubnets = [...subnets, entry];
+    }
+    setSubnets(nextSubnets);
+    await savePolicy('subnet_policies', nextSubnets, `${targetCidr}: ${translate(lang, 'subnets.refusedAllowedMsg')}`);
   };
 
   const handleSaveRrl = async (e: FormEvent) => {
@@ -328,24 +460,18 @@ export function ClientSubnets({
   const filteringActive = subnets.filter((sn) => sn.filtering_enabled).length;
   const subnetMeta = policyMeta('subnet_policies');
 
-  const checkbox = (label: string, checked: boolean, onChange: (v: boolean) => void, disabled = false) => (
-    <label className="inline-flex cursor-pointer items-center gap-2.5 text-body">
-      <input
-        type="checkbox"
-        disabled={disabled}
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-        className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
-      />
-      <span>{label}</span>
-    </label>
-  );
-
   const subnetColumns: Column<SubnetPolicySpec>[] = [
-    { key: 'cidr', header: translate(lang, 'subnets.colCidr'), mono: true, render: (sn) => <span className="font-semibold">{sn.cidr}</span> },
+    {
+      key: 'cidr',
+      header: translate(lang, 'subnets.colCidr'),
+      help: translate(lang, 'help.subnetsCidr'),
+      mono: true,
+      render: (sn) => <span className="font-semibold">{sn.cidr}</span>,
+    },
     {
       key: 'group',
       header: translate(lang, 'subnets.colGroup'),
+      help: translate(lang, 'help.subnetsGroup'),
       render: (sn) => (
         <div>
           <div>{sn.group_name}</div>
@@ -358,6 +484,7 @@ export function ClientSubnets({
     {
       key: 'recursion',
       header: translate(lang, 'subnets.colRecursion'),
+      help: translate(lang, 'help.subnetsAllowRecursion'),
       render: (sn) => (
         <StatusBadge variant={sn.allow_recursion ? 'ok' : 'danger'} dot>
           {translate(lang, sn.allow_recursion ? 'subnets.allowed' : 'subnets.refused')}
@@ -367,6 +494,7 @@ export function ClientSubnets({
     {
       key: 'filtering',
       header: translate(lang, 'subnets.colFiltering'),
+      help: translate(lang, 'help.subnetsFilteringEnabled'),
       render: (sn) => (
         <StatusBadge variant={sn.filtering_enabled ? 'info' : 'warn'}>
           {translate(lang, sn.filtering_enabled ? 'subnets.active' : 'subnets.bypassed')}
@@ -376,6 +504,7 @@ export function ClientSubnets({
     {
       key: 'action',
       header: translate(lang, 'subnets.colAction'),
+      help: translate(lang, 'help.subnetsBlockAction'),
       render: (sn) => (
         <div>
           <div className="font-mono-tabular text-label">{formatBlockAction(sn.block_action, 'block_page_redirect')}</div>
@@ -390,6 +519,7 @@ export function ClientSubnets({
     {
       key: 'whitelist',
       header: translate(lang, 'subnets.colWhitelist'),
+      help: translate(lang, 'help.subnetsWhitelist'),
       align: 'right',
       render: (sn) => (sn.whitelist_domains?.length ? `${sn.whitelist_domains.length} domain(s)` : '-'),
     },
@@ -426,13 +556,95 @@ export function ClientSubnets({
       : []),
   ];
 
-  const rrlFields: Array<{ id: string; label: string; value: string; set: (v: string) => void; min: number; max?: number }> = [
-    { id: 'rrl-ip', label: translate(lang, 'subnets.rrlPerIpQps'), value: rrlPerIpText, set: setRrlPerIpText, min: 0 },
-    { id: 'rrl-prefix', label: translate(lang, 'subnets.rrlPerPrefixQps'), value: rrlPerPrefixText, set: setRrlPerPrefixText, min: 0 },
-    { id: 'rrl-burst', label: translate(lang, 'subnets.rrlBurst'), value: rrlBurstText, set: setRrlBurstText, min: 0 },
-    { id: 'rrl-slip', label: translate(lang, 'subnets.rrlSlipRatio'), value: rrlSlipText, set: setRrlSlipText, min: 0 },
-    { id: 'rrl-v4', label: translate(lang, 'subnets.rrlV4Prefix'), value: rrlV4PrefixText, set: setRrlV4PrefixText, min: 1, max: 32 },
-    { id: 'rrl-v6', label: translate(lang, 'subnets.rrlV6Prefix'), value: rrlV6PrefixText, set: setRrlV6PrefixText, min: 1, max: 128 },
+  const refusedColumns: Column<RefusedClientStat>[] = [
+    {
+      key: 'ip',
+      header: translate(lang, 'subnets.refusedColIp'),
+      help: translate(lang, 'help.subnetsRefusedIp'),
+      mono: true,
+      render: (c) => <span className="font-semibold">{c.client_ip}</span>,
+    },
+    {
+      key: 'hits',
+      header: translate(lang, 'subnets.refusedColHits'),
+      help: translate(lang, 'help.subnetsRefusedHits'),
+      align: 'right',
+      mono: true,
+      render: (c) => (
+        <span className="font-semibold" style={{ color: 'var(--danger)' }}>
+          {c.refused_count.toLocaleString()}
+        </span>
+      ),
+    },
+    {
+      key: 'lastSeen',
+      header: translate(lang, 'subnets.refusedColLastSeen'),
+      help: translate(lang, 'help.subnetsRefusedLastSeen'),
+      mono: true,
+      render: (c) => formatTs(c.last_seen_ts),
+    },
+    {
+      key: 'domain',
+      header: translate(lang, 'subnets.refusedColDomain'),
+      help: translate(lang, 'help.subnetsRefusedDomain'),
+      mono: true,
+      render: (c) => c.sample_domain || '-',
+    },
+    {
+      key: 'rule',
+      header: translate(lang, 'subnets.refusedColSubnet'),
+      help: translate(lang, 'help.subnetsRefusedRule'),
+      render: (c) => (
+        <StatusBadge variant="neutral">
+          {c.subnet_group || '(unlisted)'}
+        </StatusBadge>
+      ),
+    },
+    ...(canMutate
+      ? [
+          {
+            key: 'actions',
+            header: translate(lang, 'subnets.refusedColActions'),
+            help: translate(lang, 'help.subnetsRefusedActions'),
+            align: 'right' as const,
+            render: (c: RefusedClientStat) => {
+              const cidrs = ipToAllowCidrs(c.client_ip);
+              if (!cidrs) return '-';
+              const busy = savingKey === 'subnet_policies';
+              return (
+                <div className="inline-flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={ShieldPlus}
+                    disabled={busy}
+                    onClick={() => void handleQuickAllowCidr(cidrs.hostCidr)}
+                  >
+                    {translate(lang, cidrs.isV6 ? 'subnets.refusedAllow128' : 'subnets.refusedAllow32')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="quiet"
+                    disabled={busy}
+                    onClick={() => void handleQuickAllowCidr(cidrs.netCidr)}
+                  >
+                    {translate(lang, cidrs.isV6 ? 'subnets.refusedAllow64' : 'subnets.refusedAllow24')}
+                  </Button>
+                </div>
+              );
+            },
+          },
+        ]
+      : []),
+  ];
+
+  const rrlFields: Array<{ id: string; label: string; help: string; value: string; set: (v: string) => void; min: number; max?: number }> = [
+    { id: 'rrl-ip', label: translate(lang, 'subnets.rrlPerIpQps'), help: translate(lang, 'help.subnetsRrlPerIp'), value: rrlPerIpText, set: setRrlPerIpText, min: 0 },
+    { id: 'rrl-prefix', label: translate(lang, 'subnets.rrlPerPrefixQps'), help: translate(lang, 'help.subnetsRrlPerPrefix'), value: rrlPerPrefixText, set: setRrlPerPrefixText, min: 0 },
+    { id: 'rrl-burst', label: translate(lang, 'subnets.rrlBurst'), help: translate(lang, 'help.subnetsRrlBurst'), value: rrlBurstText, set: setRrlBurstText, min: 0 },
+    { id: 'rrl-slip', label: translate(lang, 'subnets.rrlSlipRatio'), help: translate(lang, 'help.subnetsRrlSlip'), value: rrlSlipText, set: setRrlSlipText, min: 0 },
+    { id: 'rrl-v4', label: translate(lang, 'subnets.rrlV4Prefix'), help: translate(lang, 'help.subnetsRrlV4Prefix'), value: rrlV4PrefixText, set: setRrlV4PrefixText, min: 1, max: 32 },
+    { id: 'rrl-v6', label: translate(lang, 'subnets.rrlV6Prefix'), help: translate(lang, 'help.subnetsRrlV6Prefix'), value: rrlV6PrefixText, set: setRrlV6PrefixText, min: 1, max: 128 },
   ];
 
   return (
@@ -442,7 +654,12 @@ export function ClientSubnets({
         actions={
           <>
             {!canMutate && <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>}
-            <Button variant="secondary" icon={RefreshCw} loading={loading} onClick={() => void loadPolicies()}>
+            <Button
+              variant="secondary"
+              icon={RefreshCw}
+              loading={tab === 'refused' ? refusedLoading : loading}
+              onClick={() => void (tab === 'refused' ? loadRefusedClients() : loadPolicies())}
+            >
               {translate(lang, 'shell.refresh')}
             </Button>
           </>
@@ -483,18 +700,21 @@ export function ClientSubnets({
       )}
 
       <StatStrip
+        lang={lang}
         items={[
           {
             label: translate(lang, 'subnets.statEntries'),
             value: subnets.length.toLocaleString(),
             tone: subnets.length === 0 ? 'warn' : 'default',
             sub: subnetMeta ? `subnet_policies v${subnetMeta.version}` : 'subnet_policies',
+            help: translate(lang, 'help.subnetsStatEntries'),
           },
           {
             label: translate(lang, 'subnets.statRecursion'),
             value: recursionAllowed.toLocaleString(),
             unit: `/ ${subnets.length.toLocaleString()}`,
             sub: `${subnets.length - recursionAllowed} ${translate(lang, 'subnets.refused').toLowerCase()}`,
+            help: translate(lang, 'help.subnetsStatRecursion'),
           },
           {
             label: translate(lang, 'subnets.statFiltering'),
@@ -502,143 +722,272 @@ export function ClientSubnets({
             unit: `/ ${subnets.length.toLocaleString()}`,
             tone: filteringActive < subnets.length ? 'warn' : 'default',
             sub: `${subnets.length - filteringActive} ${translate(lang, 'subnets.bypassed').toLowerCase()}`,
+            help: translate(lang, 'help.subnetsStatFiltering'),
           },
         ]}
       />
 
-      <Panel
-        flush
-        title={`${translate(lang, 'subnets.listTitle')} (${subnets.length})`}
-        actions={
-          canMutate ? (
-            <Button
-              size="sm"
-              icon={Save}
-              loading={savingKey === 'subnet_policies'}
-              disabled={savingKey !== null}
-              onClick={() => void savePolicy('subnet_policies', subnets)}
-            >
-              {savingKey === 'subnet_policies' ? translate(lang, 'policy.saving') : translate(lang, 'policy.saveMarksPending')}
-            </Button>
-          ) : undefined
-        }
-      >
-        {canMutate && (
-          <form onSubmit={handleSaveSubnetItem} className="space-y-4 border-b px-5 py-4" style={{ borderColor: 'var(--divider-soft)' }}>
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
-              <Field label={translate(lang, 'subnets.cidr')} htmlFor="sn-cidr">
-                <TextInput id="sn-cidr" type="text" value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder="10.10.0.0/16" />
-              </Field>
-              <Field label={translate(lang, 'subnets.groupName')} htmlFor="sn-group">
-                <TextInput id="sn-group" type="text" value={groupName} onChange={(e) => setGroupName(e.target.value)} placeholder="PPPoE-Residential" />
-              </Field>
-              <Field label={translate(lang, 'subnets.policyProfile')} htmlFor="sn-profile">
-                <TextInput
-                  id="sn-profile"
-                  type="number"
-                  min={0}
-                  max={65535}
-                  value={policyProfile}
-                  onChange={(e) => setPolicyProfile(e.target.value)}
-                />
-              </Field>
-              <div className="flex flex-col justify-end gap-2 pb-1.5">
-                {checkbox(translate(lang, 'subnets.allowRecursion'), allowRecursion, setAllowRecursion)}
-                {checkbox(translate(lang, 'subnets.filteringEnabled'), filteringEnabled, setFilteringEnabled)}
-              </div>
-            </div>
+      <Segmented
+        ariaLabel={translate(lang, 'subnets.title')}
+        options={[
+          { value: 'subnets', label: translate(lang, 'subnets.tabSubnets') },
+          { value: 'refused', label: translate(lang, 'subnets.tabRefused') },
+          { value: 'rrl', label: translate(lang, 'subnets.tabRrl') },
+        ]}
+        value={tab}
+        onChange={(v) => setTab(v as SubnetsTab)}
+      />
 
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
-              <Field label={translate(lang, 'subnets.blockAction')} htmlFor="sn-kind">
-                <Select id="sn-kind" value={blockKind} onChange={(e) => setBlockKind(e.target.value as ActionKind)}>
-                  <option value="block_page_redirect">block_page_redirect</option>
-                  <option value="nx_domain">nx_domain</option>
-                  <option value="no_data">no_data</option>
-                  <option value="cname">cname</option>
-                </Select>
-              </Field>
-              {blockKind === 'cname' && (
-                <Field label={translate(lang, 'rpz.cnameTarget')} htmlFor="sn-cname">
-                  <TextInput id="sn-cname" type="text" value={blockCname} onChange={(e) => setBlockCname(e.target.value)} placeholder="safe.isp.net.id" />
-                </Field>
-              )}
-              <Field label={translate(lang, 'subnets.blockIpv4')} htmlFor="sn-v4">
-                <TextInput id="sn-v4" type="text" value={blockIpv4} onChange={(e) => setBlockIpv4(e.target.value)} placeholder="103.180.196.10" />
-              </Field>
-              <Field label={translate(lang, 'subnets.blockIpv6')} htmlFor="sn-v6">
-                <TextInput id="sn-v6" type="text" value={blockIpv6} onChange={(e) => setBlockIpv6(e.target.value)} placeholder="(blank = AAAA/HTTPS NODATA)" />
-              </Field>
-            </div>
-
-            <Field label={translate(lang, 'subnets.whitelistDomains')} htmlFor="sn-whitelist">
-              <TextInput
-                id="sn-whitelist"
-                type="text"
-                value={whitelistText}
-                onChange={(e) => setWhitelistText(e.target.value)}
-                placeholder="portal.isp.net.id, *.billing.local"
-              />
-            </Field>
-
-            <div className="flex items-center justify-end gap-2.5">
-              {editingIndex !== null && (
-                <Button variant="quiet" onClick={resetForm}>
-                  {translate(lang, 'common.cancel')}
-                </Button>
-              )}
-              <Button type="submit" variant="secondary" icon={Plus}>
-                {editingIndex !== null ? translate(lang, 'common.save') : translate(lang, 'subnets.addBtn')}
-              </Button>
-            </div>
-          </form>
-        )}
-
-        <DataTable
-          caption={translate(lang, 'subnets.listTitle')}
-          columns={subnetColumns}
-          rows={subnets}
-          rowKey={(sn) => sn.cidr}
-          loading={loading}
-          loadingLabel={translate(lang, 'common.loading')}
-          empty={{ title: translate(lang, 'subnets.emptyList'), hint: translate(lang, 'subnets.emptyListHint') }}
-        />
-      </Panel>
-
-      <form id="rrl-form" onSubmit={(e) => void handleSaveRrl(e)}>
+      {tab === 'subnets' && (
         <Panel
-          title={translate(lang, 'subnets.rrlTitle')}
-          description={policyMeta('rrl') ? <span className="font-mono-tabular">rrl v{policyMeta('rrl')?.version}</span> : undefined}
+          flush
+          title={`${translate(lang, 'subnets.listTitle')} (${subnets.length})`}
           actions={
-            <>
-              <HelpTip lang={lang} text={translate(lang, 'subnets.rrlHelp')} align="right" />
-              {canMutate && (
-                <Button type="submit" size="sm" icon={Save} loading={savingKey === 'rrl'} disabled={savingKey !== null}>
-                  {savingKey === 'rrl' ? translate(lang, 'policy.saving') : translate(lang, 'policy.saveMarksPending')}
-                </Button>
-              )}
-            </>
+            canMutate ? (
+              <Button
+                size="sm"
+                icon={Save}
+                loading={savingKey === 'subnet_policies'}
+                disabled={savingKey !== null}
+                onClick={() => void savePolicy('subnet_policies', subnets)}
+              >
+                {savingKey === 'subnet_policies' ? translate(lang, 'policy.saving') : translate(lang, 'policy.saveMarksPending')}
+              </Button>
+            ) : undefined
           }
         >
-          <div className="space-y-5">
-            {checkbox(translate(lang, 'subnets.rrlEnabled'), rrlEnabled, setRrlEnabled, !canMutate)}
-            <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
-              {rrlFields.map((f) => (
-                <Field key={f.id} label={f.label} htmlFor={f.id}>
+          {canMutate && (
+            <form onSubmit={handleSaveSubnetItem} className="space-y-4 border-b px-5 py-4" style={{ borderColor: 'var(--divider-soft)' }}>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+                <Field label={translate(lang, 'subnets.cidr')} htmlFor="sn-cidr" lang={lang} help={translate(lang, 'help.subnetsCidr')}>
+                  <TextInput id="sn-cidr" type="text" value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder="10.10.0.0/16" />
+                </Field>
+                <Field label={translate(lang, 'subnets.groupName')} htmlFor="sn-group" lang={lang} help={translate(lang, 'help.subnetsGroup')}>
+                  <TextInput id="sn-group" type="text" value={groupName} onChange={(e) => setGroupName(e.target.value)} placeholder="Office-LAN" />
+                </Field>
+                <Field label={translate(lang, 'subnets.policyProfile')} htmlFor="sn-profile" lang={lang} help={translate(lang, 'help.subnetsProfile')}>
                   <TextInput
-                    id={f.id}
+                    id="sn-profile"
                     type="number"
-                    min={f.min}
-                    max={f.max}
-                    disabled={!canMutate}
-                    value={f.value}
-                    onChange={(e) => f.set(e.target.value)}
+                    min={0}
+                    max={65535}
+                    value={policyProfile}
+                    onChange={(e) => setPolicyProfile(e.target.value)}
                   />
                 </Field>
-              ))}
-            </div>
-          </div>
+                <div className="flex flex-col justify-end gap-2 pb-1.5">
+                  <CheckboxField
+                    label={translate(lang, 'subnets.allowRecursion')}
+                    checked={allowRecursion}
+                    onChange={setAllowRecursion}
+                    lang={lang}
+                    help={translate(lang, 'help.subnetsAllowRecursion')}
+                  />
+                  <CheckboxField
+                    label={translate(lang, 'subnets.filteringEnabled')}
+                    checked={filteringEnabled}
+                    onChange={setFilteringEnabled}
+                    lang={lang}
+                    help={translate(lang, 'help.subnetsFilteringEnabled')}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+                <Field label={translate(lang, 'subnets.blockAction')} htmlFor="sn-kind" lang={lang} help={translate(lang, 'help.subnetsBlockAction')}>
+                  <Select id="sn-kind" value={blockKind} onChange={(e) => setBlockKind(e.target.value as ActionKind)}>
+                    <option value="block_page_redirect">block_page_redirect</option>
+                    <option value="nx_domain">nx_domain</option>
+                    <option value="no_data">no_data</option>
+                    <option value="cname">cname</option>
+                  </Select>
+                </Field>
+                {blockKind === 'cname' && (
+                  <Field label={translate(lang, 'rpz.cnameTarget')} htmlFor="sn-cname" lang={lang} help={translate(lang, 'help.subnetsCnameTarget')}>
+                    <TextInput id="sn-cname" type="text" value={blockCname} onChange={(e) => setBlockCname(e.target.value)} placeholder="safe.isp.net.id" />
+                  </Field>
+                )}
+                <Field label={translate(lang, 'subnets.blockIpv4')} htmlFor="sn-v4" lang={lang} help={translate(lang, 'help.subnetsBlockIpv4')}>
+                  <TextInput id="sn-v4" type="text" value={blockIpv4} onChange={(e) => setBlockIpv4(e.target.value)} placeholder="103.180.196.10" />
+                </Field>
+                <Field label={translate(lang, 'subnets.blockIpv6')} htmlFor="sn-v6" lang={lang} help={translate(lang, 'help.subnetsBlockIpv6')}>
+                  <TextInput id="sn-v6" type="text" value={blockIpv6} onChange={(e) => setBlockIpv6(e.target.value)} placeholder="(blank = AAAA/HTTPS NODATA)" />
+                </Field>
+              </div>
+
+              <Field label={translate(lang, 'subnets.whitelistDomains')} htmlFor="sn-whitelist" lang={lang} help={translate(lang, 'help.subnetsWhitelist')}>
+                <TextInput
+                  id="sn-whitelist"
+                  type="text"
+                  value={whitelistText}
+                  onChange={(e) => setWhitelistText(e.target.value)}
+                  placeholder="portal.isp.net.id, *.billing.local"
+                />
+              </Field>
+
+              <div className="flex items-center justify-end gap-2.5">
+                {editingIndex !== null && (
+                  <Button variant="quiet" onClick={resetForm}>
+                    {translate(lang, 'common.cancel')}
+                  </Button>
+                )}
+                <Button type="submit" variant="secondary" icon={Plus}>
+                  {editingIndex !== null ? translate(lang, 'common.save') : translate(lang, 'subnets.addBtn')}
+                </Button>
+              </div>
+            </form>
+          )}
+
+          <DataTable
+            lang={lang}
+            caption={translate(lang, 'subnets.listTitle')}
+            columns={subnetColumns}
+            rows={subnets}
+            rowKey={(sn) => sn.cidr}
+            loading={loading}
+            loadingLabel={translate(lang, 'common.loading')}
+            empty={{ title: translate(lang, 'subnets.emptyList'), hint: translate(lang, 'subnets.emptyListHint') }}
+          />
         </Panel>
-      </form>
+      )}
+
+      {tab === 'refused' && (
+        <Panel
+          flush
+          title={`${translate(lang, 'subnets.tabRefused')} (${refusedClients.length})`}
+          description={translate(lang, 'subnets.refusedDesc')}
+          actions={
+            canMutate ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Segmented
+                  ariaLabel={translate(lang, 'blocked.statWindow')}
+                  options={[
+                    { value: '24h', label: translate(lang, 'blocked.range24h') },
+                    { value: '7d', label: translate(lang, 'blocked.range7d') },
+                    { value: '30d', label: translate(lang, 'blocked.range30d') },
+                  ]}
+                  value={refusedRange}
+                  onChange={(v) => setRefusedRange(v as RefusedRange)}
+                />
+                <div className="w-40">
+                  <Select
+                    aria-label={translate(lang, 'explorer.scopeCluster')}
+                    value={refusedScope}
+                    onChange={(e) => setRefusedScope(e.target.value)}
+                  >
+                    <option value="cluster">{translate(lang, 'explorer.scopeCluster')}</option>
+                    {nodeOptions.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    setRefusedSearch(refusedSearchInput.trim());
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <div className="w-48">
+                    <TextInput
+                      type="text"
+                      value={refusedSearchInput}
+                      onChange={(e) => setRefusedSearchInput(e.target.value)}
+                      placeholder={translate(lang, 'subnets.refusedSearchPlaceholder')}
+                      aria-label={translate(lang, 'subnets.refusedSearchPlaceholder')}
+                    />
+                  </div>
+                  <Button type="submit" size="sm" variant="secondary">
+                    {translate(lang, 'explorer.applyFilters')}
+                  </Button>
+                </form>
+              </div>
+            ) : undefined
+          }
+        >
+          {!canMutate ? (
+            <div className="p-5">
+              <Notice tone="info">{translate(lang, 'subnets.refusedOperatorOnly')}</Notice>
+            </div>
+          ) : (
+            <>
+              {refusedUnreachable.length > 0 && (
+                <div className="border-b px-5 py-3" style={{ borderColor: 'var(--divider-soft)' }}>
+                  <Notice tone="warn" title={translate(lang, 'shell.unreachable')}>
+                    <span className="font-mono-tabular">
+                      {refusedUnreachable.map((u) => `${u.name || u.node_id}: ${u.error}`).join(' · ')}
+                    </span>
+                  </Notice>
+                </div>
+              )}
+              {refusedError && (
+                <div className="border-b px-5 py-3" style={{ borderColor: 'var(--divider-soft)' }}>
+                  <Notice tone="danger">
+                    <span className="font-mono-tabular">{refusedError}</span>
+                  </Notice>
+                </div>
+              )}
+              <DataTable
+                lang={lang}
+                caption={translate(lang, 'subnets.tabRefused')}
+                columns={refusedColumns}
+                rows={refusedClients}
+                rowKey={(c) => c.client_ip}
+                loading={refusedLoading}
+                loadingLabel={translate(lang, 'common.loading')}
+                empty={{ title: translate(lang, 'subnets.refusedEmpty'), hint: translate(lang, 'subnets.refusedEmptyHint') }}
+              />
+            </>
+          )}
+        </Panel>
+      )}
+
+      {tab === 'rrl' && (
+        <form id="rrl-form" onSubmit={(e) => void handleSaveRrl(e)}>
+          <Panel
+            title={translate(lang, 'subnets.rrlTitle')}
+            description={policyMeta('rrl') ? <span className="font-mono-tabular">rrl v{policyMeta('rrl')?.version}</span> : undefined}
+            actions={
+              <>
+                <HelpTip lang={lang} text={translate(lang, 'subnets.rrlHelp')} align="right" />
+                {canMutate && (
+                  <Button type="submit" size="sm" icon={Save} loading={savingKey === 'rrl'} disabled={savingKey !== null}>
+                    {savingKey === 'rrl' ? translate(lang, 'policy.saving') : translate(lang, 'policy.saveMarksPending')}
+                  </Button>
+                )}
+              </>
+            }
+          >
+            <div className="space-y-5">
+              <CheckboxField
+                label={translate(lang, 'subnets.rrlEnabled')}
+                checked={rrlEnabled}
+                onChange={setRrlEnabled}
+                disabled={!canMutate}
+                lang={lang}
+                help={translate(lang, 'help.subnetsRrlEnabled')}
+              />
+              <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
+                {rrlFields.map((f) => (
+                  <Field key={f.id} label={f.label} htmlFor={f.id} lang={lang} help={f.help}>
+                    <TextInput
+                      id={f.id}
+                      type="number"
+                      min={f.min}
+                      max={f.max}
+                      disabled={!canMutate}
+                      value={f.value}
+                      onChange={(e) => f.set(e.target.value)}
+                    />
+                  </Field>
+                ))}
+              </div>
+            </div>
+          </Panel>
+        </form>
+      )}
     </div>
   );
 }

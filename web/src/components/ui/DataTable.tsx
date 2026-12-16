@@ -1,9 +1,12 @@
 import type { ReactNode } from 'react';
+import type { Lang } from '../../lib/i18n';
+import { HelpTip } from '../HelpTip';
 import { EmptyState } from './EmptyState';
 
 export interface Column<T> {
   key: string;
   header: ReactNode;
+  help?: string;
   render: (row: T) => ReactNode;
   align?: 'left' | 'right';
   /** Monospace for addresses, ids and versions. */
@@ -18,12 +21,13 @@ interface DataTableProps<T> {
   rowKey: (row: T) => string;
   /** Screen-reader name for the table. */
   caption: string;
+  lang?: Lang;
   loading?: boolean;
   loadingLabel?: string;
   empty?: { title: string; hint?: ReactNode; action?: ReactNode };
 }
 
-export function DataTable<T>({ columns, rows, rowKey, caption, loading = false, loadingLabel, empty }: DataTableProps<T>) {
+export function DataTable<T>({ columns, rows, rowKey, caption, lang = 'en', loading = false, loadingLabel, empty }: DataTableProps<T>) {
   if (!loading && rows.length === 0 && empty) {
     return <EmptyState title={empty.title} hint={empty.hint} action={empty.action} />;
   }
@@ -41,7 +45,18 @@ export function DataTable<T>({ columns, rows, rowKey, caption, loading = false, 
                   col.align === 'right' ? 'text-right' : 'text-left'
                 }`}
               >
-                {col.header}
+                <span className={`inline-flex items-center gap-1 ${col.align === 'right' ? 'justify-end' : ''}`}>
+                  <span>{col.header}</span>
+                  {col.help && (
+                    <HelpTip
+                      lang={lang}
+                      text={col.help}
+                      title={typeof col.header === 'string' ? col.header : undefined}
+                      align={col.align === 'right' ? 'right' : 'left'}
+                      size="sm"
+                    />
+                  )}
+                </span>
               </th>
             ))}
           </tr>

@@ -16,6 +16,7 @@ import (
 
 	"github.com/deka-dns/deka-dns/internal/auth"
 	"github.com/deka-dns/deka-dns/internal/cluster"
+	"github.com/deka-dns/deka-dns/internal/config"
 	"github.com/deka-dns/deka-dns/internal/pki"
 	"github.com/deka-dns/deka-dns/internal/store"
 	"github.com/deka-dns/deka-dns/internal/syncer"
@@ -69,6 +70,58 @@ func (s *Server) localInfo(ctx context.Context) (LocalInfo, error) {
 
 func (s *Server) handleLocalInfo(w http.ResponseWriter, r *http.Request) {
 	info, err := s.localInfo(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+type updateNodeConfigRequest struct {
+	Name          string `json:"name"`
+	Role          string `json:"role"`
+	AdvertiseAddr string `json:"advertise_addr"`
+}
+
+func (s *Server) handleLocalUpdateConfig(w http.ResponseWriter, r *http.Request) {
+	var req updateNodeConfigRequest
+	if err := decodeJSONBody(w, r, maxJSONBodyBytes, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Name) == "" && strings.TrimSpace(req.Role) == "" && strings.TrimSpace(req.AdvertiseAddr) == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "at least one of name, role, or advertise_addr must be provided")
+		return
+	}
+
+	ctx := r.Context()
+	oldName := s.mgr.NodeName()
+	oldRole := string(s.mgr.Role())
+	oldAdv := s.mgr.AdvertiseAddr()
+
+	if _, err := s.mgr.UpdateNodeConfig(ctx, req.Name, config.NodeRole(req.Role), req.AdvertiseAddr); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		return
+	}
+
+	claims, _ := auth.ClaimsFromContext(ctx)
+	s.recordAudit(ctx, claims, s.mgr.SelfID(), "node.config_update", s.mgr.SelfID(), map[string]any{
+		"old_name":           oldName,
+		"new_name":           s.mgr.NodeName(),
+		"old_role":           oldRole,
+		"new_role":           string(s.mgr.Role()),
+		"old_advertise_addr": oldAdv,
+		"new_advertise_addr": s.mgr.AdvertiseAddr(),
+	})
+
+	// Push the updated peer metadata asynchronously so other nodes see the rename promptly.
+	go func() {
+		gCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		s.mgr.RunHeartbeatOnce(gCtx, time.Now().UTC())
+	}()
+
+	info, err := s.localInfo(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return

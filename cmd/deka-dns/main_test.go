@@ -1194,3 +1194,49 @@ func TestResetAdminWithPasswordFlagWarnsAboutProcessList(t *testing.T) {
 		t.Fatalf("using --password must point at the safer --password-stdin, got stderr %q", errBuf.String())
 	}
 }
+
+func TestNodeConfigManagedPersistsAcrossRestart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dir := filepath.Join(t.TempDir(), "node")
+	n1, err := startNode(ctx, config.Config{
+		DataDir: dir, ListenAddr: "127.0.0.1:0",
+		NodeName: "initial-name", NodeRole: config.RoleRPZPuller,
+		HeartbeatInterval: 100 * time.Millisecond, PeerTimeout: 500 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("initial startNode: %v", err)
+	}
+
+	if err := n1.store.SetMeta(ctx, "node_name", "renamed-from-ui"); err != nil {
+		t.Fatal(err)
+	}
+	if err := n1.store.SetMeta(ctx, "node_role", string(config.RoleResolver)); err != nil {
+		t.Fatal(err)
+	}
+	if err := n1.store.SetMeta(ctx, "node_config_managed", "1"); err != nil {
+		t.Fatal(err)
+	}
+	n1.Shutdown()
+
+	// Restart with original YAML values; managed DB config must win.
+	n2, err := startNode(ctx, config.Config{
+		DataDir: dir, ListenAddr: "127.0.0.1:0",
+		NodeName: "initial-name", NodeRole: config.RoleRPZPuller,
+		HeartbeatInterval: 100 * time.Millisecond, PeerTimeout: 500 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("restart startNode: %v", err)
+	}
+	defer n2.Shutdown()
+
+	gotName, ok, err := n2.store.GetMeta(ctx, "node_name")
+	if err != nil || !ok || gotName != "renamed-from-ui" {
+		t.Fatalf("expected renamed-from-ui to persist across restart, got %q ok=%v err=%v", gotName, ok, err)
+	}
+	gotRole, ok, err := n2.store.GetMeta(ctx, "node_role")
+	if err != nil || !ok || gotRole != string(config.RoleResolver) {
+		t.Fatalf("expected resolver role to persist across restart, got %q ok=%v err=%v", gotRole, ok, err)
+	}
+}

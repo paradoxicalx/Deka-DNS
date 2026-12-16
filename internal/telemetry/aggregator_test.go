@@ -741,3 +741,31 @@ func TestAggregatorConcurrentFlushSafety(t *testing.T) {
 		t.Fatalf("BlockedQueries mismatch: got %d, want %d", sum.BlockedQueries, expectedBlocked)
 	}
 }
+
+func TestAggregatorTracksRefusedCountAndLastSeen(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "agg-refused.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	const hour1 = int64(1700002800)
+	agg := NewAggregator(st, 0)
+	agg.Ingest([]edge.QueryEvent{
+		{Ts: hour1 + 10, ClientIP: "10.101.0.5", Domain: "one.test", QType: "A", Rcode: "REFUSED", Action: "refuse", RuleSource: "policy"},
+		{Ts: hour1 + 30, ClientIP: "10.101.0.5", Domain: "two.test", QType: "A", Rcode: "REFUSED", Action: "refuse", RuleSource: "policy"},
+		{Ts: hour1 + 20, ClientIP: "10.101.0.6", Domain: "err.test", QType: "A", Rcode: "SERVFAIL", Action: "servfail", RuleSource: "unbound"},
+	})
+	if err := agg.Flush(ctx); err != nil {
+		t.Fatalf("Flush failed: %v", err)
+	}
+
+	refused, err := st.ListRefusedClients(ctx, hour1, hour1+60, "", 10, 0)
+	if err != nil {
+		t.Fatalf("ListRefusedClients failed: %v", err)
+	}
+	if len(refused) != 1 || refused[0].ClientIP != "10.101.0.5" || refused[0].RefusedCount != 2 || refused[0].LastSeenTS != hour1+30 {
+		t.Fatalf("unexpected refused clients from aggregator: %+v", refused)
+	}
+}

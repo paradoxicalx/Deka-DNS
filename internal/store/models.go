@@ -165,6 +165,18 @@ type ClientHourlyStat struct {
 	TotalCount   int64  `json:"total_count"`
 	BlockedCount int64  `json:"blocked_count"`
 	ErrorCount   int64  `json:"error_count"`
+	RefusedCount int64  `json:"refused_count"`
+	LastSeenTS   int64  `json:"last_seen_ts,omitempty"`
+}
+
+// RefusedClientStat summarizes unauthorized/unlisted client IPs that received REFUSED responses.
+type RefusedClientStat struct {
+	ClientIP     string `json:"client_ip"`
+	SubnetGroup  string `json:"subnet_group"`
+	RefusedCount int64  `json:"refused_count"`
+	TotalCount   int64  `json:"total_count"`
+	LastSeenTS   int64  `json:"last_seen_ts"`
+	SampleDomain string `json:"sample_domain"`
 }
 
 // SubnetHourlyStat represents exact hourly query counts per PPPoE/CIDR subnet group.

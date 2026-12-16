@@ -53,8 +53,8 @@ func TestMigration003TablesAndIdempotency(t *testing.T) {
 	if err := st2.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migrations); err != nil {
 		t.Fatal(err)
 	}
-	if migrations != 5 {
-		t.Fatalf("expected 5 applied migrations, got %d", migrations)
+	if migrations != 6 {
+		t.Fatalf("expected 6 applied migrations, got %d", migrations)
 	}
 }
 
@@ -641,5 +641,61 @@ func TestKeysetPaginationAndExactRootSearch(t *testing.T) {
 	wantOrder := []string{"d.example.com", "c.example.com", "b.example.com", "a.example.com", "."}
 	if strings.Join(walked, ",") != strings.Join(wantOrder, ",") {
 		t.Fatalf("keyset walk = %v, want %v", walked, wantOrder)
+	}
+}
+
+func TestListRefusedClientsMergesRollupsAndRaw(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "refused.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	const h1 = 1700002800
+	if err := st.UpsertHourlyRollups(ctx,
+		nil,
+		[]ClientHourlyStat{
+			{HourTS: h1, ClientIP: "10.101.0.5", TotalCount: 15, ErrorCount: 12, RefusedCount: 12, LastSeenTS: h1 + 90},
+			{HourTS: h1, ClientIP: "10.101.0.9", SubnetGroup: "corp-nat", TotalCount: 5, ErrorCount: 3, RefusedCount: 3, LastSeenTS: h1 + 20},
+			{HourTS: h1, ClientIP: "192.168.1.5", TotalCount: 20, ErrorCount: 0, RefusedCount: 0, LastSeenTS: h1 + 50},
+			{HourTS: h1, ClientIP: "__other__", TotalCount: 50, ErrorCount: 50, RefusedCount: 50, LastSeenTS: h1 + 100},
+		},
+		nil, nil,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.InsertQueryEventsBatch(ctx, []QueryEventRow{
+		{TS: h1 + 80, ClientIP: "10.101.0.5", Domain: "old.example.com", QType: "A", Rcode: "REFUSED", Action: "refuse", RuleSource: "policy"},
+		{TS: h1 + 110, ClientIP: "10.101.0.5", Domain: "google.com", QType: "A", Rcode: "REFUSED", Action: "refuse", RuleSource: "policy"},
+		{TS: h1 + 120, ClientIP: "172.16.8.4", Domain: "only-raw.example.com", QType: "AAAA", Rcode: "REFUSED", Action: "refuse", RuleSource: "policy"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := st.ListRefusedClients(ctx, h1, h1+200, "", 10, 0)
+	if err != nil {
+		t.Fatalf("ListRefusedClients: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("expected 3 refused clients (ignoring __other__ and non-refused), got %+v", got)
+	}
+	if got[0].ClientIP != "10.101.0.5" || got[0].RefusedCount != 12 || got[0].LastSeenTS != h1+110 || got[0].SampleDomain != "google.com" {
+		t.Fatalf("unexpected first refused client: %+v", got[0])
+	}
+	if got[1].ClientIP != "10.101.0.9" || got[1].SubnetGroup != "corp-nat" || got[1].RefusedCount != 3 {
+		t.Fatalf("unexpected second refused client: %+v", got[1])
+	}
+	if got[2].ClientIP != "172.16.8.4" || got[2].RefusedCount != 1 || got[2].SampleDomain != "only-raw.example.com" {
+		t.Fatalf("unexpected third refused client: %+v", got[2])
+	}
+
+	filtered, err := st.ListRefusedClients(ctx, h1, h1+200, "corp-nat", 10, 0)
+	if err != nil {
+		t.Fatalf("ListRefusedClients search: %v", err)
+	}
+	if len(filtered) != 1 || filtered[0].ClientIP != "10.101.0.9" {
+		t.Fatalf("unexpected search result: %+v", filtered)
 	}
 }

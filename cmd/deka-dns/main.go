@@ -881,6 +881,18 @@ func ensureNodeIdentity(
 		return nil, "", "", "", "", "", fmt.Errorf("missing jwt_secret in store metadata (err=%v)", err)
 	}
 
+	managedRaw, managedOK, _ := st.GetMeta(ctx, "node_config_managed")
+	configManaged := managedOK && strings.TrimSpace(managedRaw) == "1"
+
+	if configManaged {
+		if storedName, nameOK, nameErr := st.GetMeta(ctx, "node_name"); nameErr == nil && nameOK && strings.TrimSpace(storedName) != "" {
+			nodeName = strings.TrimSpace(storedName)
+		}
+		if storedRole, roleOK, roleErr := st.GetMeta(ctx, "node_role"); roleErr == nil && roleOK && strings.TrimSpace(storedRole) != "" {
+			role = config.NodeRole(strings.TrimSpace(storedRole))
+		}
+	}
+
 	if nodeName == "" {
 		if storedName, nameOK, nameErr := st.GetMeta(ctx, "node_name"); nameErr == nil && nameOK && strings.TrimSpace(storedName) != "" {
 			nodeName = strings.TrimSpace(storedName)
@@ -911,7 +923,18 @@ func ensureNodeIdentity(
 }
 
 func resolveAndPersistAdvertiseAddr(ctx context.Context, st *store.Store, cfgAdv, boundAddr string) (string, error) {
-	adv := strings.TrimSpace(cfgAdv)
+	managedRaw, managedOK, _ := st.GetMeta(ctx, "node_config_managed")
+	configManaged := managedOK && strings.TrimSpace(managedRaw) == "1"
+
+	var adv string
+	if configManaged {
+		if stored, ok, err := st.GetMeta(ctx, "advertise_addr"); err == nil && ok && strings.TrimSpace(stored) != "" {
+			adv = strings.TrimSpace(stored)
+		}
+	}
+	if adv == "" {
+		adv = strings.TrimSpace(cfgAdv)
+	}
 	if adv == "" {
 		if stored, ok, err := st.GetMeta(ctx, "advertise_addr"); err == nil && ok && strings.TrimSpace(stored) != "" {
 			adv = strings.TrimSpace(stored)

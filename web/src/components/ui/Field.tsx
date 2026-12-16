@@ -1,19 +1,26 @@
 import { forwardRef, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
+import type { Lang } from '../../lib/i18n';
+import { HelpTip } from '../HelpTip';
 
 interface FieldProps {
   label: string;
   htmlFor: string;
   hint?: string;
   error?: string;
+  help?: string;
+  lang?: Lang;
   children: ReactNode;
 }
 
-export function Field({ label, htmlFor, hint, error, children }: FieldProps) {
+export function Field({ label, htmlFor, hint, error, help, lang = 'en', children }: FieldProps) {
   return (
     <div className="flex h-full flex-col">
-      <label htmlFor={htmlFor} className="mb-1.5 block text-label font-semibold" style={{ color: 'var(--text-secondary)' }}>
-        {label}
-      </label>
+      <div className="mb-1.5 flex items-start gap-1">
+        <label htmlFor={htmlFor} className="block text-label font-semibold" style={{ color: 'var(--text-secondary)' }}>
+          {label}
+        </label>
+        {help && <HelpTip lang={lang} text={help} title={label} size="sm" />}
+      </div>
       <div className="mt-auto">{children}</div>
       {error ? (
         <p className="mt-1.5 mb-0 text-caption" style={{ color: 'var(--danger)' }}>
@@ -24,6 +31,33 @@ export function Field({ label, htmlFor, hint, error, children }: FieldProps) {
           {hint}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+interface CheckboxFieldProps {
+  label: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+  help?: string;
+  lang?: Lang;
+}
+
+export function CheckboxField({ label, checked, onChange, disabled = false, help, lang = 'en' }: CheckboxFieldProps) {
+  return (
+    <div className="inline-flex items-center gap-1.5">
+      <label className="inline-flex cursor-pointer select-none items-center gap-2 text-body">
+        <input
+          type="checkbox"
+          checked={checked}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.checked)}
+          className="h-4 w-4 cursor-pointer accent-[var(--accent)] disabled:cursor-not-allowed"
+        />
+        <span>{label}</span>
+      </label>
+      {help && <HelpTip lang={lang} text={help} title={label} size="sm" />}
     </div>
   );
 }

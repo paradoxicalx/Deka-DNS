@@ -20,7 +20,7 @@ import { PendingSyncNotice } from '../components/PendingSyncNotice';
 import { StatusBadge, variantForStatus } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
 import { DataTable, type Column } from '../components/ui/DataTable';
-import { Field, Select, TextInput } from '../components/ui/Field';
+import { CheckboxField, Field, Select, TextInput } from '../components/ui/Field';
 import { IconButton } from '../components/ui/IconButton';
 import { Modal } from '../components/ui/Modal';
 import { Notice } from '../components/ui/Notice';
@@ -763,28 +763,24 @@ export function AlertsWebhooks({
           >
             <div className="space-y-5">
               <div className="flex flex-wrap items-end gap-x-8 gap-y-4">
-                <label className="inline-flex cursor-pointer items-center gap-2.5 text-body">
-                  <input
-                    type="checkbox"
-                    disabled={!canMutate}
-                    checked={rules.enabled}
-                    onChange={(e) => setRules((prev) => ({ ...prev, enabled: e.target.checked }))}
-                    className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
-                  />
-                  <span>{translate(lang, 'alerts.rulesEnabled')}</span>
-                </label>
-                <label className="inline-flex cursor-pointer items-center gap-2.5 text-body">
-                  <input
-                    type="checkbox"
-                    disabled={!canMutate}
-                    checked={rules.notify_on_resolved}
-                    onChange={(e) => setRules((prev) => ({ ...prev, notify_on_resolved: e.target.checked }))}
-                    className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
-                  />
-                  <span>{translate(lang, 'alerts.notifyOnResolved')}</span>
-                </label>
-                <div className="w-48">
-                  <Field label={translate(lang, 'alerts.cooldownSeconds')} htmlFor="ar-cooldown">
+                <CheckboxField
+                  label={translate(lang, 'alerts.rulesEnabled')}
+                  checked={rules.enabled}
+                  disabled={!canMutate}
+                  onChange={(checked) => setRules((prev) => ({ ...prev, enabled: checked }))}
+                  lang={lang}
+                  help={translate(lang, 'help.alertsEnabled')}
+                />
+                <CheckboxField
+                  label={translate(lang, 'alerts.notifyOnResolved')}
+                  checked={rules.notify_on_resolved}
+                  disabled={!canMutate}
+                  onChange={(checked) => setRules((prev) => ({ ...prev, notify_on_resolved: checked }))}
+                  lang={lang}
+                  help={translate(lang, 'help.alertsNotifyResolved')}
+                />
+                <div className="w-56">
+                  <Field label={translate(lang, 'alerts.cooldownSeconds')} htmlFor="ar-cooldown" lang={lang} help={translate(lang, 'help.alertsCooldown')}>
                     <TextInput id="ar-cooldown" type="number" min={1} disabled={!canMutate} value={rules.cooldown_seconds} onChange={setNum('cooldown_seconds')} />
                   </Field>
                 </div>
@@ -914,10 +910,10 @@ export function AlertsWebhooks({
               </Notice>
             )}
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <Field label={`${translate(lang, 'alerts.webhookName')} *`} htmlFor="wh-name">
+              <Field label={`${translate(lang, 'alerts.webhookName')} *`} htmlFor="wh-name" lang={lang} help={translate(lang, 'help.alertsWhName')}>
                 <TextInput id="wh-name" type="text" value={editingWebhook.name} onChange={(e) => setEditingWebhook({ ...editingWebhook, name: e.target.value })} placeholder="NOC Alerting" />
               </Field>
-              <Field label={translate(lang, 'alerts.webhookType')} htmlFor="wh-type">
+              <Field label={translate(lang, 'alerts.webhookType')} htmlFor="wh-type" lang={lang} help={translate(lang, 'help.alertsWhType')}>
                 <Select id="wh-type" value={editingWebhook.type} onChange={(e) => setEditingWebhook({ ...editingWebhook, type: e.target.value as WebhookType })}>
                   <option value="generic_json">generic_json</option>
                   <option value="discord">discord</option>
@@ -926,7 +922,7 @@ export function AlertsWebhooks({
                 </Select>
               </Field>
             </div>
-            <Field label={`${translate(lang, 'alerts.webhookUrl')} *`} htmlFor="wh-url" hint={translate(lang, 'alerts.webhookUrlHint')}>
+            <Field label={`${translate(lang, 'alerts.webhookUrl')} *`} htmlFor="wh-url" hint={translate(lang, 'alerts.webhookUrlHint')} lang={lang} help={translate(lang, 'help.alertsWhUrl')}>
               <TextInput
                 id="wh-url"
                 type="url"
@@ -936,27 +932,27 @@ export function AlertsWebhooks({
               />
             </Field>
             {editingWebhook.type === 'telegram' && (
-              <Field label={`${translate(lang, 'alerts.webhookTelegramChatId')} *`} htmlFor="wh-chat">
+              <Field label={`${translate(lang, 'alerts.webhookTelegramChatId')} *`} htmlFor="wh-chat" lang={lang} help={translate(lang, 'help.alertsWhChatId')}>
                 <TextInput id="wh-chat" type="text" value={editingWebhook.telegram_chat_id ?? ''} onChange={(e) => setEditingWebhook({ ...editingWebhook, telegram_chat_id: e.target.value })} placeholder="-1001234567890" />
               </Field>
             )}
             <div className="grid grid-cols-1 items-end gap-4 md:grid-cols-2">
-              <Field label={translate(lang, 'alerts.webhookMinSeverity')} htmlFor="wh-sev">
+              <Field label={translate(lang, 'alerts.webhookMinSeverity')} htmlFor="wh-sev" lang={lang} help={translate(lang, 'help.alertsWhSeverity')}>
                 <Select id="wh-sev" value={editingWebhook.min_severity} onChange={(e) => setEditingWebhook({ ...editingWebhook, min_severity: e.target.value })}>
                   <option value="info">info</option>
                   <option value="warning">warning</option>
                   <option value="critical">critical</option>
                 </Select>
               </Field>
-              <label className="inline-flex cursor-pointer items-center gap-2.5 pb-2 text-body">
-                <input
-                  type="checkbox"
+              <div className="pb-2">
+                <CheckboxField
+                  label={translate(lang, 'alerts.webhookEnabled')}
                   checked={editingWebhook.enabled}
-                  onChange={(e) => setEditingWebhook({ ...editingWebhook, enabled: e.target.checked })}
-                  className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
+                  onChange={(checked) => setEditingWebhook({ ...editingWebhook, enabled: checked })}
+                  lang={lang}
+                  help={translate(lang, 'help.alertsWhEnabled')}
                 />
-                <span>{translate(lang, 'alerts.webhookEnabled')}</span>
-              </label>
+              </div>
             </div>
           </form>
         </Modal>

@@ -787,3 +787,36 @@ export interface ProvisionWSMessage {
   status?: string;
   job?: ProvisionJob;
 }
+
+export interface RefusedClientStat {
+  client_ip: string;
+  subnet_group: string;
+  refused_count: number;
+  total_count: number;
+  last_seen_ts: number;
+  sample_domain: string;
+}
+
+export interface LocalRefusedClientsResponse {
+  from_ts: number;
+  to_ts: number;
+  clients: RefusedClientStat[];
+  limit: number;
+  offset: number;
+}
+
+export interface ClusterRefusedClientsResponse {
+  from_ts: number;
+  to_ts: number;
+  clients: RefusedClientStat[];
+  limit: number;
+  offset: number;
+  total: number;
+  unreachable: UnreachablePeer[];
+}
+
+export interface UpdateNodeConfigRequest {
+  name?: string;
+  role?: NodeRole | string;
+  advertise_addr?: string;
+}

@@ -16,9 +16,11 @@ func TestRawQueryLogsRequireOperatorRole(t *testing.T) {
 
 	rawPaths := []string{
 		"/api/v1/local/telemetry/queries",
+		"/api/v1/local/telemetry/refused-clients",
 		"/api/v1/local/telemetry/export",
 		"/api/v1/local/ws/queries",
 		"/api/v1/cluster/telemetry/queries",
+		"/api/v1/cluster/telemetry/refused-clients",
 		"/api/v1/cluster/telemetry/export",
 	}
 	for _, p := range rawPaths {

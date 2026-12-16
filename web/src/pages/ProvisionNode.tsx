@@ -16,7 +16,7 @@ import { HelpTip } from '../components/HelpTip';
 import { StatusBadge, variantForStatus } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
 import { DataTable, type Column } from '../components/ui/DataTable';
-import { Field, Select, TextArea, TextInput } from '../components/ui/Field';
+import { CheckboxField, Field, Select, TextArea, TextInput } from '../components/ui/Field';
 import { Notice } from '../components/ui/Notice';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Panel } from '../components/ui/Panel';
@@ -829,25 +829,26 @@ export function ProvisionNode({
                     <legend className="mb-3 text-label font-semibold">{translate(lang, 'provision.sectionConnection')}</legend>
                     <div className="grid grid-cols-3 gap-4">
                       <div className="col-span-3">
-                        <Field label={`${translate(lang, 'provision.host')} *`} htmlFor="pv-host">
+                        <Field label={`${translate(lang, 'provision.host')} *`} htmlFor="pv-host" lang={lang} help={translate(lang, 'help.provHost')}>
                           <TextInput id="pv-host" type="text" disabled={!isAdmin} value={host} onChange={(e) => setHost(e.target.value)} placeholder="103.180.196.10" />
                         </Field>
                       </div>
                       <div className="col-span-1">
-                        <Field label={translate(lang, 'provision.port')} htmlFor="pv-port">
+                        <Field label={translate(lang, 'provision.port')} htmlFor="pv-port" lang={lang} help={translate(lang, 'help.provPort')}>
                           <TextInput id="pv-port" type="number" min={1} max={65535} disabled={!isAdmin} value={port} onChange={(e) => setPort(e.target.value)} />
                         </Field>
                       </div>
                       <div className="col-span-2">
-                        <Field label={translate(lang, 'provision.username')} htmlFor="pv-user">
+                        <Field label={translate(lang, 'provision.username')} htmlFor="pv-user" lang={lang} help={translate(lang, 'help.provUser')}>
                           <TextInput id="pv-user" type="text" disabled={!isAdmin} value={username} onChange={(e) => setUsername(e.target.value)} placeholder="root" />
                         </Field>
                       </div>
                     </div>
 
                     <div className="space-y-3">
-                      <div className="text-label font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                        {translate(lang, 'provision.authMethod')}
+                      <div className="flex items-center gap-1 text-label font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                        <span>{translate(lang, 'provision.authMethod')}</span>
+                        <HelpTip lang={lang} text={translate(lang, 'help.provAuth')} title={translate(lang, 'provision.authMethod')} size="sm" />
                       </div>
                       <Segmented
                         ariaLabel={translate(lang, 'provision.authMethod')}
@@ -888,33 +889,37 @@ export function ProvisionNode({
                   <fieldset className="m-0 min-w-0 space-y-3 border-0 border-t p-0 pt-5" style={{ borderColor: 'var(--divider-soft)' }}>
                     <legend className="sr-only">{translate(lang, 'provision.sectionHostKey')}</legend>
                     <div className="text-label font-semibold">{translate(lang, 'provision.sectionHostKey')}</div>
-                    <Field label={translate(lang, 'provision.hostKeyFingerprint')} htmlFor="pv-fp">
+                    <Field label={translate(lang, 'provision.hostKeyFingerprint')} htmlFor="pv-fp" lang={lang} help={translate(lang, 'help.provFp')}>
                       <TextInput id="pv-fp" type="text" disabled={!isAdmin} value={hostKeyFingerprint} onChange={(e) => setHostKeyFingerprint(e.target.value)} placeholder="SHA256:..." />
                     </Field>
-                    <label className="flex cursor-pointer items-center gap-2.5 text-label" style={{ color: 'var(--text-secondary)' }}>
-                      <input type="checkbox" disabled={!isAdmin} checked={trustHostKey} onChange={(e) => setTrustHostKey(e.target.checked)} className="h-4 w-4 cursor-pointer accent-[var(--accent)]" />
-                      <span>{translate(lang, 'provision.trustHostKey')}</span>
-                    </label>
+                    <CheckboxField
+                      label={translate(lang, 'provision.trustHostKey')}
+                      checked={trustHostKey}
+                      disabled={!isAdmin}
+                      onChange={setTrustHostKey}
+                      lang={lang}
+                      help={translate(lang, 'help.provTrust')}
+                    />
                   </fieldset>
 
                   <fieldset className="m-0 min-w-0 space-y-4 border-0 border-t p-0 pt-5" style={{ borderColor: 'var(--divider-soft)' }}>
                     <legend className="sr-only">{translate(lang, 'provision.sectionIdentity')}</legend>
                     <div className="text-label font-semibold">{translate(lang, 'provision.sectionIdentity')}</div>
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                      <Field label={translate(lang, 'provision.nodeName')} htmlFor="pv-node-name">
+                      <Field label={translate(lang, 'provision.nodeName')} htmlFor="pv-node-name" lang={lang} help={translate(lang, 'help.provNodeName')}>
                         <TextInput id="pv-node-name" type="text" disabled={!isAdmin} value={nodeName} onChange={(e) => setNodeName(e.target.value)} placeholder="ns2-jkt" />
                       </Field>
-                      <Field label={translate(lang, 'provision.advertiseAddr')} htmlFor="pv-adv">
+                      <Field label={translate(lang, 'provision.advertiseAddr')} htmlFor="pv-adv" lang={lang} help={translate(lang, 'help.provAdvertise')}>
                         <TextInput id="pv-adv" type="text" disabled={!isAdmin} value={advertiseAddr} onChange={(e) => setAdvertiseAddr(e.target.value)} placeholder="10.10.0.12:8443" />
                       </Field>
-                      <Field label={translate(lang, 'provision.nodeRole')} htmlFor="pv-role">
+                      <Field label={translate(lang, 'provision.nodeRole')} htmlFor="pv-role" lang={lang} help={translate(lang, 'help.provRole')}>
                         <Select id="pv-role" disabled={!isAdmin} value={nodeRole} onChange={(e) => setNodeRole(e.target.value as NodeRole)}>
                           <option value="resolver">resolver</option>
                           <option value="rpz_mirror">rpz_mirror</option>
                           <option value="rpz_puller">rpz_puller</option>
                         </Select>
                       </Field>
-                      <Field label={translate(lang, 'provision.binaryArch')} htmlFor="pv-arch">
+                      <Field label={translate(lang, 'provision.binaryArch')} htmlFor="pv-arch" lang={lang} help={translate(lang, 'help.provArch')}>
                         <Select id="pv-arch" disabled={!isAdmin} value={binaryArch} onChange={(e) => setBinaryArch(e.target.value)}>
                           <option value="">{translate(lang, 'provision.archAuto')}</option>
                           <option value="amd64">amd64 (x86_64)</option>
@@ -922,7 +927,7 @@ export function ProvisionNode({
                         </Select>
                       </Field>
                     </div>
-                    <Field label={translate(lang, 'provision.joinTokenOptional')} htmlFor="pv-join-token">
+                    <Field label={translate(lang, 'provision.joinTokenOptional')} htmlFor="pv-join-token" lang={lang} help={translate(lang, 'help.provToken')}>
                       <TextInput id="pv-join-token" type="password" autoComplete="off" disabled={!isAdmin} value={joinToken} onChange={(e) => setJoinToken(e.target.value)} placeholder="deka_join_..." />
                     </Field>
                   </fieldset>

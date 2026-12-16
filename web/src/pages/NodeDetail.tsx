@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, CheckCircle2, Play, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Play, RefreshCw, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang } from '../lib/i18n';
 import type {
@@ -13,6 +13,7 @@ import type {
   RpzSourcesResponse,
   LocalInfo,
   LocalMetricsResponse,
+  NodeRole,
   Peer,
   PolicyDiff,
   RrlConfig,
@@ -27,7 +28,7 @@ import type { Theme } from '../components/Shell';
 import { StatusBadge, variantForStatus } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
 import { DataTable, type Column } from '../components/ui/DataTable';
-import { Field, TextInput } from '../components/ui/Field';
+import { CheckboxField, Field, Select, TextInput } from '../components/ui/Field';
 import { Modal } from '../components/ui/Modal';
 import { Notice } from '../components/ui/Notice';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -36,7 +37,7 @@ import { Segmented } from '../components/ui/Segmented';
 import { StatStrip } from '../components/ui/StatStrip';
 import { counterLabel, policyKeyLabel, ruleTypeLabel } from '../lib/ruleLabels';
 
-type NodeTab = 'overview' | 'edge' | 'unbound' | 'rpz' | 'dig' | 'logs';
+type NodeTab = 'overview' | 'edge' | 'unbound' | 'rpz' | 'dig' | 'logs' | 'config';
 
 interface NodeDetailProps {
   lang: Lang;
@@ -79,11 +80,12 @@ function formatJsonPretty(raw: string): string {
   }
 }
 
-function KeyValue({ label, value }: { label: string; value: string }) {
+function KeyValue({ label, value, help, lang = 'en' }: { label: string; value: string; help?: string; lang?: Lang }) {
   return (
     <div className="flex min-w-0 items-baseline justify-between gap-3 border-b py-2 text-label" style={{ borderColor: 'var(--divider-soft)' }}>
-      <dt className="shrink-0" style={{ color: 'var(--text-secondary)' }}>
-        {label}
+      <dt className="inline-flex shrink-0 items-center gap-1" style={{ color: 'var(--text-secondary)' }}>
+        <span>{label}</span>
+        {help && <HelpTip lang={lang} text={help} title={label} size="sm" />}
       </dt>
       <dd className="m-0 min-w-0 break-all text-right font-mono-tabular font-semibold">{value}</dd>
     </div>
@@ -129,6 +131,11 @@ export function NodeDetail({
   // Logs tab state
   const [expandedPolicyKey, setExpandedPolicyKey] = useState<string | null>(null);
   const [auditNodeOnly, setAuditNodeOnly] = useState(true);
+
+  // Node config tab state
+  const [cfgName, setCfgName] = useState('');
+  const [cfgRole, setCfgRole] = useState<NodeRole>('resolver');
+  const [cfgAdvertise, setCfgAdvertise] = useState('');
 
   const coreSeqRef = useRef(0);
   const tabSeqRef = useRef(0);
@@ -433,6 +440,43 @@ export function NodeDetail({
   const displayAddr = info?.advertise_addr || peerMeta.ovNode?.advertise_addr || peerMeta.peer?.advertise_addr || '-';
   const displaySyncStatus = info?.policy_sync_status || peerMeta.ovNode?.policy_sync_status;
   const isOnline = Boolean(info) && !infoError;
+  const isAdmin = user.role === 'admin';
+
+  useEffect(() => {
+    const nextName = info?.name || peerMeta.ovNode?.name || peerMeta.peer?.name || '';
+    const rawRole = info?.role || peerMeta.ovNode?.role || peerMeta.peer?.role || 'resolver';
+    const nextRole: NodeRole =
+      rawRole === 'rpz_puller' || rawRole === 'rpz_mirror' || rawRole === 'resolver' ? rawRole : 'resolver';
+    const nextAdv = info?.advertise_addr || peerMeta.ovNode?.advertise_addr || peerMeta.peer?.advertise_addr || '';
+    setCfgName(nextName);
+    setCfgRole(nextRole);
+    setCfgAdvertise(nextAdv);
+  }, [info, peerMeta.ovNode, peerMeta.peer]);
+
+  const handleSaveNodeConfig = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || actionBusy) return;
+    if (!cfgName.trim() || !cfgAdvertise.trim()) {
+      setFeedback({ kind: 'err', text: translate(lang, 'node.configErrEmpty') });
+      return;
+    }
+    setActionBusy('node-config');
+    setFeedback(null);
+    try {
+      const updated = await api.updateNodeConfig(nodeId, {
+        name: cfgName.trim(),
+        role: cfgRole,
+        advertise_addr: cfgAdvertise.trim(),
+      });
+      setInfo(updated);
+      setFeedback({ kind: 'ok', text: `${translate(lang, 'node.configSaved')} (${updated.name} · ${updated.role})` });
+      await onRefreshCluster();
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setActionBusy(null);
+    }
+  };
 
   const latestMetric = metrics?.latest?.metrics ?? (metrics?.raw.length ? metrics.raw[metrics.raw.length - 1] : undefined);
 
@@ -443,6 +487,7 @@ export function NodeDetail({
     { id: 'rpz', labelKey: 'node.tabRpz' },
     { id: 'dig', labelKey: 'node.tabDig' },
     { id: 'logs', labelKey: 'node.tabLogs' },
+    { id: 'config', labelKey: 'node.tabConfig' },
   ];
 
   const closeLabel = translate(lang, 'common.close');
@@ -576,13 +621,14 @@ export function NodeDetail({
   const numField = (
     id: string,
     label: string,
+    help: string,
     value: number,
     min: number,
     set: (n: number) => void,
     fallback: number,
     max?: number,
   ) => (
-    <Field label={label} htmlFor={id}>
+    <Field label={label} htmlFor={id} lang={lang} help={help}>
       <TextInput id={id} type="number" min={min} max={max} disabled={!canMutate} value={value} onChange={(e) => set(Number(e.target.value) || fallback)} />
     </Field>
   );
@@ -643,17 +689,20 @@ export function NodeDetail({
       )}
 
       <StatStrip
+        lang={lang}
         items={[
           {
             label: translate(lang, 'node.statQps'),
             value: latestMetric ? latestMetric.qps.toFixed(1) : '-',
             sub: latestMetric ? `${latestMetric.avg_latency_ms.toFixed(2)} ms ${translate(lang, 'node.statLatencySub')}` : translate(lang, 'node.statNoMetrics'),
+            help: translate(lang, 'help.overviewKpiQps'),
           },
           {
             label: translate(lang, 'overview.kpiCacheHit'),
             value: latestMetric ? `${(latestMetric.l1_hit_ratio * 100).toFixed(1)}%` : '-',
             unit: 'L1',
             sub: latestMetric ? `${(latestMetric.unbound_hit_ratio * 100).toFixed(1)}% Unbound` : translate(lang, 'overview.kpiCacheHitSub'),
+            help: translate(lang, 'help.overviewKpiCacheHit'),
           },
           {
             label: translate(lang, 'node.cpuPct'),
@@ -666,6 +715,7 @@ export function NodeDetail({
             unit: info ? `/ v${info.target_policy_version}` : undefined,
             tone: pending ? 'warn' : 'default',
             sub: info?.edge_version ? `${translate(lang, 'node.statEdge')} ${info.edge_version}` : undefined,
+            help: translate(lang, 'help.overviewColPolicy'),
           },
         ]}
       />
@@ -818,12 +868,12 @@ export function NodeDetail({
               actions={<StatusBadge variant={rrlPolicy.enabled ? 'ok' : 'neutral'}>{translate(lang, rrlPolicy.enabled ? 'node.enabled' : 'node.disabled')}</StatusBadge>}
             >
               <dl className="m-0 grid grid-cols-1 gap-x-8 sm:grid-cols-2 lg:grid-cols-3">
-                <KeyValue label="per_ip_qps" value={String(rrlPolicy.per_ip_qps)} />
-                <KeyValue label="per_prefix_qps" value={String(rrlPolicy.per_prefix_qps)} />
-                <KeyValue label="burst" value={String(rrlPolicy.burst)} />
-                <KeyValue label="slip_ratio" value={String(rrlPolicy.slip_ratio)} />
-                <KeyValue label="ipv4_prefix" value={`/${rrlPolicy.ipv4_prefix_len}`} />
-                <KeyValue label="ipv6_prefix" value={`/${rrlPolicy.ipv6_prefix_len}`} />
+                <KeyValue label="per_ip_qps" value={String(rrlPolicy.per_ip_qps)} lang={lang} help={translate(lang, 'help.subnetsRrlPerIp')} />
+                <KeyValue label="per_prefix_qps" value={String(rrlPolicy.per_prefix_qps)} lang={lang} help={translate(lang, 'help.subnetsRrlPerPrefix')} />
+                <KeyValue label="burst" value={String(rrlPolicy.burst)} lang={lang} help={translate(lang, 'help.subnetsRrlBurst')} />
+                <KeyValue label="slip_ratio" value={String(rrlPolicy.slip_ratio)} lang={lang} help={translate(lang, 'help.subnetsRrlSlip')} />
+                <KeyValue label="ipv4_prefix" value={`/${rrlPolicy.ipv4_prefix_len}`} lang={lang} help={translate(lang, 'help.subnetsRrlV4Prefix')} />
+                <KeyValue label="ipv6_prefix" value={`/${rrlPolicy.ipv6_prefix_len}`} lang={lang} help={translate(lang, 'help.subnetsRrlV6Prefix')} />
               </dl>
             </Panel>
           )}
@@ -844,41 +894,40 @@ export function NodeDetail({
             >
               <div className="space-y-5">
                 <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
-                  {numField('ub-threads', translate(lang, 'node.unboundThreads'), ubConfig.num_threads, 1, (n) => setUbConfig({ ...ubConfig, num_threads: n }), 1, 64)}
-                  {numField('ub-msg', translate(lang, 'node.unboundMsgCache'), ubConfig.msg_cache_size_mb, 16, (n) => setUbConfig({ ...ubConfig, msg_cache_size_mb: n }), 16)}
-                  {numField('ub-rrset', translate(lang, 'node.unboundRrsetCache'), ubConfig.rrset_cache_size_mb, 32, (n) => setUbConfig({ ...ubConfig, rrset_cache_size_mb: n }), 32)}
-                  {numField('ub-out', translate(lang, 'node.unboundOutgoing'), ubConfig.outgoing_range, 256, (n) => setUbConfig({ ...ubConfig, outgoing_range: n }), 1024)}
-                  {numField('ub-ttl', translate(lang, 'node.unboundServeExpiredTtl'), ubConfig.serve_expired_ttl, 0, (n) => setUbConfig({ ...ubConfig, serve_expired_ttl: n }), 0)}
+                  {numField('ub-threads', translate(lang, 'node.unboundThreads'), translate(lang, 'help.nodeUnboundThreads'), ubConfig.num_threads, 1, (n) => setUbConfig({ ...ubConfig, num_threads: n }), 1, 64)}
+                  {numField('ub-msg', translate(lang, 'node.unboundMsgCache'), translate(lang, 'help.nodeUnboundMsg'), ubConfig.msg_cache_size_mb, 16, (n) => setUbConfig({ ...ubConfig, msg_cache_size_mb: n }), 16)}
+                  {numField('ub-rrset', translate(lang, 'node.unboundRrsetCache'), translate(lang, 'help.nodeUnboundRrset'), ubConfig.rrset_cache_size_mb, 32, (n) => setUbConfig({ ...ubConfig, rrset_cache_size_mb: n }), 32)}
+                  {numField('ub-out', translate(lang, 'node.unboundOutgoing'), translate(lang, 'help.nodeUnboundOutgoing'), ubConfig.outgoing_range, 256, (n) => setUbConfig({ ...ubConfig, outgoing_range: n }), 1024)}
+                  {numField('ub-ttl', translate(lang, 'node.unboundServeExpiredTtl'), translate(lang, 'help.nodeUnboundExpiredTtl'), ubConfig.serve_expired_ttl, 0, (n) => setUbConfig({ ...ubConfig, serve_expired_ttl: n }), 0)}
                 </div>
 
                 <fieldset className="m-0 flex flex-wrap gap-x-6 gap-y-3 border-0 p-0">
                   <legend className="sr-only">{translate(lang, 'node.unboundOptions')}</legend>
                   {(
                     [
-                      ['so_reuseport', 'node.unboundReuseport'],
-                      ['prefetch', 'node.unboundPrefetch'],
-                      ['prefetch_key', 'node.unboundPrefetchKey'],
-                      ['qname_minimisation', 'node.unboundQnameMin'],
-                      ['serve_expired', 'node.unboundServeExpired'],
+                      ['so_reuseport', 'node.unboundReuseport', 'help.nodeUnboundReuseport'],
+                      ['prefetch', 'node.unboundPrefetch', 'help.nodeUnboundPrefetch'],
+                      ['prefetch_key', 'node.unboundPrefetchKey', 'help.nodeUnboundPrefetchKey'],
+                      ['qname_minimisation', 'node.unboundQnameMin', 'help.nodeUnboundQnameMin'],
+                      ['serve_expired', 'node.unboundServeExpired', 'help.nodeUnboundServeExpired'],
                     ] as const
-                  ).map(([field, labelKey]) => (
-                    <label key={field} className="inline-flex cursor-pointer select-none items-center gap-2 text-label">
-                      <input
-                        type="checkbox"
-                        disabled={!canMutate}
-                        checked={ubConfig[field]}
-                        onChange={(e) => setUbConfig({ ...ubConfig, [field]: e.target.checked })}
-                        className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
-                      />
-                      <span>{translate(lang, labelKey)}</span>
-                    </label>
+                  ).map(([field, labelKey, helpKey]) => (
+                    <CheckboxField
+                      key={field}
+                      label={translate(lang, labelKey)}
+                      checked={ubConfig[field]}
+                      disabled={!canMutate}
+                      onChange={(checked) => setUbConfig({ ...ubConfig, [field]: checked })}
+                      lang={lang}
+                      help={translate(lang, helpKey)}
+                    />
                   ))}
                 </fieldset>
 
                 {canMutate && (
                   <div className="flex flex-wrap items-end gap-3 border-t pt-5" style={{ borderColor: 'var(--divider-soft)' }}>
                     <div className="min-w-56 flex-1">
-                      <Field label={translate(lang, 'node.unboundNote')} htmlFor="ub-note">
+                      <Field label={translate(lang, 'node.unboundNote')} htmlFor="ub-note" lang={lang} help={translate(lang, 'help.nodeUnboundNote')}>
                         <TextInput id="ub-note" type="text" value={ubNote} onChange={(e) => setUbNote(e.target.value)} placeholder={translate(lang, 'node.unboundNotePlaceholder')} />
                       </Field>
                     </div>
@@ -895,7 +944,7 @@ export function NodeDetail({
             <Panel title={translate(lang, 'node.unboundFlush')}>
               <div className="flex flex-wrap items-end gap-3">
                 <div className="min-w-56 flex-1">
-                  <Field label={translate(lang, 'node.unboundFlushZonePlaceholder')} htmlFor="ub-flush-zone">
+                  <Field label={translate(lang, 'node.unboundFlushZonePlaceholder')} htmlFor="ub-flush-zone" lang={lang} help={translate(lang, 'help.nodeUnboundFlushZone')}>
                     <TextInput id="ub-flush-zone" type="text" value={ubFlushZone} onChange={(e) => setUbFlushZone(e.target.value)} placeholder="example.com" />
                   </Field>
                 </div>
@@ -997,6 +1046,64 @@ export function NodeDetail({
             </div>
           </Panel>
         </div>
+      )}
+
+      {tab === 'config' && (
+        <form onSubmit={(e) => void handleSaveNodeConfig(e)}>
+          <Panel
+            title={translate(lang, 'node.configTitle')}
+            description={translate(lang, 'node.configDesc')}
+            actions={
+              isAdmin ? (
+                <Button type="submit" size="sm" icon={Save} loading={actionBusy === 'node-config'} disabled={busy || !isOnline}>
+                  {actionBusy === 'node-config' ? translate(lang, 'node.configSaving') : translate(lang, 'node.configSave')}
+                </Button>
+              ) : (
+                <StatusBadge variant="neutral">{translate(lang, 'node.configAdminOnly')}</StatusBadge>
+              )
+            }
+          >
+            <div className="space-y-5">
+              {!isAdmin && <Notice tone="info">{translate(lang, 'node.configAdminOnly')}</Notice>}
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <Field label={translate(lang, 'node.configName')} htmlFor="nc-name" lang={lang} help={translate(lang, 'help.nodeName')}>
+                  <TextInput
+                    id="nc-name"
+                    type="text"
+                    disabled={!isAdmin}
+                    value={cfgName}
+                    onChange={(e) => setCfgName(e.target.value)}
+                    placeholder="ns1-jkt"
+                  />
+                </Field>
+                <Field label={translate(lang, 'node.configRole')} htmlFor="nc-role" lang={lang} help={translate(lang, 'help.nodeRole')}>
+                  <Select id="nc-role" disabled={!isAdmin} value={cfgRole} onChange={(e) => setCfgRole(e.target.value as NodeRole)}>
+                    <option value="rpz_puller">rpz_puller</option>
+                    <option value="rpz_mirror">rpz_mirror</option>
+                    <option value="resolver">resolver</option>
+                  </Select>
+                </Field>
+                <Field label={translate(lang, 'node.configAdvertise')} htmlFor="nc-adv" lang={lang} help={translate(lang, 'help.nodeAdvertise')}>
+                  <TextInput
+                    id="nc-adv"
+                    type="text"
+                    disabled={!isAdmin}
+                    value={cfgAdvertise}
+                    onChange={(e) => setCfgAdvertise(e.target.value)}
+                    placeholder="10.10.0.11:8443"
+                  />
+                </Field>
+              </div>
+
+              <dl className="m-0 grid grid-cols-1 gap-x-8 border-t pt-4 sm:grid-cols-3" style={{ borderColor: 'var(--divider-soft)' }}>
+                <KeyValue label={translate(lang, 'node.configNodeId')} value={info?.node_id ?? nodeId} lang={lang} help={translate(lang, 'help.nodeId')} />
+                <KeyValue label={translate(lang, 'node.configClusterId')} value={info?.cluster_id ?? '-'} lang={lang} help={translate(lang, 'help.nodeClusterId')} />
+                <KeyValue label={translate(lang, 'node.configEdgeVersion')} value={info?.edge_version || '-'} lang={lang} help={translate(lang, 'help.nodeEdgeVer')} />
+              </dl>
+            </div>
+          </Panel>
+        </form>
       )}
 
       {expandedSnap && (

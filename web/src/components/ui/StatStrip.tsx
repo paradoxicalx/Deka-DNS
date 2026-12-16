@@ -1,4 +1,6 @@
 import type { ReactNode } from 'react';
+import type { Lang } from '../../lib/i18n';
+import { HelpTip } from '../HelpTip';
 
 export type StatTone = 'default' | 'ok' | 'warn' | 'danger';
 
@@ -10,6 +12,7 @@ export interface StatItem {
   /** Context line under the value. */
   sub?: ReactNode;
   tone?: StatTone;
+  help?: string;
 }
 
 const TONE: Record<StatTone, string> = {
@@ -20,7 +23,7 @@ const TONE: Record<StatTone, string> = {
 };
 
 /** One bordered block of figures separated by hairlines, instead of a card per number. */
-export function StatStrip({ items }: { items: ReadonlyArray<StatItem> }) {
+export function StatStrip({ items, lang = 'en' }: { items: ReadonlyArray<StatItem>; lang?: Lang }) {
   return (
     <dl
       className="grid grid-cols-2 gap-px overflow-hidden rounded-card border xl:[grid-template-columns:repeat(var(--stat-cols),minmax(0,1fr))]"
@@ -34,8 +37,9 @@ export function StatStrip({ items }: { items: ReadonlyArray<StatItem> }) {
           }`}
           style={{ backgroundColor: 'var(--bg-surface)' }}
         >
-          <dt className="text-label" style={{ color: 'var(--text-muted)' }}>
-            {item.label}
+          <dt className="flex items-center gap-1 text-label" style={{ color: 'var(--text-muted)' }}>
+            <span>{item.label}</span>
+            {item.help && <HelpTip lang={lang} text={item.help} title={item.label} size="sm" />}
           </dt>
           <dd className="m-0 flex flex-wrap items-baseline gap-x-2">
             <span

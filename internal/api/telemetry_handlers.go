@@ -103,6 +103,26 @@ type ClusterDomainRollupsResponse struct {
 	Unreachable []UnreachablePeer        `json:"unreachable"`
 }
 
+// LocalRefusedClientsResponse wraps paginated local refused client IPs.
+type LocalRefusedClientsResponse struct {
+	FromTS  int64                     `json:"from_ts"`
+	ToTS    int64                     `json:"to_ts"`
+	Clients []store.RefusedClientStat `json:"clients"`
+	Limit   int                       `json:"limit"`
+	Offset  int                       `json:"offset"`
+}
+
+// ClusterRefusedClientsResponse wraps merged refused client IPs across reachable peers.
+type ClusterRefusedClientsResponse struct {
+	FromTS      int64                     `json:"from_ts"`
+	ToTS        int64                     `json:"to_ts"`
+	Clients     []store.RefusedClientStat `json:"clients"`
+	Limit       int                       `json:"limit"`
+	Offset      int                       `json:"offset"`
+	Total       int                       `json:"total"`
+	Unreachable []UnreachablePeer         `json:"unreachable"`
+}
+
 // NodeQueryEventRow annotates a sampled raw query event with its originating node ID.
 type NodeQueryEventRow struct {
 	NodeID string `json:"node_id"`
@@ -383,6 +403,159 @@ func (s *Server) handleClusterTelemetryDomains(w http.ResponseWriter, r *http.Re
 		Total:       total,
 		Unreachable: unreachable,
 	})
+}
+
+func (s *Server) handleLocalTelemetryRefusedClients(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	fromTS, toTS, err := parseTimeRange(q)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		return
+	}
+	if fromTS == 0 && toTS == 0 {
+		now := time.Now().UTC().Unix()
+		fromTS = now - 24*3600
+		toTS = now
+	}
+	search := firstNonEmpty(q.Get("search"), q.Get("q"), q.Get("client_ip"))
+	limit, err := parseBoundedInt(q.Get("limit"), defaultTelemetryLimit, maxTelemetryLimit, "limit")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		return
+	}
+	offset, err := parseNonNegativeInt(q.Get("offset"), "offset")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		return
+	}
+
+	clients, err := s.store.ListRefusedClients(r.Context(), fromTS, toTS, search, limit, offset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, LocalRefusedClientsResponse{
+		FromTS:  fromTS,
+		ToTS:    toTS,
+		Clients: clients,
+		Limit:   limit,
+		Offset:  offset,
+	})
+}
+
+func (s *Server) handleClusterTelemetryRefusedClients(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	fromTS, toTS, err := parseTimeRange(q)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		return
+	}
+	if fromTS == 0 && toTS == 0 {
+		now := time.Now().UTC().Unix()
+		fromTS = now - 24*3600
+		toTS = now
+	}
+	search := firstNonEmpty(q.Get("search"), q.Get("q"), q.Get("client_ip"))
+	limit, err := parseBoundedInt(q.Get("limit"), defaultTelemetryLimit, maxTelemetryLimit, "limit")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		return
+	}
+	offset, err := parseNonNegativeInt(q.Get("offset"), "offset")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		return
+	}
+
+	ctx := r.Context()
+	peers, err := s.store.ListPeers(ctx, false)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	claims, _ := auth.ClaimsFromContext(ctx)
+
+	fetchLimit := min(offset+limit, maxClusterFetchLimit)
+	if fetchLimit <= 0 {
+		fetchLimit = limit
+	}
+	peerQuery := url.Values{}
+	if fromTS > 0 {
+		peerQuery.Set("from", strconv.FormatInt(fromTS, 10))
+	}
+	if toTS > 0 {
+		peerQuery.Set("to", strconv.FormatInt(toTS, 10))
+	}
+	if strings.TrimSpace(search) != "" {
+		peerQuery.Set("search", search)
+	}
+	peerQuery.Set("limit", strconv.Itoa(fetchLimit))
+	peerQuery.Set("offset", "0")
+
+	perNode, unreachable := fanoutPeersWithTimeout(ctx, clusterFetchBudget(s.peerTimeout, fetchLimit), peers, func(peerCtx context.Context, p store.Peer) ([]store.RefusedClientStat, error) {
+		if p.NodeID == s.mgr.SelfID() {
+			return s.store.ListRefusedClients(peerCtx, fromTS, toTS, search, fetchLimit, 0)
+		}
+		var res LocalRefusedClientsResponse
+		if err := s.callPeerJSONWithQuery(peerCtx, p, claims, http.MethodGet, "/api/v1/local/telemetry/refused-clients", peerQuery, nil, &res); err != nil {
+			return nil, err
+		}
+		return res.Clients, nil
+	})
+
+	merged := mergeRefusedClients(perNode)
+	total := len(merged)
+	paged := slicePage(merged, offset, limit)
+	writeJSON(w, http.StatusOK, ClusterRefusedClientsResponse{
+		FromTS:      fromTS,
+		ToTS:        toTS,
+		Clients:     paged,
+		Limit:       limit,
+		Offset:      offset,
+		Total:       total,
+		Unreachable: unreachable,
+	})
+}
+
+func mergeRefusedClients(perNode [][]store.RefusedClientStat) []store.RefusedClientStat {
+	byIP := make(map[string]*store.RefusedClientStat)
+	for _, list := range perNode {
+		for _, item := range list {
+			cur, ok := byIP[item.ClientIP]
+			if !ok {
+				cp := item
+				byIP[item.ClientIP] = &cp
+				continue
+			}
+			cur.RefusedCount += item.RefusedCount
+			cur.TotalCount += item.TotalCount
+			if item.LastSeenTS >= cur.LastSeenTS {
+				cur.LastSeenTS = item.LastSeenTS
+				if item.SampleDomain != "" {
+					cur.SampleDomain = item.SampleDomain
+				}
+			} else if cur.SampleDomain == "" && item.SampleDomain != "" {
+				cur.SampleDomain = item.SampleDomain
+			}
+			if cur.SubnetGroup == "" && item.SubnetGroup != "" {
+				cur.SubnetGroup = item.SubnetGroup
+			}
+		}
+	}
+	out := make([]store.RefusedClientStat, 0, len(byIP))
+	for _, item := range byIP {
+		out = append(out, *item)
+	}
+	slices.SortFunc(out, func(a, b store.RefusedClientStat) int {
+		if a.RefusedCount != b.RefusedCount {
+			return cmp.Compare(b.RefusedCount, a.RefusedCount)
+		}
+		if a.LastSeenTS != b.LastSeenTS {
+			return cmp.Compare(b.LastSeenTS, a.LastSeenTS)
+		}
+		return strings.Compare(a.ClientIP, b.ClientIP)
+	})
+	return out
 }
 
 func (s *Server) handleLocalTelemetryDomainDetail(w http.ResponseWriter, r *http.Request) {

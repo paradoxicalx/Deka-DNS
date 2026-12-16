@@ -344,6 +344,7 @@ export function ClusterOverview({
     {
       key: 'node',
       header: translate(lang, 'overview.colNode'),
+      help: translate(lang, 'help.overviewColNode'),
       render: (row) => (
         <div className="space-y-0.5">
           <button
@@ -364,12 +365,14 @@ export function ClusterOverview({
     {
       key: 'addr',
       header: translate(lang, 'overview.colAddr'),
+      help: translate(lang, 'help.nodeAdvertise'),
       mono: true,
       render: (row) => <span style={{ color: 'var(--text-secondary)' }}>{row.node.advertise_addr}</span>,
     },
     {
       key: 'status',
       header: translate(lang, 'overview.colStatus'),
+      help: translate(lang, 'help.overviewColStatus'),
       render: (row) =>
         row.kind === 'online' ? (
           <StatusBadge variant="ok" dot>
@@ -384,6 +387,7 @@ export function ClusterOverview({
     {
       key: 'qps',
       header: translate(lang, 'overview.colQps'),
+      help: translate(lang, 'help.overviewColQps'),
       align: 'right',
       render: (row) => {
         const latest = row.kind === 'online' ? latestMetricsOf(metricsByNode[row.node.node_id]) : undefined;
@@ -393,6 +397,7 @@ export function ClusterOverview({
     {
       key: 'l1',
       header: translate(lang, 'overview.colL1Hit'),
+      help: translate(lang, 'help.overviewKpiCacheHit'),
       align: 'right',
       render: (row) => {
         const latest = row.kind === 'online' ? latestMetricsOf(metricsByNode[row.node.node_id]) : undefined;
@@ -402,6 +407,7 @@ export function ClusterOverview({
     {
       key: 'blocked',
       header: translate(lang, 'overview.colBlocked'),
+      help: translate(lang, 'help.overviewKpiBlocked'),
       align: 'right',
       render: (row) => {
         const estats = row.kind === 'online' ? edgeStatsByNode[row.node.node_id] : undefined;
@@ -411,6 +417,7 @@ export function ClusterOverview({
     {
       key: 'sync',
       header: translate(lang, 'overview.colSyncStatus'),
+      help: translate(lang, 'help.overviewColPolicy'),
       render: (row) =>
         row.kind === 'online' ? (
           <span className="inline-flex items-center gap-2">
@@ -432,6 +439,7 @@ export function ClusterOverview({
     {
       key: 'actions',
       header: translate(lang, 'common.actions'),
+      help: translate(lang, 'help.overviewColAction'),
       align: 'right',
       render: (row) =>
         row.kind === 'online' ? (
@@ -490,28 +498,33 @@ export function ClusterOverview({
       />
 
       <StatStrip
+        lang={lang}
         items={[
           {
             label: translate(lang, 'overview.kpiQps'),
             value: kpis.totalQps.toFixed(1),
             unit: 'qps',
             sub: `${translate(lang, 'overview.kpiQpsSub')} · ${kpis.avgLatencyMs.toFixed(2)} ms`,
+            help: translate(lang, 'help.overviewKpiQps'),
           },
           {
             label: translate(lang, 'overview.kpiCacheHit'),
             value: `${kpis.avgL1Pct.toFixed(1)}%`,
             unit: `L1 · ${kpis.avgUbPct.toFixed(1)}% Unbound`,
             sub: translate(lang, 'overview.kpiCacheHitSub'),
+            help: translate(lang, 'help.overviewKpiCacheHit'),
           },
           {
             label: translate(lang, 'overview.kpiBlocked'),
             value: kpis.blockedTotal.toLocaleString(),
             sub: `${translate(lang, 'overview.kpiBlockedSub')} · ${kpis.maxRpzDomains.toLocaleString()} RPZ`,
+            help: translate(lang, 'help.overviewKpiBlocked'),
           },
           {
             label: translate(lang, 'overview.kpiNodes'),
             value: overview ? `${overview.online_nodes} / ${overview.total_nodes}` : '-',
             tone: overview && (overview.online_nodes < overview.total_nodes || kpis.pendingCount > 0) ? 'warn' : 'default',
+            help: translate(lang, 'help.overviewKpiTotalNodes'),
             sub: (
               <span>
                 <span style={{ color: kpis.pendingCount > 0 ? 'var(--warn)' : 'var(--ok)' }}>
@@ -616,6 +629,7 @@ export function ClusterOverview({
         }
       >
         <DataTable
+          lang={lang}
           caption={translate(lang, 'overview.nodesTableTitle')}
           columns={nodeColumns}
           rows={nodeRows}

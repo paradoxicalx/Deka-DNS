@@ -19,6 +19,7 @@ import { AuthPage } from './pages/AuthPage';
 import { ClusterOverview as ClusterOverviewPage } from './pages/ClusterOverview';
 import { NodeDetail } from './pages/NodeDetail';
 import { AccessedDomains } from './pages/AccessedDomains';
+import { BlockedDomains } from './pages/BlockedDomains';
 import { RpzBlocklist } from './pages/RpzBlocklist';
 import { ClientSubnets } from './pages/ClientSubnets';
 import { ReverseDNS } from './pages/ReverseDNS';
@@ -285,6 +286,20 @@ export function App() {
     if (route === 'accessed-domains') {
       return (
         <AccessedDomains
+          lang={lang}
+          theme={theme}
+          user={user}
+          overview={overview}
+          peers={peers}
+          onNavigate={handleNavigate}
+          onRefreshCluster={refreshClusterState}
+        />
+      );
+    }
+
+    if (route === 'blocked-domains') {
+      return (
+        <BlockedDomains
           lang={lang}
           theme={theme}
           user={user}

@@ -1550,3 +1550,61 @@ func TestTelemetryQuickActionConcurrentWithPolicyPut(t *testing.T) {
 		t.Fatalf("expected distinct monotonic versions {%d,%d}, got %v", total+1, total+2, sameVers)
 	}
 }
+
+func TestClusterAndLocalRefusedClients(t *testing.T) {
+	env := setupTelemetryClusterEnv(t)
+	ctx := env.ctx
+	now := time.Now().UTC().Unix()
+	hour := (now / 3600) * 3600
+
+	if err := env.st1.UpsertHourlyRollups(ctx, nil, []store.ClientHourlyStat{
+		{HourTS: hour, ClientIP: "10.101.0.5", TotalCount: 10, ErrorCount: 10, RefusedCount: 10, LastSeenTS: now - 30},
+	}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st1.InsertQueryEventsBatch(ctx, []store.QueryEventRow{
+		{TS: now - 20, ClientIP: "10.101.0.5", Domain: "n1.example.com", QType: "A", Rcode: "REFUSED", Action: "refuse", RuleSource: "policy"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st2.UpsertHourlyRollups(ctx, nil, []store.ClientHourlyStat{
+		{HourTS: hour, ClientIP: "10.101.0.5", TotalCount: 4, ErrorCount: 4, RefusedCount: 4, LastSeenTS: now - 10},
+		{HourTS: hour, ClientIP: "10.101.0.8", SubnetGroup: "nat-b", TotalCount: 2, ErrorCount: 2, RefusedCount: 2, LastSeenTS: now - 15},
+	}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st2.InsertQueryEventsBatch(ctx, []store.QueryEventRow{
+		{TS: now - 10, ClientIP: "10.101.0.5", Domain: "n2.example.com", QType: "A", Rcode: "REFUSED", Action: "refuse", RuleSource: "policy"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := env.op.Get("https://" + env.addr1 + "/api/v1/local/telemetry/refused-clients")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /local/telemetry/refused-clients: status=%v err=%v", resp, err)
+	}
+	var localRes LocalRefusedClientsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&localRes); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if len(localRes.Clients) != 1 || localRes.Clients[0].ClientIP != "10.101.0.5" || localRes.Clients[0].RefusedCount != 10 {
+		t.Fatalf("unexpected local refused clients: %+v", localRes)
+	}
+
+	resp, err = env.op.Get("https://" + env.addr1 + "/api/v1/cluster/telemetry/refused-clients")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /cluster/telemetry/refused-clients: status=%v err=%v", resp, err)
+	}
+	var clusterRes ClusterRefusedClientsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&clusterRes); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if len(clusterRes.Clients) != 2 || len(clusterRes.Unreachable) != 1 {
+		t.Fatalf("unexpected cluster refused clients: %+v", clusterRes)
+	}
+	if clusterRes.Clients[0].ClientIP != "10.101.0.5" || clusterRes.Clients[0].RefusedCount != 14 || clusterRes.Clients[0].SampleDomain != "n2.example.com" {
+		t.Fatalf("unexpected merged refused client[0]: %+v", clusterRes.Clients[0])
+	}
+}

@@ -1,15 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  Activity,
-  AlertTriangle,
-  CheckCircle2,
-  Eye,
-  Play,
-  RefreshCw,
-  Server,
-  ShieldAlert,
-  X,
-} from 'lucide-react';
+import { Eye, Play, RefreshCw, Server } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang, type RouteId } from '../lib/i18n';
 import type {
@@ -18,6 +8,7 @@ import type {
   ClusterOverview as ClusterOverviewType,
   ClusterSyncAllResponse,
   EdgeStatsResponse,
+  LocalInfo,
   LocalMetricsResponse,
   Peer,
   PolicyDiff,
@@ -28,6 +19,18 @@ import { HelpTip } from '../components/HelpTip';
 import { MetricsChart } from '../components/MetricsChart';
 import type { Theme } from '../components/Shell';
 import { StatusBadge, variantForStatus } from '../components/StatusBadge';
+import { Button } from '../components/ui/Button';
+import { IconButton } from '../components/ui/IconButton';
+import { DataTable, type Column } from '../components/ui/DataTable';
+import { EmptyState } from '../components/ui/EmptyState';
+import { Modal } from '../components/ui/Modal';
+import { Notice } from '../components/ui/Notice';
+import { PageHeader } from '../components/ui/PageHeader';
+import { Panel } from '../components/ui/Panel';
+import { StatStrip } from '../components/ui/StatStrip';
+
+type OfflineNode = { node_id: string; name: string; role: string; advertise_addr: string; error: string };
+type NodeRow = { kind: 'online'; node: LocalInfo } | { kind: 'offline'; node: OfflineNode };
 
 interface ClusterOverviewProps {
   lang: Lang;
@@ -46,6 +49,10 @@ function formatJsonPretty(raw: string): string {
   } catch {
     return raw;
   }
+}
+
+function latestMetricsOf(m: LocalMetricsResponse | undefined) {
+  return m?.latest?.metrics ?? (m?.raw.length ? m.raw[m.raw.length - 1] : undefined);
 }
 
 export function ClusterOverview({
@@ -272,17 +279,6 @@ export function ClusterOverview({
     return Array.from(byId.values());
   }, [lang, overview, peers]);
 
-  useEffect(() => {
-    if (!diffModalNodeId) return;
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        setDiffModalNodeId(null);
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [diffModalNodeId]);
-
   const handleSyncAllPending = async () => {
     if (!canMutate || syncAllBusy) return;
     setSyncAllBusy(true);
@@ -336,271 +332,259 @@ export function ClusterOverview({
     }
   };
 
-  return (
-    <div className="space-y-6">
-      {/* Hero KPI Surface — Apple Near-Black Tile */}
-      <section
-        className="rounded-[18px] p-6 sm:p-8"
-        style={{ backgroundColor: 'var(--tile-dark)', color: 'var(--on-dark)' }}
-      >
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <span
-                className="text-[12px] font-normal font-mono-tabular tracking-[-0.01em]"
-                style={{ color: 'var(--on-dark-muted)' }}
-              >
-                {overview?.cluster_id ?? '-'}
-              </span>
-              <HelpTip lang={lang} text={translate(lang, 'help.clusterIdentity')} />
-            </div>
-            <h1 className="m-0 font-display text-[34px] sm:text-[40px] font-semibold tracking-[-0.025em] leading-[1.1] text-white">
-              {translate(lang, 'overview.title')}
-            </h1>
+  const nodeRows: NodeRow[] = [
+    ...(overview?.nodes ?? []).map((node): NodeRow => ({ kind: 'online', node })),
+    ...offlineNodes.map((node): NodeRow => ({ kind: 'offline', node })),
+  ];
+
+  const syncAllFailed = syncAllRes ? syncAllRes.synced.filter((x) => x.status === 'failed') : [];
+
+  const nodeColumns: Column<NodeRow>[] = [
+    {
+      key: 'node',
+      header: translate(lang, 'overview.colNode'),
+      render: (row) => (
+        <div className="space-y-0.5">
+          <button
+            type="button"
+            onClick={() => onNavigate('node-detail', row.node.node_id)}
+            className="apple-pressable inline-flex cursor-pointer items-center gap-2 text-left font-semibold hover:underline"
+            style={{ color: row.kind === 'online' ? 'var(--accent-text)' : 'var(--text-secondary)' }}
+          >
+            <Server className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{row.node.name || row.node.node_id}</span>
+          </button>
+          <div className="pl-[22px] font-mono-tabular text-caption" style={{ color: 'var(--text-muted)' }}>
+            {row.node.role}
           </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => onNavigate('accessed-domains')}
-              className="apple-pressable text-[14px] font-normal hover:underline cursor-pointer"
-              style={{ color: 'var(--link-on-dark)' }}
-            >
-              {translate(lang, 'nav.accessedDomains')} ›
-            </button>
-
-            {canMutate ? (
-              <button
-                type="button"
-                disabled={syncAllBusy || kpis.pendingCount === 0}
-                onClick={() => void handleSyncAllPending()}
-                className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-45 cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--accent)',
-                  color: 'var(--on-accent)',
-                }}
+        </div>
+      ),
+    },
+    {
+      key: 'addr',
+      header: translate(lang, 'overview.colAddr'),
+      mono: true,
+      render: (row) => <span style={{ color: 'var(--text-secondary)' }}>{row.node.advertise_addr}</span>,
+    },
+    {
+      key: 'status',
+      header: translate(lang, 'overview.colStatus'),
+      render: (row) =>
+        row.kind === 'online' ? (
+          <StatusBadge variant="ok" dot>
+            {translate(lang, 'status.online')}
+          </StatusBadge>
+        ) : (
+          <StatusBadge variant="danger" dot>
+            {translate(lang, 'status.offline')}
+          </StatusBadge>
+        ),
+    },
+    {
+      key: 'qps',
+      header: translate(lang, 'overview.colQps'),
+      align: 'right',
+      render: (row) => {
+        const latest = row.kind === 'online' ? latestMetricsOf(metricsByNode[row.node.node_id]) : undefined;
+        return latest ? latest.qps.toFixed(1) : '-';
+      },
+    },
+    {
+      key: 'l1',
+      header: translate(lang, 'overview.colL1Hit'),
+      align: 'right',
+      render: (row) => {
+        const latest = row.kind === 'online' ? latestMetricsOf(metricsByNode[row.node.node_id]) : undefined;
+        return latest ? `${(latest.l1_hit_ratio * 100).toFixed(1)}%` : '-';
+      },
+    },
+    {
+      key: 'blocked',
+      header: translate(lang, 'overview.colBlocked'),
+      align: 'right',
+      render: (row) => {
+        const estats = row.kind === 'online' ? edgeStatsByNode[row.node.node_id] : undefined;
+        return estats ? (estats.counters.blocked_komdigi + estats.counters.blocked_custom).toLocaleString() : '-';
+      },
+    },
+    {
+      key: 'sync',
+      header: translate(lang, 'overview.colSyncStatus'),
+      render: (row) =>
+        row.kind === 'online' ? (
+          <span className="inline-flex items-center gap-2">
+            <StatusBadge variant={variantForStatus(row.node.policy_sync_status)} dot>
+              {row.node.policy_sync_status === 'pending_sync'
+                ? translate(lang, 'status.pending_sync')
+                : translate(lang, 'status.in_sync')}
+            </StatusBadge>
+            <span className="font-mono-tabular text-caption" style={{ color: 'var(--text-muted)' }}>
+              v{row.node.applied_policy_version} / v{row.node.target_policy_version}
+            </span>
+          </span>
+        ) : (
+          <span className="text-label" style={{ color: 'var(--danger)' }} title={row.node.error}>
+            {row.node.error}
+          </span>
+        ),
+    },
+    {
+      key: 'actions',
+      header: translate(lang, 'common.actions'),
+      align: 'right',
+      render: (row) =>
+        row.kind === 'online' ? (
+          <div className="inline-flex items-center gap-2">
+            <IconButton
+              icon={Eye}
+              label={translate(lang, 'overview.viewDiff')}
+              onClick={() => void openDiffModal(row.node.node_id)}
+            />
+            {canMutate && (
+              <Button
+                size="sm"
+                variant={row.node.policy_sync_status === 'pending_sync' ? 'primary' : 'secondary'}
+                icon={Play}
+                disabled={syncingNodeId !== null}
+                loading={syncingNodeId === row.node.node_id}
+                onClick={() => void handleSyncNode(row.node.node_id)}
               >
-                <RefreshCw className={`h-4 w-4 ${syncAllBusy ? 'animate-spin' : ''}`} />
-                <span>{translate(lang, 'shell.syncAllPending')}</span>
-              </button>
-            ) : (
-              <span
-                className="inline-flex items-center rounded-full border px-3 py-1 text-[12px] font-semibold font-mono-tabular"
-                style={{
-                  borderColor: 'rgba(255, 255, 255, 0.2)',
-                  backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                  color: 'var(--on-dark-muted)',
-                }}
-              >
-                {translate(lang, 'common.viewerReadOnly')}
-              </span>
+                {translate(lang, 'shell.syncNow')}
+              </Button>
             )}
           </div>
-        </div>
+        ) : null,
+    },
+  ];
 
-        {/* 4 Tabular KPI Metrics */}
-        <div
-          className="mt-7 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6 border-t pt-6"
-          style={{ borderColor: 'rgba(255, 255, 255, 0.12)' }}
-        >
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[13px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
-                {translate(lang, 'overview.kpiQps')}
-              </span>
-              <Activity className="h-4 w-4 shrink-0" style={{ color: 'var(--link-on-dark)' }} />
-            </div>
-            <div className="font-display text-[32px] sm:text-[38px] font-semibold leading-[1.1] tracking-[-0.03em] tabular-nums text-white">
-              {kpis.totalQps.toFixed(1)}
-            </div>
-            <div className="text-[12.5px] font-normal tabular-nums" style={{ color: 'var(--on-dark-muted)' }}>
-              {translate(lang, 'overview.kpiQpsSub')} · {kpis.avgLatencyMs.toFixed(2)} ms
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[13px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
-                {translate(lang, 'overview.kpiCacheHit')}
-              </span>
-              <CheckCircle2 className="h-4 w-4 shrink-0" style={{ color: '#30d158' }} />
-            </div>
-            <div className="flex flex-wrap items-baseline gap-2">
-              <span className="font-display text-[32px] sm:text-[38px] font-semibold leading-[1.1] tracking-[-0.03em] tabular-nums text-white">
-                {kpis.avgL1Pct.toFixed(1)}%
-              </span>
-              <span className="text-[13px] font-normal tabular-nums" style={{ color: 'var(--on-dark-muted)' }}>
-                L1 / {kpis.avgUbPct.toFixed(1)}% Unbound
-              </span>
-            </div>
-            <div className="text-[12.5px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
-              {translate(lang, 'overview.kpiCacheHitSub')}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[13px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
-                {translate(lang, 'overview.kpiBlocked')}
-              </span>
-              <ShieldAlert className="h-4 w-4 shrink-0" style={{ color: '#ff453a' }} />
-            </div>
-            <div className="font-display text-[32px] sm:text-[38px] font-semibold leading-[1.1] tracking-[-0.03em] tabular-nums text-white">
-              {kpis.blockedTotal.toLocaleString()}
-            </div>
-            <div className="text-[12.5px] font-normal tabular-nums" style={{ color: 'var(--on-dark-muted)' }}>
-              {translate(lang, 'overview.kpiBlockedSub')} · {kpis.maxRpzDomains.toLocaleString()} RPZ
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[13px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
-                {translate(lang, 'overview.kpiNodes')}
-              </span>
-              <Server className="h-4 w-4 shrink-0" style={{ color: 'var(--link-on-dark)' }} />
-            </div>
-            <div className="font-display text-[32px] sm:text-[38px] font-semibold leading-[1.1] tracking-[-0.03em] tabular-nums text-white">
-              {overview ? `${overview.online_nodes} / ${overview.total_nodes}` : '-'}
-            </div>
-            <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-normal tabular-nums">
-              <span style={{ color: kpis.pendingCount > 0 ? '#ff9f0a' : '#30d158' }}>
-                {kpis.pendingCount} {translate(lang, 'shell.pendingSync')}
-              </span>
-              <span style={{ color: 'var(--on-dark-muted)' }}>·</span>
-              <button
-                type="button"
-                onClick={() => onNavigate('alert-rules')}
-                className="hover:underline cursor-pointer"
-                style={{ color: firingAlertsCount > 0 ? '#ff453a' : 'var(--link-on-dark)' }}
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        meta={
+          <span className="inline-flex items-center gap-1.5">
+            {overview?.cluster_id ?? '-'}
+            <HelpTip lang={lang} text={translate(lang, 'help.clusterIdentity')} />
+          </span>
+        }
+        description={translate(lang, 'overview.pageDesc')}
+        actions={
+          <>
+            <Button variant="secondary" onClick={() => onNavigate('accessed-domains')}>
+              {translate(lang, 'nav.accessedDomains')}
+            </Button>
+            {canMutate ? (
+              <Button
+                icon={RefreshCw}
+                loading={syncAllBusy}
+                disabled={kpis.pendingCount === 0}
+                onClick={() => void handleSyncAllPending()}
               >
-                {firingAlertsCount} {translate(lang, 'shell.alerts')}
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
+                {translate(lang, 'shell.syncAllPending')}
+              </Button>
+            ) : (
+              <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>
+            )}
+          </>
+        }
+      />
 
-      {/* Pending Sync Warning Banner */}
+      <StatStrip
+        items={[
+          {
+            label: translate(lang, 'overview.kpiQps'),
+            value: kpis.totalQps.toFixed(1),
+            unit: 'qps',
+            sub: `${translate(lang, 'overview.kpiQpsSub')} · ${kpis.avgLatencyMs.toFixed(2)} ms`,
+          },
+          {
+            label: translate(lang, 'overview.kpiCacheHit'),
+            value: `${kpis.avgL1Pct.toFixed(1)}%`,
+            unit: `L1 · ${kpis.avgUbPct.toFixed(1)}% Unbound`,
+            sub: translate(lang, 'overview.kpiCacheHitSub'),
+          },
+          {
+            label: translate(lang, 'overview.kpiBlocked'),
+            value: kpis.blockedTotal.toLocaleString(),
+            sub: `${translate(lang, 'overview.kpiBlockedSub')} · ${kpis.maxRpzDomains.toLocaleString()} RPZ`,
+          },
+          {
+            label: translate(lang, 'overview.kpiNodes'),
+            value: overview ? `${overview.online_nodes} / ${overview.total_nodes}` : '-',
+            tone: overview && (overview.online_nodes < overview.total_nodes || kpis.pendingCount > 0) ? 'warn' : 'default',
+            sub: (
+              <span>
+                <span style={{ color: kpis.pendingCount > 0 ? 'var(--warn)' : 'var(--ok)' }}>
+                  {kpis.pendingCount} {translate(lang, 'shell.pendingSync')}
+                </span>
+                {' · '}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('alert-rules')}
+                  className="cursor-pointer hover:underline"
+                  style={{ color: firingAlertsCount > 0 ? 'var(--danger)' : 'var(--accent-text)' }}
+                >
+                  {firingAlertsCount} {translate(lang, 'shell.alerts')}
+                </button>
+              </span>
+            ),
+          },
+        ]}
+      />
+
       {kpis.pendingCount > 0 && (
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 rounded-[18px] border px-6 py-4 text-[13px]"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'color-mix(in srgb, var(--warn) 38%, transparent)',
-            color: 'var(--warn)',
-          }}
+        <Notice
+          tone="warn"
+          title={`${translate(lang, 'overview.pendingBannerTitle')} (${kpis.pendingCount})`}
+          action={<HelpTip lang={lang} text={translate(lang, 'help.pendingSync')} align="right" />}
         >
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <div className="space-y-0.5">
-              <div className="font-semibold">
-                {translate(lang, 'overview.pendingBannerTitle')} ({kpis.pendingCount})
-              </div>
-              <div className="text-[13px] font-normal" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'overview.pendingBannerDesc')}
-              </div>
-            </div>
-          </div>
-          <HelpTip lang={lang} text={translate(lang, 'help.pendingSync')} align="right" />
-        </div>
+          {translate(lang, 'overview.pendingBannerDesc')}
+        </Notice>
       )}
 
-      {/* Feedback Banners */}
-      {syncAllRes && (() => {
-        const failedSynced = syncAllRes.synced.filter((s) => s.status === 'failed');
-        const okSyncedCount = syncAllRes.synced.length - failedSynced.length;
-        const hasFailures = failedSynced.length > 0;
-        return (
-          <div
-            className="flex flex-wrap items-start justify-between gap-3 rounded-[18px] border px-6 py-4 text-[13px] tabular-nums"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: hasFailures
-                ? 'color-mix(in srgb, var(--warn) 38%, transparent)'
-                : 'color-mix(in srgb, var(--ok) 35%, transparent)',
-              color: hasFailures ? 'var(--warn)' : 'var(--ok)',
-            }}
-          >
-            <div className="space-y-1">
-              <div>
-                {translate(lang, 'overview.syncAllSuccess')} (v{syncAllRes.target_version}):{' '}
-                {translate(lang, 'overview.syncedLabel')}={okSyncedCount},{' '}
-                {translate(lang, 'overview.failedLabel')}={failedSynced.length},{' '}
-                {translate(lang, 'overview.skippedLabel')}={syncAllRes.skipped.length},{' '}
-                {translate(lang, 'overview.unreachableLabel')}={syncAllRes.unreachable.length}
-              </div>
-              {failedSynced.length > 0 && (
-                <div className="text-[12px]" style={{ color: 'var(--danger)' }}>
-                  {failedSynced.map((f) => `${f.node_id}: ${f.error || 'failed'}`).join(' · ')}
-                </div>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => setSyncAllRes(null)}
-              aria-label={translate(lang, 'common.close')}
-              className="apple-pressable rounded-full p-1 cursor-pointer"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              <X className="h-4 w-4" />
-            </button>
+      {syncAllRes && (
+        <Notice
+          tone={syncAllFailed.length > 0 ? 'warn' : 'ok'}
+          onDismiss={() => setSyncAllRes(null)}
+          dismissLabel={translate(lang, 'common.close')}
+        >
+          <div className="tabular-nums">
+            {translate(lang, 'overview.syncAllSuccess')} (v{syncAllRes.target_version}):{' '}
+            {translate(lang, 'overview.syncedLabel')}={syncAllRes.synced.length - syncAllFailed.length},{' '}
+            {translate(lang, 'overview.failedLabel')}={syncAllFailed.length},{' '}
+            {translate(lang, 'overview.skippedLabel')}={syncAllRes.skipped.length},{' '}
+            {translate(lang, 'overview.unreachableLabel')}={syncAllRes.unreachable.length}
           </div>
-        );
-      })()}
+          {syncAllFailed.length > 0 && (
+            <div className="mt-1 text-label" style={{ color: 'var(--danger)' }}>
+              {syncAllFailed.map((f) => `${f.node_id}: ${f.error || 'failed'}`).join(' · ')}
+            </div>
+          )}
+        </Notice>
+      )}
 
       {nodeSyncMsg && (
-        <div
-          className="flex items-center justify-between gap-3 rounded-[18px] border px-6 py-4 text-[13px] font-mono-tabular"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'color-mix(in srgb, var(--ok) 35%, transparent)',
-            color: 'var(--ok)',
-          }}
-        >
-          <span>
+        <Notice tone="ok" onDismiss={() => setNodeSyncMsg(null)} dismissLabel={translate(lang, 'common.close')}>
+          <span className="font-mono-tabular">
             {nodeSyncMsg.node_id}: {nodeSyncMsg.status} → v{nodeSyncMsg.applied_version} (RPZ{' '}
             {nodeSyncMsg.rpz_domain_count.toLocaleString()} domains, {nodeSyncMsg.reload_ms} ms)
           </span>
-          <button
-            type="button"
-            onClick={() => setNodeSyncMsg(null)}
-            aria-label={translate(lang, 'common.close')}
-            className="apple-pressable rounded-full p-1 cursor-pointer"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+        </Notice>
       )}
 
       {(syncAllErr || nodeSyncErr) && (
-        <div
-          className="flex items-center justify-between gap-3 rounded-[18px] border px-6 py-4 text-[13px] font-mono-tabular"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
-            color: 'var(--danger)',
+        <Notice
+          tone="danger"
+          onDismiss={() => {
+            setSyncAllErr(null);
+            setNodeSyncErr(null);
           }}
+          dismissLabel={translate(lang, 'common.close')}
         >
-          <span>{syncAllErr || nodeSyncErr}</span>
-          <button
-            type="button"
-            onClick={() => {
-              setSyncAllErr(null);
-              setNodeSyncErr(null);
-            }}
-            aria-label={translate(lang, 'common.close')}
-            className="apple-pressable rounded-full p-1 cursor-pointer"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+          <span className="font-mono-tabular">{syncAllErr || nodeSyncErr}</span>
+        </Notice>
       )}
 
-      {/* ECharts Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <MetricsChart
           lang={lang}
           theme={theme}
@@ -619,185 +603,37 @@ export function ClusterOverview({
         />
       </div>
 
-      {/* Cluster Nodes Table */}
-      <section
-        className="overflow-hidden rounded-[18px] border"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        <div
-          className="flex flex-wrap items-center justify-between gap-2 border-b px-6 py-4"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
-        >
-          <span className="text-[17px] font-semibold tracking-[-0.02em]">
-            {translate(lang, 'overview.nodesTableTitle')}
-          </span>
-          <span className="text-[12.5px] font-normal tabular-nums" style={{ color: 'var(--text-muted)' }}>
+      <Panel
+        flush
+        title={translate(lang, 'overview.nodesTableTitle')}
+        actions={
+          <span className="text-label tabular-nums" style={{ color: 'var(--text-muted)' }}>
             {overview
               ? `${overview.online_nodes}/${overview.total_nodes} ${translate(lang, 'shell.online')}`
               : translate(lang, 'common.loading')}
           </span>
-        </div>
+        }
+      >
+        <DataTable
+          caption={translate(lang, 'overview.nodesTableTitle')}
+          columns={nodeColumns}
+          rows={nodeRows}
+          rowKey={(row) => `${row.kind}:${row.node.node_id}`}
+          loading={!overview}
+          loadingLabel={translate(lang, 'common.loading')}
+          empty={{
+            title: translate(lang, 'shell.noNodes'),
+            hint: translate(lang, 'overview.nodesEmptyHint'),
+            action: canMutate ? (
+              <Button variant="secondary" onClick={() => onNavigate('provision-node')}>
+                {translate(lang, 'nav.provisionNode')}
+              </Button>
+            ) : undefined,
+          }}
+        />
+      </Panel>
 
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-[13px]">
-            <thead>
-              <tr
-                className="border-b text-[11px] uppercase tracking-[0.02em]"
-                style={{
-                  backgroundColor: 'var(--bg-surface-2)',
-                  borderColor: 'var(--divider-soft)',
-                  color: 'var(--text-muted)',
-                }}
-              >
-                <th className="px-4 py-3 font-semibold">{translate(lang, 'overview.colNode')}</th>
-                <th className="px-3 py-3 font-semibold">{translate(lang, 'overview.colRole')}</th>
-                <th className="px-3 py-3 font-semibold">{translate(lang, 'overview.colAddr')}</th>
-                <th className="px-3 py-3 font-semibold">{translate(lang, 'overview.colStatus')}</th>
-                <th className="px-3 py-3 font-semibold text-right">{translate(lang, 'overview.colQps')}</th>
-                <th className="px-3 py-3 font-semibold text-right">{translate(lang, 'overview.colL1Hit')}</th>
-                <th className="px-3 py-3 font-semibold text-right">{translate(lang, 'overview.colBlocked')}</th>
-                <th className="px-3 py-3 font-semibold whitespace-nowrap">{translate(lang, 'overview.colPolicyVer')}</th>
-                <th className="px-3 py-3 font-semibold">{translate(lang, 'overview.colSyncStatus')}</th>
-                <th className="px-4 py-3 font-semibold text-right">{translate(lang, 'common.actions')}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y tabular-nums" style={{ borderColor: 'var(--divider-soft)' }}>
-              {(overview?.nodes ?? []).map((node) => {
-                const m = metricsByNode[node.node_id];
-                const latest = m?.latest?.metrics ?? (m?.raw.length ? m.raw[m.raw.length - 1] : undefined);
-                const estats = edgeStatsByNode[node.node_id];
-                const blocked = estats
-                  ? estats.counters.blocked_komdigi + estats.counters.blocked_custom
-                  : undefined;
-                const isPending = node.policy_sync_status === 'pending_sync';
-
-                return (
-                  <tr
-                    key={node.node_id}
-                    className="transition-colors hover:bg-[var(--bg-surface-hover)]"
-                    style={{ borderColor: 'var(--divider-soft)' }}
-                  >
-                    <td className="px-4 py-3.5 font-semibold whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => onNavigate('node-detail', node.node_id)}
-                        className="apple-pressable inline-flex items-center gap-2 text-left hover:underline cursor-pointer"
-                        style={{ color: 'var(--accent)' }}
-                      >
-                        <Server className="h-3.5 w-3.5 shrink-0" />
-                        <span>{node.name || node.node_id}</span>
-                      </button>
-                    </td>
-                    <td className="px-3 py-3.5 font-normal font-mono-tabular text-[12px] whitespace-nowrap">{node.role}</td>
-                    <td className="px-3 py-3.5 font-normal font-mono-tabular text-[12.5px] whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
-                      {node.advertise_addr}
-                    </td>
-                    <td className="px-3 py-3.5 whitespace-nowrap">
-                      <StatusBadge variant="ok" dot>
-                        {translate(lang, 'status.online')}
-                      </StatusBadge>
-                    </td>
-                    <td className="px-3 py-3.5 text-right font-normal whitespace-nowrap">
-                      {latest ? latest.qps.toFixed(1) : '-'}
-                    </td>
-                    <td className="px-3 py-3.5 text-right font-normal whitespace-nowrap">
-                      {latest ? `${(latest.l1_hit_ratio * 100).toFixed(1)}%` : '-'}
-                    </td>
-                    <td className="px-3 py-3.5 text-right font-normal whitespace-nowrap">
-                      {blocked !== undefined ? blocked.toLocaleString() : '-'}
-                    </td>
-                    <td className="px-3 py-3.5 font-normal whitespace-nowrap">
-                      v{node.applied_policy_version} / v{node.target_policy_version}
-                    </td>
-                    <td className="px-3 py-3.5 whitespace-nowrap">
-                      <StatusBadge variant={variantForStatus(node.policy_sync_status)} dot>
-                        {isPending
-                          ? translate(lang, 'status.pending_sync')
-                          : translate(lang, 'status.in_sync')}
-                      </StatusBadge>
-                    </td>
-                    <td className="px-4 py-3.5 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void openDiffModal(node.node_id)}
-                          className="apple-pressable inline-flex items-center gap-1.5 rounded-[11px] border px-3 py-1.5 text-[12px] font-normal cursor-pointer"
-                          style={{
-                            backgroundColor: 'var(--bg-surface-2)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--text-secondary)',
-                          }}
-                        >
-                          <Eye className="h-3.5 w-3.5" />
-                          <span>{translate(lang, 'overview.viewDiff')}</span>
-                        </button>
-                        {canMutate && (
-                          <button
-                            type="button"
-                            disabled={syncingNodeId !== null}
-                            onClick={() => void handleSyncNode(node.node_id)}
-                            className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-normal disabled:opacity-50 cursor-pointer"
-                            style={
-                              isPending
-                                ? {
-                                    backgroundColor: 'var(--accent)',
-                                    color: 'var(--on-accent)',
-                                  }
-                                : {
-                                    backgroundColor: 'var(--bg-surface)',
-                                    border: '1px solid var(--accent)',
-                                    color: 'var(--accent)',
-                                  }
-                            }
-                          >
-                            <Play className="h-3 w-3" />
-                            <span>{translate(lang, 'shell.syncNow')}</span>
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-
-              {offlineNodes.map((u) => (
-                <tr key={u.node_id} style={{ borderColor: 'var(--divider-soft)' }}>
-                  <td className="px-5 py-3.5 font-semibold">
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('node-detail', u.node_id)}
-                      className="apple-pressable inline-flex items-center gap-2 text-left hover:underline cursor-pointer"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      <Server className="h-3.5 w-3.5 shrink-0" />
-                      <span>{u.name}</span>
-                    </button>
-                  </td>
-                  <td className="px-4 py-3.5 font-normal">{u.role}</td>
-                  <td className="px-4 py-3.5 font-normal" style={{ color: 'var(--text-secondary)' }}>
-                    {u.advertise_addr}
-                  </td>
-                  <td className="px-4 py-3.5">
-                    <StatusBadge variant="danger" dot>
-                      {translate(lang, 'status.offline')}
-                    </StatusBadge>
-                  </td>
-                  <td className="px-4 py-3.5 text-right">-</td>
-                  <td className="px-4 py-3.5 text-right">-</td>
-                  <td className="px-4 py-3.5 text-right">-</td>
-                  <td className="px-4 py-3.5">-</td>
-                  <td className="px-5 py-3.5 text-[12px] font-normal" style={{ color: 'var(--danger)' }} colSpan={2}>
-                    {u.error}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      {/* 4-Node Dig & Recent Audit */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
         <div className="xl:col-span-2">
           <DigPanel
             lang={lang}
@@ -807,234 +643,168 @@ export function ClusterOverview({
           />
         </div>
 
-        <section
-          className="overflow-hidden rounded-[18px] border flex flex-col"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          <div
-            className="flex items-center justify-between border-b px-6 py-4"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
-          >
-            <span className="text-[15px] font-semibold tracking-[-0.015em]">
-              {translate(lang, 'overview.auditTitle')}
-            </span>
+        <Panel
+          flush
+          title={translate(lang, 'overview.auditTitle')}
+          actions={
             <button
               type="button"
               onClick={() => onNavigate('users-audit')}
-              className="apple-pressable text-[13px] font-normal hover:underline cursor-pointer"
-              style={{ color: 'var(--accent)' }}
+              className="apple-pressable cursor-pointer text-label hover:underline"
+              style={{ color: 'var(--accent-text)' }}
             >
               {translate(lang, 'nav.usersAudit')}
             </button>
-          </div>
-          <div
-            className="flex-1 overflow-y-auto divide-y p-6 text-[12px] font-mono-tabular"
-            style={{ borderColor: 'var(--divider-soft)' }}
-          >
-            {auditLogs.length === 0 ? (
-              <div className="py-8 text-center font-normal" style={{ color: 'var(--text-muted)' }}>
-                {translate(lang, 'common.noData')}
-              </div>
-            ) : (
-              auditLogs.map((log) => (
-                <div key={log.id} className="py-3 first:pt-0 last:pb-0 space-y-1" style={{ borderColor: 'var(--divider-soft)' }}>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold truncate" style={{ color: 'var(--accent)' }}>
+          }
+        >
+          {auditLogs.length === 0 ? (
+            <EmptyState title={translate(lang, 'common.noData')} />
+          ) : (
+            <ul className="m-0 max-h-[360px] list-none divide-y overflow-y-auto p-0" style={{ borderColor: 'var(--divider-soft)' }}>
+              {auditLogs.map((log) => (
+                <li key={log.id} className="space-y-0.5 px-5 py-3 font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
+                  <div className="flex items-center justify-between gap-2 text-caption">
+                    <span className="truncate font-semibold" style={{ color: 'var(--accent-text)' }}>
                       {log.action}
                     </span>
-                    <span className="text-[11px] font-normal shrink-0" style={{ color: 'var(--text-muted)' }}>
+                    <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
                       {new Date(log.ts * 1000).toLocaleTimeString([], { hour12: false })}
                     </span>
                   </div>
-                  <div className="truncate text-[11px] font-normal" style={{ color: 'var(--text-secondary)' }}>
+                  <div className="truncate text-micro" style={{ color: 'var(--text-secondary)' }}>
                     {log.actor} · {log.node_id} · {log.target || '-'}
                   </div>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
       </div>
 
-      {/* Policy Diff Modal */}
       {diffModalNodeId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div
-            className="fixed inset-0 bg-black/40 backdrop-blur-sm"
-            onClick={() => setDiffModalNodeId(null)}
-          />
-          <div
-            role="dialog"
-            aria-label={translate(lang, 'overview.diffModalTitle')}
-            className="relative z-10 flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-[18px] border"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-          >
-            <div
-              className="flex items-center justify-between border-b px-6 py-4"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
-            >
-              <div className="flex items-center gap-2.5">
-                <span className="text-[17px] font-semibold tracking-[-0.02em]">
-                  {translate(lang, 'overview.diffModalTitle')}
-                </span>
-                <span className="text-[13px] font-normal font-mono-tabular" style={{ color: 'var(--accent)' }}>
-                  {diffModalNodeId}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDiffModalNodeId(null)}
-                aria-label={translate(lang, 'common.close')}
-                className="apple-pressable rounded-full p-1.5 hover:opacity-80 cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-6 space-y-5">
-              {diffLoading && (
-                <div className="text-[13px] font-normal font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
-                  {translate(lang, 'common.loading')}
-                </div>
-              )}
-
-              {diffErr && (
-                <div
-                  className="rounded-[11px] border px-4 py-3 text-[13px] font-normal font-mono-tabular"
-                  style={{
-                    backgroundColor: 'var(--danger-soft)',
-                    borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
-                    color: 'var(--danger)',
-                  }}
-                >
-                  {diffErr}
-                </div>
-              )}
-
-              {diffData && (
-                <>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div
-                      className="rounded-[11px] border p-3.5"
-                      style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
-                    >
-                      <div className="text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                        {translate(lang, 'overview.appliedVer')}
-                      </div>
-                      <div className="mt-1 font-display text-[19px] font-semibold tabular-nums">
-                        v{diffData.applied_version}
-                      </div>
-                    </div>
-                    <div
-                      className="rounded-[11px] border p-3.5"
-                      style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
-                    >
-                      <div className="text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                        {translate(lang, 'overview.targetVer')}
-                      </div>
-                      <div className="mt-1 font-display text-[19px] font-semibold tabular-nums">
-                        v{diffData.target_version}
-                      </div>
-                    </div>
-                    <div
-                      className="rounded-[11px] border p-3.5"
-                      style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
-                    >
-                      <div className="text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                        {translate(lang, 'overview.colSyncStatus')}
-                      </div>
-                      <div className="mt-1.5">
-                        <StatusBadge variant={variantForStatus(diffData.sync_status)} dot>
-                          {diffData.sync_status === 'pending_sync'
-                            ? translate(lang, 'status.pending_sync')
-                            : translate(lang, 'status.in_sync')}
-                        </StatusBadge>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="space-y-2.5">
-                    <div className="text-[14px] font-semibold">
-                      {translate(lang, 'overview.policiesCount')} ({diffData.policies.length})
-                    </div>
-                    {diffData.policies.map((pol) => {
-                      const isExpanded = expandedPolicyKey === pol.key;
-                      const isNewerThanApplied = pol.version > diffData.applied_version;
-                      return (
-                        <div
-                          key={pol.key}
-                          className="overflow-hidden rounded-[11px] border"
-                          style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => setExpandedPolicyKey(isExpanded ? null : pol.key)}
-                            className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-[13px] font-mono-tabular cursor-pointer"
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="font-semibold truncate">{pol.key}</span>
-                              {isNewerThanApplied ? (
-                                <StatusBadge variant="warn">v{pol.version}</StatusBadge>
-                              ) : (
-                                <StatusBadge variant="neutral">v{pol.version}</StatusBadge>
-                              )}
-                            </div>
-                            <span className="text-[11px] font-normal shrink-0" style={{ color: 'var(--text-muted)' }}>
-                              {pol.updated_by || '-'}
-                            </span>
-                          </button>
-                          {isExpanded && (
-                            <pre
-                              className="m-0 max-h-56 overflow-auto border-t p-3.5 text-[12px] font-mono-tabular"
-                              style={{
-                                backgroundColor: 'var(--bg-inset)',
-                                borderColor: 'var(--divider-soft)',
-                                color: 'var(--text-secondary)',
-                              }}
-                            >
-                              {formatJsonPretty(pol.payload_json)}
-                            </pre>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div
-              className="flex items-center justify-end gap-3 border-t px-6 py-4"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
-            >
-              <button
-                type="button"
-                onClick={() => setDiffModalNodeId(null)}
-                className="apple-pressable rounded-[11px] border px-4 py-2 text-[14px] font-normal cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--bg-surface-2)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
+        <Modal
+          size="lg"
+          title={
+            <span className="inline-flex items-baseline gap-2.5">
+              {translate(lang, 'overview.diffModalTitle')}
+              <span className="font-mono-tabular text-label font-normal" style={{ color: 'var(--accent-text)' }}>
+                {diffModalNodeId}
+              </span>
+            </span>
+          }
+          closeLabel={translate(lang, 'common.close')}
+          onClose={() => setDiffModalNodeId(null)}
+          footer={
+            <>
+              <Button variant="quiet" onClick={() => setDiffModalNodeId(null)}>
                 {translate(lang, 'common.close')}
-              </button>
+              </Button>
               {canMutate && (
-                <button
-                  type="button"
+                <Button
+                  icon={Play}
                   disabled={syncingNodeId !== null}
+                  loading={syncingNodeId === diffModalNodeId}
                   onClick={() => void handleSyncNode(diffModalNodeId)}
-                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
                 >
-                  <Play className="h-3.5 w-3.5" />
-                  <span>{translate(lang, 'shell.syncNow')}</span>
-                </button>
+                  {translate(lang, 'shell.syncNow')}
+                </Button>
               )}
+            </>
+          }
+        >
+          {diffLoading && (
+            <div className="text-label font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
+              {translate(lang, 'common.loading')}
             </div>
-          </div>
-        </div>
+          )}
+
+          {diffErr && (
+            <Notice tone="danger">
+              <span className="font-mono-tabular">{diffErr}</span>
+            </Notice>
+          )}
+
+          {diffData && (
+            <>
+              <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {[
+                  { label: translate(lang, 'overview.appliedVer'), value: `v${diffData.applied_version}` },
+                  { label: translate(lang, 'overview.targetVer'), value: `v${diffData.target_version}` },
+                ].map((cell) => (
+                  <div
+                    key={cell.label}
+                    className="rounded-ctl border p-3.5"
+                    style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+                  >
+                    <dt className="text-caption" style={{ color: 'var(--text-muted)' }}>
+                      {cell.label}
+                    </dt>
+                    <dd className="m-0 mt-1 font-display text-title font-semibold tabular-nums">{cell.value}</dd>
+                  </div>
+                ))}
+                <div
+                  className="rounded-ctl border p-3.5"
+                  style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+                >
+                  <dt className="text-caption" style={{ color: 'var(--text-muted)' }}>
+                    {translate(lang, 'overview.colSyncStatus')}
+                  </dt>
+                  <dd className="m-0 mt-1.5">
+                    <StatusBadge variant={variantForStatus(diffData.sync_status)} dot>
+                      {diffData.sync_status === 'pending_sync'
+                        ? translate(lang, 'status.pending_sync')
+                        : translate(lang, 'status.in_sync')}
+                    </StatusBadge>
+                  </dd>
+                </div>
+              </dl>
+
+              <div className="space-y-2.5">
+                <div className="text-body font-semibold">
+                  {translate(lang, 'overview.policiesCount')} ({diffData.policies.length})
+                </div>
+                {diffData.policies.map((pol) => {
+                  const isExpanded = expandedPolicyKey === pol.key;
+                  const isNewerThanApplied = pol.version > diffData.applied_version;
+                  return (
+                    <div
+                      key={pol.key}
+                      className="overflow-hidden rounded-ctl border"
+                      style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        onClick={() => setExpandedPolicyKey(isExpanded ? null : pol.key)}
+                        className="flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-2.5 text-left font-mono-tabular text-label"
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span className="truncate font-semibold">{pol.key}</span>
+                          <StatusBadge variant={isNewerThanApplied ? 'warn' : 'neutral'}>v{pol.version}</StatusBadge>
+                        </span>
+                        <span className="shrink-0 text-micro" style={{ color: 'var(--text-muted)' }}>
+                          {pol.updated_by || '-'}
+                        </span>
+                      </button>
+                      {isExpanded && (
+                        <pre
+                          className="m-0 max-h-56 overflow-auto border-t p-3.5 font-mono-tabular text-caption"
+                          style={{
+                            backgroundColor: 'var(--bg-inset)',
+                            borderColor: 'var(--divider-soft)',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          {formatJsonPretty(pol.payload_json)}
+                        </pre>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </Modal>
       )}
     </div>
   );

@@ -1,19 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  FileUp,
-  ListFilter,
-  Plus,
-  RefreshCw,
-  Save,
-  Search,
-  ShieldAlert,
-  Sparkles,
-  Trash2,
-  Upload,
-  X,
-} from 'lucide-react';
+import { CheckCircle2, FileUp, Plus, RefreshCw, Save, Search, Sparkles, Trash2, Upload } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang, type RouteId } from '../lib/i18n';
 import {
@@ -43,6 +29,16 @@ import type {
 import { HelpTip } from '../components/HelpTip';
 import { PendingSyncNotice } from '../components/PendingSyncNotice';
 import { StatusBadge } from '../components/StatusBadge';
+import { Button } from '../components/ui/Button';
+import { DataTable, type Column } from '../components/ui/DataTable';
+import { Field, Select, TextArea, TextInput } from '../components/ui/Field';
+import { IconButton } from '../components/ui/IconButton';
+import { Modal } from '../components/ui/Modal';
+import { Notice } from '../components/ui/Notice';
+import { PageHeader } from '../components/ui/PageHeader';
+import { Panel } from '../components/ui/Panel';
+import { Segmented } from '../components/ui/Segmented';
+import { StatStrip } from '../components/ui/StatStrip';
 
 type KomdigiTab = 'config' | 'blocklist' | 'whitelist' | 'overrides';
 type ActionKind = 'default' | 'block_page_redirect' | 'nx_domain' | 'no_data' | 'cname';
@@ -575,75 +571,206 @@ export function KomdigiBlocklist({
     return localOverrides.filter((o) => o.name.toLowerCase().includes(q));
   }, [localOverrides, ovFilter]);
 
-  const tabs: Array<{ id: KomdigiTab; labelKey: Parameters<typeof translate>[1]; count?: number }> = [
-    { id: 'config', labelKey: 'komdigi.tabConfig' },
-    { id: 'blocklist', labelKey: 'komdigi.tabBlocklist', count: customBlocklist.length },
-    { id: 'whitelist', labelKey: 'komdigi.tabWhitelist', count: whitelist.length },
-    { id: 'overrides', labelKey: 'komdigi.tabOverrides', count: localOverrides.length },
+  const tabOptions: Array<{ value: KomdigiTab; label: string }> = [
+    { value: 'config', label: translate(lang, 'komdigi.tabConfig') },
+    { value: 'blocklist', label: `${translate(lang, 'komdigi.tabBlocklist')} (${customBlocklist.length})` },
+    { value: 'whitelist', label: `${translate(lang, 'komdigi.tabWhitelist')} (${whitelist.length})` },
+    { value: 'overrides', label: `${translate(lang, 'komdigi.tabOverrides')} (${localOverrides.length})` },
   ];
 
-  const inputClass =
-    'w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none transition-colors';
-  const inputStyle = {
-    backgroundColor: 'var(--bg-inset)',
-    borderColor: 'var(--border)',
-    color: 'var(--text-primary)',
+  const stateList = onlineNodes.map((n) => komdigiStates[n.node_id]).filter((st): st is KomdigiSyncState => Boolean(st));
+  const richest = stateList.reduce<KomdigiSyncState | null>((best, st) => (!best || st.domain_count > best.domain_count ? st : best), null);
+  const latestSync = stateList.reduce<KomdigiSyncState | null>((best, st) => (!best || st.last_sync_at > best.last_sync_at ? st : best), null);
+  const nodesWithError = onlineNodes.filter((n) => komdigiStates[n.node_id]?.last_error || komdigiStateErrors[n.node_id]).length;
+
+  const actionOptions = (
+    <>
+      <option value="default">{translate(lang, 'komdigi.actionDefault')}</option>
+      <option value="block_page_redirect">{translate(lang, 'komdigi.actionRedirect')}</option>
+      <option value="nx_domain">{translate(lang, 'komdigi.actionNxdomain')}</option>
+      <option value="no_data">{translate(lang, 'komdigi.actionNodata')}</option>
+      <option value="cname">{translate(lang, 'komdigi.actionCname')}</option>
+    </>
+  );
+
+  const versionTag = (key: string) => {
+    const meta = policyMeta(key);
+    if (!meta) return null;
+    return (
+      <span className="font-mono-tabular text-caption" style={{ color: 'var(--text-muted)' }}>
+        v{meta.version}
+        {meta.updated_by && meta.updated_by.length <= 32 ? ` · ${meta.updated_by}` : ''}
+      </span>
+    );
   };
 
-  return (
-    <div className="space-y-6">
-      {/* Editorial Header on Canvas */}
-      <header className="flex flex-wrap items-end justify-between gap-4 pt-1">
-        <div className="min-w-0 space-y-1.5">
-          <div className="flex items-center gap-2.5">
-            <ShieldAlert className="h-5 w-5 shrink-0" style={{ color: 'var(--accent)' }} />
-            <h1 className="font-display m-0 text-[28px] sm:text-[34px] font-semibold tracking-[-0.022em] leading-[1.12]">
-              {translate(lang, 'komdigi.title')}
-            </h1>
-            <HelpTip lang={lang} text={translate(lang, 'komdigi.helpConfig')} />
+  const saveButton = (key: string, payload: unknown) =>
+    canMutate ? (
+      <Button icon={Save} size="sm" loading={savingKey === key} disabled={savingKey !== null} onClick={() => void savePolicy(key, payload)}>
+        {savingKey === key ? translate(lang, 'policy.saving') : translate(lang, 'policy.saveMarksPending')}
+      </Button>
+    ) : null;
+
+  const syncColumns: Column<(typeof onlineNodes)[number]>[] = [
+    {
+      key: 'node',
+      header: translate(lang, 'komdigi.colNode'),
+      render: (n) => (
+        <div>
+          <div className="font-semibold">{n.name}</div>
+          <div className="text-caption" style={{ color: 'var(--text-muted)' }}>
+            {n.role}
           </div>
-          <p className="m-0 max-w-2xl text-[14px] leading-[1.47]" style={{ color: 'var(--text-muted)' }}>
-            {lang === 'id'
-              ? 'Sinkronisasi TrustPositif Komdigi RPZ, blocklist kustom, whitelist global, dan local DNS override.'
-              : 'TrustPositif Komdigi RPZ sync, custom blocklists, global whitelist, and local DNS overrides.'}
-          </p>
         </div>
+      ),
+    },
+    { key: 'serial', header: translate(lang, 'komdigi.colSerial'), mono: true, render: (n) => komdigiStates[n.node_id]?.soa_serial ?? '-' },
+    {
+      key: 'domains',
+      header: translate(lang, 'komdigi.colDomains'),
+      align: 'right',
+      render: (n) => {
+        const st = komdigiStates[n.node_id];
+        return st ? st.domain_count.toLocaleString() : '-';
+      },
+    },
+    { key: 'mode', header: translate(lang, 'komdigi.colMode'), mono: true, render: (n) => komdigiStates[n.node_id]?.last_sync_mode || '-' },
+    {
+      key: 'last',
+      header: translate(lang, 'komdigi.colLastSync'),
+      mono: true,
+      render: (n) => {
+        const st = komdigiStates[n.node_id];
+        return st ? formatTs(st.last_sync_at) : '-';
+      },
+    },
+    {
+      key: 'error',
+      header: translate(lang, 'komdigi.colError'),
+      wrap: true,
+      render: (n) => {
+        const err = komdigiStateErrors[n.node_id] || komdigiStates[n.node_id]?.last_error;
+        return (
+          <span className="font-mono-tabular text-caption" style={{ color: err ? 'var(--danger)' : 'var(--text-muted)' }}>
+            {err || '-'}
+          </span>
+        );
+      },
+    },
+  ];
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {!canMutate && (
-            <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              void loadPolicies();
-              void loadNodeKomdigiStates();
-            }}
-            className="apple-pressable inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[14px] font-normal hover:opacity-85 cursor-pointer"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} style={{ color: 'var(--accent)' }} />
-            <span>{translate(lang, 'shell.refresh')}</span>
-          </button>
-        </div>
-      </header>
+  const blockColumns: Column<CustomBlockRuleSpec>[] = [
+    { key: 'domain', header: 'Domain', mono: true, render: (rule) => <span className="font-semibold">{rule.domain}</span> },
+    {
+      key: 'action',
+      header: translate(lang, 'komdigi.ruleAction'),
+      render: (rule) => (
+        <StatusBadge variant={rule.action ? 'warn' : 'neutral'}>
+          {formatBlockAction(rule.action, translate(lang, 'komdigi.actionDefault'))}
+        </StatusBadge>
+      ),
+    },
+    ...(canMutate
+      ? [
+          {
+            key: 'actions',
+            header: translate(lang, 'common.actions'),
+            align: 'right' as const,
+            render: (rule: CustomBlockRuleSpec) => (
+              <IconButton
+                icon={Trash2}
+                label={`${translate(lang, 'common.delete')} ${rule.domain}`}
+                onClick={() => setCustomBlocklist((prev) => prev.filter((x) => x.domain !== rule.domain))}
+              />
+            ),
+          },
+        ]
+      : []),
+  ];
 
-      {!canMutate && (
-        <div
-          className="rounded-[18px] border px-6 py-4 text-[14px]"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border)',
-            color: 'var(--text-secondary)',
-          }}
-        >
-          {translate(lang, 'policy.viewerBanner')}
-        </div>
-      )}
+  const whitelistColumns: Column<string>[] = [
+    { key: 'domain', header: 'Domain', mono: true, render: (dom) => dom },
+    ...(canMutate
+      ? [
+          {
+            key: 'actions',
+            header: translate(lang, 'common.actions'),
+            align: 'right' as const,
+            render: (dom: string) => (
+              <IconButton
+                icon={Trash2}
+                label={`${translate(lang, 'common.delete')} ${dom}`}
+                onClick={() => setWhitelist((prev) => prev.filter((x) => x !== dom))}
+              />
+            ),
+          },
+        ]
+      : []),
+  ];
+
+  const overrideColumns: Column<LocalOverrideSpec>[] = [
+    { key: 'name', header: 'Name', mono: true, render: (ov) => <span className="font-semibold">{ov.name}</span> },
+    { key: 'ttl', header: 'TTL', mono: true, align: 'right', render: (ov) => ov.ttl },
+    { key: 'a', header: 'A', mono: true, wrap: true, render: (ov) => ov.a.join(', ') || '-' },
+    { key: 'aaaa', header: 'AAAA', mono: true, wrap: true, render: (ov) => ov.aaaa.join(', ') || '-' },
+    { key: 'cname', header: 'CNAME', mono: true, wrap: true, render: (ov) => ov.cname || '-' },
+    { key: 'txt', header: 'TXT', mono: true, wrap: true, render: (ov) => (ov.txt.length ? ov.txt.join(' | ') : '-') },
+    ...(canMutate
+      ? [
+          {
+            key: 'actions',
+            header: translate(lang, 'common.actions'),
+            align: 'right' as const,
+            render: (ov: LocalOverrideSpec) => {
+              const origIdx = localOverrides.indexOf(ov);
+              return (
+                <div className="inline-flex items-center gap-2">
+                  <Button variant="quiet" size="sm" onClick={() => handleEditOverride(origIdx)}>
+                    {translate(lang, 'subnets.editBtn')}
+                  </Button>
+                  <IconButton
+                    icon={Trash2}
+                    label={`${translate(lang, 'common.delete')} ${ov.name}`}
+                    onClick={() => {
+                      if (editingOvIndex === origIdx) {
+                        resetOverrideForm();
+                      } else if (editingOvIndex !== null && origIdx < editingOvIndex) {
+                        setEditingOvIndex(editingOvIndex - 1);
+                      }
+                      setLocalOverrides((prev) => prev.filter((_, i) => i !== origIdx));
+                    }}
+                  />
+                </div>
+              );
+            },
+          },
+        ]
+      : []),
+  ];
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        description={translate(lang, 'komdigi.pageDesc')}
+        actions={
+          <>
+            {!canMutate && <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>}
+            <Button
+              variant="secondary"
+              icon={RefreshCw}
+              loading={loading}
+              onClick={() => {
+                void loadPolicies();
+                void loadNodeKomdigiStates();
+              }}
+            >
+              {translate(lang, 'shell.refresh')}
+            </Button>
+          </>
+        }
+      />
+
+      {!canMutate && <Notice tone="info">{translate(lang, 'policy.viewerBanner')}</Notice>}
 
       <PendingSyncNotice
         lang={lang}
@@ -657,1187 +784,526 @@ export function KomdigiBlocklist({
       />
 
       {loadError && (
-        <div
-          className="flex items-center gap-2.5 rounded-[18px] border px-6 py-4 text-[14px] font-mono-tabular"
-          style={{
-            backgroundColor: 'var(--danger-soft)',
-            borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
-            color: 'var(--danger)',
-          }}
-        >
-          <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span>{loadError}</span>
-        </div>
+        <Notice tone="danger">
+          <span className="font-mono-tabular">{loadError}</span>
+        </Notice>
       )}
 
       {feedback && (
-        <div
-          className="flex items-center justify-between gap-3 rounded-[18px] border px-6 py-4 text-[14px] font-mono-tabular"
-          style={{
-            backgroundColor: feedback.kind === 'ok' ? 'var(--ok-soft)' : 'var(--danger-soft)',
-            borderColor:
-              feedback.kind === 'ok'
-                ? 'color-mix(in srgb, var(--ok) 30%, transparent)'
-                : 'color-mix(in srgb, var(--danger) 30%, transparent)',
-            color: feedback.kind === 'ok' ? 'var(--ok)' : 'var(--danger)',
-          }}
+        <Notice
+          tone={feedback.kind === 'ok' ? 'ok' : 'danger'}
+          onDismiss={() => setFeedback(null)}
+          dismissLabel={translate(lang, 'common.close')}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            {feedback.kind === 'ok' ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-            ) : (
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-            )}
-            <span className="break-words">{feedback.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="apple-pressable shrink-0 rounded-full p-1 cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+          <span className="font-mono-tabular">{feedback.text}</span>
+        </Notice>
       )}
 
-      {/* Apple Pill Segmented Control */}
-      <div className="flex flex-wrap items-center">
-        <div
-          className="inline-flex flex-wrap items-center gap-1 rounded-full border p-1"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          {tabs.map((t) => {
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                className="apple-pressable inline-flex items-center gap-2 rounded-full px-4 py-2 text-[14px] cursor-pointer"
-                style={{
-                  backgroundColor: active ? 'var(--accent)' : 'transparent',
-                  color: active ? 'var(--on-accent)' : 'var(--text-secondary)',
-                  fontWeight: active ? 600 : 400,
-                }}
-              >
-                <span>{translate(lang, t.labelKey)}</span>
-                {t.count !== undefined && (
-                  <span
-                    className="rounded-full px-2 py-0.5 text-[11px] font-mono-tabular leading-none"
-                    style={{
-                      backgroundColor: active ? 'rgba(255, 255, 255, 0.22)' : 'var(--bg-surface-2)',
-                      color: active ? 'var(--on-accent)' : 'var(--text-muted)',
-                    }}
-                  >
-                    {t.count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <StatStrip
+        items={[
+          {
+            label: translate(lang, 'komdigi.statRpzDomains'),
+            value: richest ? richest.domain_count.toLocaleString() : '-',
+            sub: richest ? `${komdigiCfg.zone} · ${translate(lang, 'komdigi.colSerial')} ${richest.soa_serial}` : komdigiCfg.zone,
+          },
+          {
+            label: translate(lang, 'komdigi.statLastSync'),
+            value: latestSync && latestSync.last_sync_at ? new Date(latestSync.last_sync_at * 1000).toLocaleTimeString([], { hour12: false }) : translate(lang, 'komdigi.statNever'),
+            sub: latestSync && latestSync.last_sync_at ? `${new Date(latestSync.last_sync_at * 1000).toLocaleDateString()} · ${latestSync.last_sync_mode || '-'}` : undefined,
+          },
+          {
+            label: translate(lang, 'komdigi.statSyncErrors'),
+            value: nodesWithError,
+            tone: nodesWithError > 0 ? 'danger' : 'ok',
+            sub: `${stateList.length}/${onlineNodes.length} ${translate(lang, 'komdigi.statNodesReporting')}`,
+          },
+          {
+            label: translate(lang, 'komdigi.statRules'),
+            value: customBlocklist.length.toLocaleString(),
+            sub: `${translate(lang, 'komdigi.tabWhitelist')}: ${whitelist.length} · ${translate(lang, 'komdigi.tabOverrides')}: ${localOverrides.length}`,
+          },
+        ]}
+      />
 
-      {/* Tab 1: Komdigi RPZ & Sync */}
+      <Segmented ariaLabel={translate(lang, 'komdigi.title')} options={tabOptions} value={tab} onChange={setTab} />
+
       {tab === 'config' && (
-        <div className="space-y-6">
-          <form
-            onSubmit={(e) => void handleSaveKomdigiConfig(e)}
-            className="overflow-hidden rounded-[18px] border"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-          >
-            <div
-              className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
-              style={{ borderColor: 'var(--divider-soft)' }}
+        <>
+          <form onSubmit={(e) => void handleSaveKomdigiConfig(e)}>
+            <Panel
+              title="komdigi_config"
+              description={versionTag('komdigi_config')}
+              actions={
+                <>
+                  <HelpTip lang={lang} text={translate(lang, 'komdigi.helpConfig')} align="right" />
+                  {canMutate && (
+                    <Button variant="secondary" size="sm" icon={Sparkles} onClick={handleApplyOfficialPreset}>
+                      {translate(lang, 'komdigi.applyPreset')}
+                    </Button>
+                  )}
+                </>
+              }
             >
-              <div className="flex items-center gap-2.5">
-                <span className="text-[17px] font-semibold tracking-[-0.02em]">komdigi_config</span>
-                {policyMeta('komdigi_config') && (
-                  <span className="font-mono-tabular text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                    v{policyMeta('komdigi_config')?.version} · {policyMeta('komdigi_config')?.updated_by}
-                  </span>
+              <div className="space-y-5">
+                <label className="inline-flex cursor-pointer items-center gap-2.5 text-body">
+                  <input
+                    type="checkbox"
+                    disabled={!canMutate}
+                    checked={komdigiCfg.enabled}
+                    onChange={(e) => setKomdigiCfg((p) => ({ ...p, enabled: e.target.checked }))}
+                    className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
+                  />
+                  <span>{translate(lang, 'komdigi.enabled')}</span>
+                </label>
+
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                  <Field label={translate(lang, 'komdigi.zone')} htmlFor="kd-zone">
+                    <TextInput
+                      id="kd-zone"
+                      type="text"
+                      disabled={!canMutate}
+                      value={komdigiCfg.zone}
+                      onChange={(e) => setKomdigiCfg((p) => ({ ...p, zone: e.target.value }))}
+                    />
+                  </Field>
+                  <Field label={translate(lang, 'komdigi.pollInterval')} htmlFor="kd-poll">
+                    <TextInput
+                      id="kd-poll"
+                      type="number"
+                      min={10}
+                      disabled={!canMutate}
+                      value={komdigiCfg.poll_interval_seconds}
+                      onChange={(e) => setKomdigiCfg((p) => ({ ...p, poll_interval_seconds: Number(e.target.value) || 0 }))}
+                    />
+                  </Field>
+                  <Field label={translate(lang, 'komdigi.syncMode')} htmlFor="kd-mode">
+                    <Select
+                      id="kd-mode"
+                      disabled={!canMutate}
+                      value={komdigiCfg.mode}
+                      onChange={(e) =>
+                        setKomdigiCfg((p) => ({ ...p, mode: e.target.value === 'cluster_mirror' ? 'cluster_mirror' : 'direct_pull' }))
+                      }
+                    >
+                      <option value="direct_pull">{translate(lang, 'komdigi.modeDirect')}</option>
+                      <option value="cluster_mirror">{translate(lang, 'komdigi.modeMirror')}</option>
+                    </Select>
+                  </Field>
+                </div>
+
+                <Field label={translate(lang, 'komdigi.primaries')} htmlFor="kd-primaries" hint={translate(lang, 'komdigi.primariesHint')}>
+                  <TextArea
+                    id="kd-primaries"
+                    rows={2}
+                    disabled={!canMutate}
+                    value={primariesText}
+                    onChange={(e) => setPrimariesText(e.target.value)}
+                  />
+                </Field>
+
+                {canMutate && (
+                  <div className="flex justify-end border-t pt-4" style={{ borderColor: 'var(--divider-soft)' }}>
+                    <Button type="submit" icon={Save} loading={savingKey === 'komdigi_config'} disabled={savingKey !== null}>
+                      {savingKey === 'komdigi_config' ? translate(lang, 'policy.saving') : translate(lang, 'policy.saveMarksPending')}
+                    </Button>
+                  </div>
                 )}
               </div>
-              {canMutate && (
-                <button
-                  type="button"
-                  onClick={handleApplyOfficialPreset}
-                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-[14px] font-normal hover:opacity-85 cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--bg-surface)',
-                    borderColor: 'var(--accent)',
-                    color: 'var(--accent)',
-                  }}
-                >
-                  <Sparkles className="h-4 w-4" />
-                  <span>{translate(lang, 'komdigi.applyPreset')}</span>
-                </button>
-              )}
-            </div>
-
-            <div className="p-6 space-y-6">
-              <label className="inline-flex items-center gap-2.5 text-[14px] font-normal cursor-pointer">
-                <input
-                  type="checkbox"
-                  disabled={!canMutate}
-                  checked={komdigiCfg.enabled}
-                  onChange={(e) => setKomdigiCfg((p) => ({ ...p, enabled: e.target.checked }))}
-                  className="h-4 w-4 accent-[#0066cc] cursor-pointer"
-                />
-                <span>{translate(lang, 'komdigi.enabled')}</span>
-              </label>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-                <div>
-                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'komdigi.zone')}
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!canMutate}
-                    value={komdigiCfg.zone}
-                    onChange={(e) => setKomdigiCfg((p) => ({ ...p, zone: e.target.value }))}
-                    className={`${inputClass} h-[42px] truncate`}
-                    style={inputStyle}
-                  />
-                </div>
-
-                <div>
-                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'komdigi.pollInterval')}
-                  </label>
-                  <input
-                    type="number"
-                    min={10}
-                    disabled={!canMutate}
-                    value={komdigiCfg.poll_interval_seconds}
-                    onChange={(e) =>
-                      setKomdigiCfg((p) => ({
-                        ...p,
-                        poll_interval_seconds: Number(e.target.value) || 0,
-                      }))
-                    }
-                    className={`${inputClass} h-[42px] truncate`}
-                    style={inputStyle}
-                  />
-                </div>
-
-                <div>
-                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'komdigi.syncMode')}
-                  </label>
-                  <select
-                    disabled={!canMutate}
-                    value={komdigiCfg.mode}
-                    onChange={(e) =>
-                      setKomdigiCfg((p) => ({
-                        ...p,
-                        mode: e.target.value === 'cluster_mirror' ? 'cluster_mirror' : 'direct_pull',
-                      }))
-                    }
-                    className={`${inputClass} h-[42px] truncate`}
-                    style={inputStyle}
-                  >
-                    <option value="direct_pull">{translate(lang, 'komdigi.modeDirect')}</option>
-                    <option value="cluster_mirror">{translate(lang, 'komdigi.modeMirror')}</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'komdigi.primaries')}
-                </label>
-                <textarea
-                  rows={2}
-                  disabled={!canMutate}
-                  value={primariesText}
-                  onChange={(e) => setPrimariesText(e.target.value)}
-                  className={inputClass}
-                  style={inputStyle}
-                />
-                <div className="mt-1.5 text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                  {translate(lang, 'komdigi.primariesHint')}
-                </div>
-              </div>
-
-              {canMutate && (
-                <div
-                  className="flex justify-end border-t pt-5"
-                  style={{ borderColor: 'var(--divider-soft)' }}
-                >
-                  <button
-                    type="submit"
-                    disabled={savingKey !== null}
-                    className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-                    style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-                  >
-                    <Save className="h-4 w-4" />
-                    <span>
-                      {savingKey === 'komdigi_config'
-                        ? translate(lang, 'policy.saving')
-                        : translate(lang, 'policy.saveMarksPending')}
-                    </span>
-                  </button>
-                </div>
-              )}
-            </div>
+            </Panel>
           </form>
 
-          {/* Node Komdigi Sync Status & Manual Trigger */}
-          <div
-            className="overflow-hidden rounded-[18px] border"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-          >
-            <div
-              className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
-              style={{ borderColor: 'var(--divider-soft)' }}
-            >
-              <span className="text-[17px] font-semibold tracking-[-0.02em]">
-                {translate(lang, 'komdigi.syncStatusTitle')}
-              </span>
-              {canMutate && onlineNodes.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <select
-                    aria-label={translate(lang, 'komdigi.targetNode')}
-                    value={syncTargetNodeId}
-                    onChange={(e) => setSyncTargetNodeId(e.target.value)}
-                    className="rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none"
-                    style={inputStyle}
-                  >
-                    {onlineNodes.map((n) => (
-                      <option key={n.node_id} value={n.node_id}>
-                        {n.name} ({n.role})
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={syncingRpz || !syncTargetNodeId}
-                    onClick={() => void handleTriggerManualSync()}
-                    className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-                    style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-                  >
-                    <RefreshCw className={`h-4 w-4 ${syncingRpz ? 'animate-spin' : ''}`} />
-                    <span>
-                      {syncingRpz
-                        ? translate(lang, 'komdigi.syncingNode')
-                        : translate(lang, 'komdigi.triggerSync')}
-                    </span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="p-6">
-              <div
-                className="overflow-x-auto rounded-[18px] border"
-                style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
-              >
-                <table className="w-full border-collapse text-left text-[13px]">
-                  <thead>
-                    <tr
-                      className="border-b text-[11.5px] uppercase tracking-[0.04em]"
-                      style={{
-                        backgroundColor: 'var(--bg-surface-2)',
-                        borderColor: 'var(--divider-soft)',
-                        color: 'var(--text-muted)',
-                      }}
+          <Panel
+            flush
+            title={translate(lang, 'komdigi.syncStatusTitle')}
+            actions={
+              canMutate && onlineNodes.length > 0 ? (
+                <>
+                  <div className="w-[220px]">
+                    <Select
+                      aria-label={translate(lang, 'komdigi.targetNode')}
+                      value={syncTargetNodeId}
+                      onChange={(e) => setSyncTargetNodeId(e.target.value)}
                     >
-                      <th className="px-4 py-3 font-semibold">{translate(lang, 'komdigi.colNode')}</th>
-                      <th className="px-4 py-3 font-semibold">{translate(lang, 'komdigi.colSerial')}</th>
-                      <th className="px-4 py-3 font-semibold">{translate(lang, 'komdigi.colDomains')}</th>
-                      <th className="px-4 py-3 font-semibold">{translate(lang, 'komdigi.colMode')}</th>
-                      <th className="px-4 py-3 font-semibold">{translate(lang, 'komdigi.colLastSync')}</th>
-                      <th className="px-4 py-3 font-semibold">{translate(lang, 'komdigi.colError')}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
-                    {onlineNodes.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="px-4 py-8 text-center text-[14px]" style={{ color: 'var(--text-muted)' }}>
-                          {translate(lang, 'common.noData')}
-                        </td>
-                      </tr>
-                    ) : (
-                      onlineNodes.map((n) => {
-                        const st = komdigiStates[n.node_id];
-                        const stErr = komdigiStateErrors[n.node_id];
-                        return (
-                          <tr key={n.node_id} style={{ borderColor: 'var(--divider-soft)' }}>
-                            <td className="px-4 py-3 font-semibold">
-                              {n.name}{' '}
-                              <span className="text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                                ({n.role})
-                              </span>
-                            </td>
-                            <td className="px-4 py-3">{st ? st.soa_serial : '-'}</td>
-                            <td className="px-4 py-3">{st ? st.domain_count.toLocaleString() : '-'}</td>
-                            <td className="px-4 py-3">{st?.last_sync_mode || '-'}</td>
-                            <td className="px-4 py-3">{st ? formatTs(st.last_sync_at) : '-'}</td>
-                            <td
-                              className="px-4 py-3 text-[12px]"
-                              style={{ color: st?.last_error || stErr ? 'var(--danger)' : 'var(--text-muted)' }}
-                            >
-                              {stErr || st?.last_error || '-'}
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        </div>
+                      {onlineNodes.map((n) => (
+                        <option key={n.node_id} value={n.node_id}>
+                          {n.name} ({n.role})
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <Button icon={RefreshCw} loading={syncingRpz} disabled={!syncTargetNodeId} onClick={() => void handleTriggerManualSync()}>
+                    {syncingRpz ? translate(lang, 'komdigi.syncingNode') : translate(lang, 'komdigi.triggerSync')}
+                  </Button>
+                </>
+              ) : undefined
+            }
+          >
+            <DataTable
+              caption={translate(lang, 'komdigi.syncStatusTitle')}
+              columns={syncColumns}
+              rows={onlineNodes}
+              rowKey={(n) => n.node_id}
+              empty={{ title: translate(lang, 'komdigi.emptySync'), hint: translate(lang, 'komdigi.emptySyncHint') }}
+            />
+          </Panel>
+        </>
       )}
 
-      {/* Tab 2: Custom Blocklist */}
       {tab === 'blocklist' && (
-        <div
-          className="overflow-hidden rounded-[18px] border"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          <div
-            className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
-            style={{ borderColor: 'var(--divider-soft)' }}
-          >
-            <div className="flex items-center gap-2.5">
-              <span className="text-[17px] font-semibold tracking-[-0.02em]">
-                custom_blocklist ({customBlocklist.length})
-              </span>
-              {policyMeta('custom_blocklist') && (
-                <span className="font-mono-tabular text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                  v{policyMeta('custom_blocklist')?.version}
-                </span>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              {canMutate && (
-                <button
-                  type="button"
+        <Panel
+          flush
+          title={`custom_blocklist (${customBlocklist.length})`}
+          description={versionTag('custom_blocklist')}
+          actions={
+            canMutate ? (
+              <>
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  icon={FileUp}
                   onClick={() => {
                     setBulkError(null);
                     setBulkOpen(true);
                   }}
-                  className="apple-pressable inline-flex items-center gap-1.5 rounded-[11px] border px-3.5 py-2 text-[14px] font-normal hover:opacity-85 cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--bg-surface-2)',
-                    borderColor: 'var(--divider-soft)',
-                    color: 'var(--text-secondary)',
-                  }}
                 >
-                  <FileUp className="h-4 w-4" style={{ color: 'var(--accent)' }} />
-                  <span>{translate(lang, 'komdigi.bulkImportBtn')}</span>
-                </button>
-              )}
-              {canMutate && (
-                <button
-                  type="button"
-                  disabled={savingKey !== null}
-                  onClick={() => void savePolicy('custom_blocklist', customBlocklist)}
-                  className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-                >
-                  <Save className="h-4 w-4" />
-                  <span>
-                    {savingKey === 'custom_blocklist'
-                      ? translate(lang, 'policy.saving')
-                      : translate(lang, 'policy.saveMarksPending')}
-                  </span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="p-6 space-y-6">
-            {canMutate && (
-              <form
-                onSubmit={handleAddBlockRule}
-                className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-end rounded-[18px] border p-5"
-                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
-              >
-                <div className="md:col-span-5">
-                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'komdigi.addRuleDomain')}
-                  </label>
-                  <input
+                  {translate(lang, 'komdigi.bulkImportBtn')}
+                </Button>
+                {saveButton('custom_blocklist', customBlocklist)}
+              </>
+            ) : undefined
+          }
+        >
+          {canMutate && (
+            <form
+              onSubmit={handleAddBlockRule}
+              className="grid grid-cols-1 items-end gap-3 border-b px-5 py-4 md:grid-cols-12"
+              style={{ borderColor: 'var(--divider-soft)' }}
+            >
+              <div className="md:col-span-5">
+                <Field label={translate(lang, 'komdigi.addRuleDomain')} htmlFor="kd-new-domain">
+                  <TextInput
+                    id="kd-new-domain"
                     type="text"
                     value={newBlockDomain}
                     onChange={(e) => setNewBlockDomain(e.target.value)}
                     placeholder="evil.test / *.tracker.test"
-                    className={inputClass}
-                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                   />
-                </div>
-                <div className="md:col-span-3">
-                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'komdigi.ruleAction')}
-                  </label>
-                  <select
-                    value={newBlockKind}
-                    onChange={(e) => setNewBlockKind(e.target.value as ActionKind)}
-                    className={inputClass}
-                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                  >
-                    <option value="default">{translate(lang, 'komdigi.actionDefault')}</option>
-                    <option value="block_page_redirect">{translate(lang, 'komdigi.actionRedirect')}</option>
-                    <option value="nx_domain">{translate(lang, 'komdigi.actionNxdomain')}</option>
-                    <option value="no_data">{translate(lang, 'komdigi.actionNodata')}</option>
-                    <option value="cname">{translate(lang, 'komdigi.actionCname')}</option>
-                  </select>
-                </div>
-                <div className="md:col-span-2">
-                  {newBlockKind === 'cname' && (
-                    <>
-                      <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                        {translate(lang, 'komdigi.cnameTarget')}
-                      </label>
-                      <input
-                        type="text"
-                        value={newBlockCname}
-                        onChange={(e) => setNewBlockCname(e.target.value)}
-                        placeholder="safe.isp.net.id"
-                        className={inputClass}
-                        style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                      />
-                    </>
-                  )}
-                </div>
-                <div className="md:col-span-2">
-                  <button
-                    type="submit"
-                    className="apple-pressable inline-flex w-full items-center justify-center gap-1.5 rounded-full border px-4 py-2 text-[14px] font-normal cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--accent)',
-                      color: 'var(--accent)',
-                    }}
-                  >
-                    <Plus className="h-4 w-4" />
-                    <span>{translate(lang, 'komdigi.addRule')}</span>
-                  </button>
-                </div>
-              </form>
-            )}
-
-            <div className="relative">
-              <Search
-                className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4"
-                style={{ color: 'var(--text-muted)' }}
-              />
-              <input
-                type="text"
-                value={blockFilter}
-                onChange={(e) => setBlockFilter(e.target.value)}
-                placeholder={translate(lang, 'komdigi.searchDomain')}
-                className="h-11 w-full rounded-full border pl-10 pr-4 text-[14px] font-mono-tabular outline-none"
-                style={inputStyle}
-              />
-            </div>
-
-            <div
-              className="max-h-96 overflow-y-auto rounded-[18px] border"
-              style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
-            >
-              <table className="w-full border-collapse text-left text-[13px]">
-                <thead>
-                  <tr
-                    className="border-b text-[11.5px] uppercase tracking-[0.04em]"
-                    style={{
-                      backgroundColor: 'var(--bg-surface-2)',
-                      borderColor: 'var(--divider-soft)',
-                      color: 'var(--text-muted)',
-                    }}
-                  >
-                    <th className="px-4 py-3 font-semibold">Domain</th>
-                    <th className="px-4 py-3 font-semibold">{translate(lang, 'komdigi.ruleAction')}</th>
-                    {canMutate && (
-                      <th className="px-4 py-3 text-right font-semibold">{translate(lang, 'common.actions')}</th>
-                    )}
-                  </tr>
-                </thead>
-                <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
-                  {filteredBlocklist.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={canMutate ? 3 : 2}
-                        className="px-4 py-8 text-center text-[14px]"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        {translate(lang, 'common.noData')}
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredBlocklist.slice(0, 500).map((rule) => (
-                      <tr key={rule.domain} style={{ borderColor: 'var(--divider-soft)' }}>
-                        <td className="px-4 py-3 font-semibold">{rule.domain}</td>
-                        <td className="px-4 py-3">
-                          <StatusBadge variant={rule.action ? 'warn' : 'neutral'}>
-                            {formatBlockAction(rule.action, translate(lang, 'komdigi.actionDefault'))}
-                          </StatusBadge>
-                        </td>
-                        {canMutate && (
-                          <td className="px-4 py-3 text-right">
-                            <button
-                              type="button"
-                              aria-label={`${translate(lang, 'common.delete')} ${rule.domain}`}
-                              onClick={() =>
-                                setCustomBlocklist((prev) => prev.filter((x) => x.domain !== rule.domain))
-                              }
-                              className="apple-pressable inline-flex items-center gap-1 rounded-[11px] border px-2.5 py-1.5 text-[12px] hover:opacity-80 cursor-pointer"
-                              style={{
-                                backgroundColor: 'var(--bg-surface-2)',
-                                borderColor: 'var(--divider-soft)',
-                                color: 'var(--danger)',
-                              }}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </td>
-                        )}
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-            {filteredBlocklist.length > 500 && (
-              <div className="text-[12px] font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
-                Showing first 500 of {filteredBlocklist.length.toLocaleString()} matching entries.
+                </Field>
               </div>
-            )}
+              <div className="md:col-span-3">
+                <Field label={translate(lang, 'komdigi.ruleAction')} htmlFor="kd-new-kind">
+                  <Select id="kd-new-kind" value={newBlockKind} onChange={(e) => setNewBlockKind(e.target.value as ActionKind)}>
+                    {actionOptions}
+                  </Select>
+                </Field>
+              </div>
+              <div className="md:col-span-2">
+                {newBlockKind === 'cname' && (
+                  <Field label={translate(lang, 'komdigi.cnameTarget')} htmlFor="kd-new-cname">
+                    <TextInput
+                      id="kd-new-cname"
+                      type="text"
+                      value={newBlockCname}
+                      onChange={(e) => setNewBlockCname(e.target.value)}
+                      placeholder="safe.isp.net.id"
+                    />
+                  </Field>
+                )}
+              </div>
+              <div className="md:col-span-2">
+                <Button type="submit" variant="secondary" icon={Plus} fullWidth>
+                  {translate(lang, 'komdigi.addRule')}
+                </Button>
+              </div>
+            </form>
+          )}
+
+          <div className="border-b px-5 py-3" style={{ borderColor: 'var(--divider-soft)' }}>
+            <TextInput
+              type="text"
+              aria-label={translate(lang, 'komdigi.searchDomain')}
+              value={blockFilter}
+              onChange={(e) => setBlockFilter(e.target.value)}
+              placeholder={translate(lang, 'komdigi.searchDomain')}
+            />
           </div>
-        </div>
+
+          <div className="max-h-[28rem] overflow-y-auto">
+            <DataTable
+              caption="custom_blocklist"
+              columns={blockColumns}
+              rows={filteredBlocklist.slice(0, 500)}
+              rowKey={(rule) => rule.domain}
+              empty={{ title: translate(lang, 'komdigi.emptyBlocklist'), hint: translate(lang, 'komdigi.emptyBlocklistHint') }}
+            />
+          </div>
+          {filteredBlocklist.length > 500 && (
+            <div className="border-t px-5 py-3 text-caption tabular-nums" style={{ borderColor: 'var(--divider-soft)', color: 'var(--text-muted)' }}>
+              Showing first 500 of {filteredBlocklist.length.toLocaleString()} matching entries.
+            </div>
+          )}
+        </Panel>
       )}
 
-      {/* Tab 3: Global Whitelist */}
       {tab === 'whitelist' && (
-        <div
-          className="overflow-hidden rounded-[18px] border"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+        <Panel
+          flush
+          title={`whitelist (${whitelist.length})`}
+          description={versionTag('whitelist')}
+          actions={
+            <>
+              <HelpTip lang={lang} text={translate(lang, 'komdigi.helpWhitelist')} align="right" />
+              {saveButton('whitelist', whitelist)}
+            </>
+          }
         >
-          <div
-            className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
-            style={{ borderColor: 'var(--divider-soft)' }}
-          >
-            <div className="flex items-center gap-2.5">
-              <span className="text-[17px] font-semibold tracking-[-0.02em]">
-                whitelist ({whitelist.length})
-              </span>
-              <HelpTip lang={lang} text={translate(lang, 'komdigi.helpWhitelist')} />
-              {policyMeta('whitelist') && (
-                <span className="font-mono-tabular text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                  v{policyMeta('whitelist')?.version}
-                </span>
-              )}
-            </div>
-            {canMutate && (
-              <button
-                type="button"
-                disabled={savingKey !== null}
-                onClick={() => void savePolicy('whitelist', whitelist)}
-                className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-              >
-                <Save className="h-4 w-4" />
-                <span>
-                  {savingKey === 'whitelist'
-                    ? translate(lang, 'policy.saving')
-                    : translate(lang, 'policy.saveMarksPending')}
-                </span>
-              </button>
-            )}
-          </div>
-
-          <div className="p-6 space-y-6">
-            {canMutate && (
-              <form
-                onSubmit={handleAddWhitelist}
-                className="flex flex-col sm:flex-row gap-3 rounded-[18px] border p-5"
-                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
-              >
-                <input
+          {canMutate && (
+            <form
+              onSubmit={handleAddWhitelist}
+              className="flex flex-col gap-3 border-b px-5 py-4 sm:flex-row"
+              style={{ borderColor: 'var(--divider-soft)' }}
+            >
+              <div className="flex-1">
+                <TextInput
                   type="text"
+                  aria-label={translate(lang, 'komdigi.whitelistAddPlaceholder')}
                   value={newWlInput}
                   onChange={(e) => setNewWlInput(e.target.value)}
                   placeholder={translate(lang, 'komdigi.whitelistAddPlaceholder')}
-                  className="flex-1 rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none"
-                  style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
                 />
-                <button
-                  type="submit"
-                  className="apple-pressable inline-flex items-center justify-center gap-1.5 rounded-full border px-5 py-2 text-[14px] font-normal cursor-pointer shrink-0"
-                  style={{
-                    backgroundColor: 'var(--bg-surface)',
-                    borderColor: 'var(--accent)',
-                    color: 'var(--accent)',
-                  }}
-                >
-                  <Plus className="h-4 w-4" />
-                  <span>{translate(lang, 'komdigi.addWhitelist')}</span>
-                </button>
-              </form>
-            )}
+              </div>
+              <Button type="submit" variant="secondary" icon={Plus}>
+                {translate(lang, 'komdigi.addWhitelist')}
+              </Button>
+            </form>
+          )}
 
-            <div className="relative">
-              <Search
-                className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4"
-                style={{ color: 'var(--text-muted)' }}
-              />
-              <input
-                type="text"
-                value={wlFilter}
-                onChange={(e) => setWlFilter(e.target.value)}
-                placeholder={translate(lang, 'komdigi.searchDomain')}
-                className="h-11 w-full rounded-full border pl-10 pr-4 text-[14px] font-mono-tabular outline-none"
-                style={inputStyle}
-              />
-            </div>
-
-            <div
-              className="max-h-96 overflow-y-auto rounded-[18px] border divide-y"
-              style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
-            >
-              {filteredWhitelist.length === 0 ? (
-                <div className="px-4 py-8 text-center text-[14px] font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
-                  {translate(lang, 'common.noData')}
-                </div>
-              ) : (
-                filteredWhitelist.map((dom) => (
-                  <div
-                    key={dom}
-                    className="flex items-center justify-between px-5 py-3 text-[14px] font-mono-tabular"
-                    style={{ borderColor: 'var(--divider-soft)' }}
-                  >
-                    <span>{dom}</span>
-                    {canMutate && (
-                      <button
-                        type="button"
-                        onClick={() => setWhitelist((prev) => prev.filter((x) => x !== dom))}
-                        className="apple-pressable rounded-[11px] border px-2.5 py-1.5 text-[12px] hover:opacity-80 cursor-pointer"
-                        style={{
-                          backgroundColor: 'var(--bg-surface-2)',
-                          borderColor: 'var(--divider-soft)',
-                          color: 'var(--danger)',
-                        }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                ))
-              )}
-            </div>
+          <div className="border-b px-5 py-3" style={{ borderColor: 'var(--divider-soft)' }}>
+            <TextInput
+              type="text"
+              aria-label={translate(lang, 'komdigi.searchDomain')}
+              value={wlFilter}
+              onChange={(e) => setWlFilter(e.target.value)}
+              placeholder={translate(lang, 'komdigi.searchDomain')}
+            />
           </div>
-        </div>
+
+          <div className="max-h-[28rem] overflow-y-auto">
+            <DataTable
+              caption="whitelist"
+              columns={whitelistColumns}
+              rows={filteredWhitelist}
+              rowKey={(dom) => dom}
+              empty={{ title: translate(lang, 'komdigi.emptyWhitelist'), hint: translate(lang, 'komdigi.emptyWhitelistHint') }}
+            />
+          </div>
+        </Panel>
       )}
 
-      {/* Tab 4: Local Overrides */}
       {tab === 'overrides' && (
-        <div
-          className="overflow-hidden rounded-[18px] border"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+        <Panel
+          flush
+          title={`local_overrides (${localOverrides.length})`}
+          description={versionTag('local_overrides')}
+          actions={
+            <>
+              <HelpTip lang={lang} text={translate(lang, 'komdigi.helpOverrides')} align="right" />
+              {saveButton('local_overrides', localOverrides)}
+            </>
+          }
         >
-          <div
-            className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
-            style={{ borderColor: 'var(--divider-soft)' }}
-          >
-            <div className="flex items-center gap-2.5">
-              <span className="text-[17px] font-semibold tracking-[-0.02em]">
-                local_overrides ({localOverrides.length})
-              </span>
-              <HelpTip lang={lang} text={translate(lang, 'komdigi.helpOverrides')} />
-              {policyMeta('local_overrides') && (
-                <span className="font-mono-tabular text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                  v{policyMeta('local_overrides')?.version}
-                </span>
-              )}
-            </div>
-            {canMutate && (
-              <button
-                type="button"
-                disabled={savingKey !== null}
-                onClick={() => void savePolicy('local_overrides', localOverrides)}
-                className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-              >
-                <Save className="h-4 w-4" />
-                <span>
-                  {savingKey === 'local_overrides'
-                    ? translate(lang, 'policy.saving')
-                    : translate(lang, 'policy.saveMarksPending')}
-                </span>
-              </button>
-            )}
+          {canMutate && (
+            <form onSubmit={handleSaveOverrideItem} className="space-y-4 border-b px-5 py-4" style={{ borderColor: 'var(--divider-soft)' }}>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+                <div className="md:col-span-2">
+                  <Field label={translate(lang, 'komdigi.overrideName')} htmlFor="kd-ov-name">
+                    <TextInput id="kd-ov-name" type="text" value={ovName} onChange={(e) => setOvName(e.target.value)} placeholder="portal.isp.internal" />
+                  </Field>
+                </div>
+                <Field label={translate(lang, 'komdigi.overrideTtl')} htmlFor="kd-ov-ttl">
+                  <TextInput id="kd-ov-ttl" type="number" min={1} value={ovTtl} onChange={(e) => setOvTtl(e.target.value)} />
+                </Field>
+                <Field label={translate(lang, 'komdigi.overrideCname')} htmlFor="kd-ov-cname">
+                  <TextInput
+                    id="kd-ov-cname"
+                    type="text"
+                    disabled={Boolean(ovAText.trim() || ovAaaaText.trim() || ovTxtText.trim())}
+                    value={ovCname}
+                    onChange={(e) => setOvCname(e.target.value)}
+                    placeholder="cdn.isp.internal"
+                  />
+                </Field>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <Field label={translate(lang, 'komdigi.overrideA')} htmlFor="kd-ov-a">
+                  <TextInput
+                    id="kd-ov-a"
+                    type="text"
+                    disabled={Boolean(ovCname.trim())}
+                    value={ovAText}
+                    onChange={(e) => setOvAText(e.target.value)}
+                    placeholder="10.10.10.5, 10.10.10.6"
+                  />
+                </Field>
+                <Field label={translate(lang, 'komdigi.overrideAaaa')} htmlFor="kd-ov-aaaa">
+                  <TextInput
+                    id="kd-ov-aaaa"
+                    type="text"
+                    disabled={Boolean(ovCname.trim())}
+                    value={ovAaaaText}
+                    onChange={(e) => setOvAaaaText(e.target.value)}
+                    placeholder="2001:db8::5"
+                  />
+                </Field>
+                <Field label={translate(lang, 'komdigi.overrideTxt')} htmlFor="kd-ov-txt">
+                  <TextArea
+                    id="kd-ov-txt"
+                    rows={1}
+                    disabled={Boolean(ovCname.trim())}
+                    value={ovTxtText}
+                    onChange={(e) => setOvTxtText(e.target.value)}
+                    placeholder="v=spf1 ~all"
+                  />
+                </Field>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5">
+                {editingOvIndex !== null && (
+                  <Button variant="quiet" onClick={resetOverrideForm}>
+                    {translate(lang, 'common.cancel')}
+                  </Button>
+                )}
+                <Button type="submit" variant="secondary" icon={Plus}>
+                  {editingOvIndex !== null ? translate(lang, 'komdigi.updateOverride') : translate(lang, 'komdigi.addOverride')}
+                </Button>
+              </div>
+            </form>
+          )}
+
+          <div className="border-b px-5 py-3" style={{ borderColor: 'var(--divider-soft)' }}>
+            <TextInput
+              type="text"
+              aria-label={translate(lang, 'komdigi.searchDomain')}
+              value={ovFilter}
+              onChange={(e) => setOvFilter(e.target.value)}
+              placeholder={translate(lang, 'komdigi.searchDomain')}
+            />
           </div>
 
-          <div className="p-6 space-y-6">
-            {canMutate && (
-              <form
-                onSubmit={handleSaveOverrideItem}
-                className="rounded-[18px] border p-5 space-y-4"
-                style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
-              >
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                  <div className="md:col-span-2">
-                    <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                      {translate(lang, 'komdigi.overrideName')}
-                    </label>
-                    <input
-                      type="text"
-                      value={ovName}
-                      onChange={(e) => setOvName(e.target.value)}
-                      placeholder="portal.isp.internal"
-                      className={inputClass}
-                      style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                  <div>
-                    <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                      {translate(lang, 'komdigi.overrideTtl')}
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={ovTtl}
-                      onChange={(e) => setOvTtl(e.target.value)}
-                      className={inputClass}
-                      style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                  <div>
-                    <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                      {translate(lang, 'komdigi.overrideCname')}
-                    </label>
-                    <input
-                      type="text"
-                      disabled={Boolean(ovAText.trim() || ovAaaaText.trim() || ovTxtText.trim())}
-                      value={ovCname}
-                      onChange={(e) => setOvCname(e.target.value)}
-                      placeholder="cdn.isp.internal"
-                      className={`${inputClass} disabled:opacity-50`}
-                      style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div>
-                    <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                      {translate(lang, 'komdigi.overrideA')}
-                    </label>
-                    <input
-                      type="text"
-                      disabled={Boolean(ovCname.trim())}
-                      value={ovAText}
-                      onChange={(e) => setOvAText(e.target.value)}
-                      placeholder="10.10.10.5, 10.10.10.6"
-                      className={`${inputClass} disabled:opacity-50`}
-                      style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                  <div>
-                    <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                      {translate(lang, 'komdigi.overrideAaaa')}
-                    </label>
-                    <input
-                      type="text"
-                      disabled={Boolean(ovCname.trim())}
-                      value={ovAaaaText}
-                      onChange={(e) => setOvAaaaText(e.target.value)}
-                      placeholder="2001:db8::5"
-                      className={`${inputClass} disabled:opacity-50`}
-                      style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                  <div>
-                    <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                      {translate(lang, 'komdigi.overrideTxt')}
-                    </label>
-                    <textarea
-                      rows={2}
-                      disabled={Boolean(ovCname.trim())}
-                      value={ovTxtText}
-                      onChange={(e) => setOvTxtText(e.target.value)}
-                      placeholder="v=spf1 ~all"
-                      className={`${inputClass} disabled:opacity-50`}
-                      style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-end gap-2.5 pt-1">
-                  {editingOvIndex !== null && (
-                    <button
-                      type="button"
-                      onClick={resetOverrideForm}
-                      className="apple-pressable rounded-[11px] border px-3.5 py-2 text-[14px] font-normal cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        borderColor: 'var(--divider-soft)',
-                        color: 'var(--text-secondary)',
-                      }}
-                    >
-                      {translate(lang, 'common.cancel')}
-                    </button>
-                  )}
-                  <button
-                    type="submit"
-                    className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-5 py-2 text-[14px] font-normal cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--accent)',
-                      color: 'var(--accent)',
-                    }}
-                  >
-                    <Plus className="h-4 w-4" />
-                    <span>
-                      {editingOvIndex !== null
-                        ? translate(lang, 'komdigi.updateOverride')
-                        : translate(lang, 'komdigi.addOverride')}
-                    </span>
-                  </button>
-                </div>
-              </form>
-            )}
-
-            <div className="relative">
-              <Search
-                className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4"
-                style={{ color: 'var(--text-muted)' }}
-              />
-              <input
-                type="text"
-                value={ovFilter}
-                onChange={(e) => setOvFilter(e.target.value)}
-                placeholder={translate(lang, 'komdigi.searchDomain')}
-                className="h-11 w-full rounded-full border pl-10 pr-4 text-[14px] font-mono-tabular outline-none"
-                style={inputStyle}
-              />
-            </div>
-
-            <div
-              className="overflow-x-auto rounded-[18px] border"
-              style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
-            >
-              <table className="w-full border-collapse text-left text-[13px]">
-                <thead>
-                  <tr
-                    className="border-b text-[11.5px] uppercase tracking-[0.04em]"
-                    style={{
-                      backgroundColor: 'var(--bg-surface-2)',
-                      borderColor: 'var(--divider-soft)',
-                      color: 'var(--text-muted)',
-                    }}
-                  >
-                    <th className="px-4 py-3 font-semibold">Name</th>
-                    <th className="px-4 py-3 font-semibold">TTL</th>
-                    <th className="px-4 py-3 font-semibold">A</th>
-                    <th className="px-4 py-3 font-semibold">AAAA</th>
-                    <th className="px-4 py-3 font-semibold">CNAME</th>
-                    <th className="px-4 py-3 font-semibold">TXT</th>
-                    {canMutate && (
-                      <th className="px-4 py-3 text-right font-semibold">{translate(lang, 'common.actions')}</th>
-                    )}
-                  </tr>
-                </thead>
-                <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
-                  {filteredOverrides.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={canMutate ? 7 : 6}
-                        className="px-4 py-8 text-center text-[14px]"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        {translate(lang, 'common.noData')}
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredOverrides.map((ov) => {
-                      const origIdx = localOverrides.indexOf(ov);
-                      return (
-                        <tr key={ov.name} style={{ borderColor: 'var(--divider-soft)' }}>
-                          <td className="px-4 py-3 font-semibold">{ov.name}</td>
-                          <td className="px-4 py-3">{ov.ttl}</td>
-                          <td className="px-4 py-3">{ov.a.join(', ') || '-'}</td>
-                          <td className="px-4 py-3">{ov.aaaa.join(', ') || '-'}</td>
-                          <td className="px-4 py-3">{ov.cname || '-'}</td>
-                          <td className="px-4 py-3">{ov.txt.length ? ov.txt.join(' | ') : '-'}</td>
-                          {canMutate && (
-                            <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => handleEditOverride(origIdx)}
-                                className="apple-pressable rounded-full border px-3 py-1 text-[12px] font-normal cursor-pointer"
-                                style={{
-                                  backgroundColor: 'var(--bg-surface)',
-                                  borderColor: 'var(--accent)',
-                                  color: 'var(--accent)',
-                                }}
-                              >
-                                {translate(lang, 'subnets.editBtn')}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (editingOvIndex === origIdx) {
-                                    resetOverrideForm();
-                                  } else if (editingOvIndex !== null && origIdx < editingOvIndex) {
-                                    setEditingOvIndex(editingOvIndex - 1);
-                                  }
-                                  setLocalOverrides((prev) => prev.filter((_, i) => i !== origIdx));
-                                }}
-                                className="apple-pressable rounded-[11px] border px-2.5 py-1.5 text-[12px] cursor-pointer"
-                                style={{
-                                  backgroundColor: 'var(--bg-surface-2)',
-                                  borderColor: 'var(--divider-soft)',
-                                  color: 'var(--danger)',
-                                }}
-                              >
-                                <Trash2 className="h-3.5 w-3.5 inline" />
-                              </button>
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
+          <DataTable
+            caption="local_overrides"
+            columns={overrideColumns}
+            rows={filteredOverrides}
+            rowKey={(ov) => ov.name}
+            empty={{ title: translate(lang, 'komdigi.emptyOverrides'), hint: translate(lang, 'komdigi.emptyOverridesHint') }}
+          />
+        </Panel>
       )}
 
-      {/* Bulk Blocklist Import Preview Modal */}
       {bulkOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
-          onClick={() => setBulkOpen(false)}
+        <Modal
+          size="lg"
+          title={translate(lang, 'komdigi.bulkModalTitle')}
+          closeLabel={translate(lang, 'common.close')}
+          onClose={() => setBulkOpen(false)}
         >
-          <div
-            className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-[18px] border"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div
-              className="flex items-center justify-between border-b px-6 py-4"
-              style={{ borderColor: 'var(--divider-soft)' }}
-            >
-              <div className="flex items-center gap-2.5">
-                <ListFilter className="h-4 w-4" style={{ color: 'var(--accent)' }} />
-                <span className="text-[17px] font-semibold tracking-[-0.02em]">
-                  {translate(lang, 'komdigi.bulkModalTitle')}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setBulkOpen(false)}
-                className="apple-pressable rounded-full p-1.5 hover:opacity-80 cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+          <p className="m-0 text-body" style={{ color: 'var(--text-secondary)' }}>
+            {translate(lang, 'komdigi.bulkHelp')}
+          </p>
 
-            <div className="flex-1 overflow-y-auto p-6 space-y-5 text-[14px]">
-              <p className="m-0 text-[14px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'komdigi.bulkHelp')}
-              </p>
-
-              <div className="flex flex-wrap items-center gap-3">
-                <label
-                  className="apple-pressable inline-flex items-center gap-2 rounded-[11px] border px-3.5 py-2 text-[14px] font-normal cursor-pointer hover:opacity-85"
-                  style={{
-                    backgroundColor: 'var(--bg-surface-2)',
-                    borderColor: 'var(--divider-soft)',
-                    color: 'var(--text-secondary)',
-                  }}
-                >
-                  <Upload className="h-4 w-4" style={{ color: 'var(--accent)' }} />
-                  <span>{translate(lang, 'komdigi.bulkUploadFile')}</span>
-                  <input
-                    type="file"
-                    accept=".txt,.hosts,.zone,.rpz,.list,.db"
-                    onChange={(e) => void handleBulkFileUpload(e)}
-                    className="hidden"
-                  />
-                </label>
-
-                <input
-                  type="text"
-                  value={bulkZoneHint}
-                  onChange={(e) => setBulkZoneHint(e.target.value)}
-                  placeholder={translate(lang, 'komdigi.bulkZoneHint')}
-                  className="flex-1 min-w-48 rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none"
-                  style={inputStyle}
-                />
-              </div>
-
-              <textarea
-                rows={7}
-                value={bulkContent}
-                onChange={(e) => setBulkContent(e.target.value)}
-                placeholder={translate(lang, 'komdigi.bulkContentPlaceholder')}
-                className="w-full rounded-[11px] border p-3.5 text-[14px] font-mono-tabular outline-none"
-                style={inputStyle}
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="apple-pressable inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1.5 rounded-chip border border-[var(--border)] bg-[var(--bg-surface-2)] px-3.5 text-label text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]">
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              <span>{translate(lang, 'komdigi.bulkUploadFile')}</span>
+              <input type="file" accept=".txt,.hosts,.zone,.rpz,.list,.db" onChange={(e) => void handleBulkFileUpload(e)} className="hidden" />
+            </label>
+            <div className="min-w-48 flex-1">
+              <TextInput
+                type="text"
+                aria-label={translate(lang, 'komdigi.bulkZoneHint')}
+                value={bulkZoneHint}
+                onChange={(e) => setBulkZoneHint(e.target.value)}
+                placeholder={translate(lang, 'komdigi.bulkZoneHint')}
               />
-
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  disabled={bulkAnalyzing}
-                  onClick={() => void handleRunBulkPreview()}
-                  className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-                >
-                  <Search className="h-4 w-4" />
-                  <span>
-                    {bulkAnalyzing
-                      ? translate(lang, 'komdigi.bulkAnalyzing')
-                      : translate(lang, 'komdigi.bulkPreviewRun')}
-                  </span>
-                </button>
-              </div>
-
-              {bulkError && (
-                <div
-                  className="rounded-[18px] border px-5 py-3.5 text-[13px] font-mono-tabular"
-                  style={{
-                    backgroundColor: 'var(--danger-soft)',
-                    borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
-                    color: 'var(--danger)',
-                  }}
-                >
-                  {bulkError}
-                </div>
-              )}
-
-              {bulkPreview && (
-                <div
-                  className="rounded-[18px] border p-5 space-y-4"
-                  style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
-                >
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono-tabular">
-                    <div
-                      className="rounded-[14px] border p-3.5"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-                    >
-                      <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                        {translate(lang, 'komdigi.bulkFormat')}
-                      </div>
-                      <div className="mt-1 text-[15px] font-semibold">{bulkPreview.format}</div>
-                    </div>
-                    <div
-                      className="rounded-[14px] border p-3.5"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-                    >
-                      <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                        {translate(lang, 'komdigi.bulkValid')}
-                      </div>
-                      <div className="mt-1 text-[15px] font-semibold" style={{ color: 'var(--ok)' }}>
-                        {bulkPreview.valid_domains.length.toLocaleString()}
-                      </div>
-                    </div>
-                    <div
-                      className="rounded-[14px] border p-3.5"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-                    >
-                      <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                        {translate(lang, 'komdigi.bulkInvalid')}
-                      </div>
-                      <div className="mt-1 text-[15px] font-semibold" style={{ color: 'var(--warn)' }}>
-                        {bulkPreview.invalid_count.toLocaleString()}
-                      </div>
-                    </div>
-                    <div
-                      className="rounded-[14px] border p-3.5"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-                    >
-                      <div className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                        {translate(lang, 'komdigi.bulkDuplicate')}
-                      </div>
-                      <div className="mt-1 text-[15px] font-semibold">
-                        {bulkPreview.duplicate_count.toLocaleString()}
-                      </div>
-                    </div>
-                  </div>
-
-                  {bulkPreview.valid_domains.length > 0 && (
-                    <>
-                      <div>
-                        <div className="mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                          {translate(lang, 'komdigi.bulkSamplePreview')}
-                        </div>
-                        <pre
-                          className="m-0 max-h-36 overflow-auto rounded-[11px] border p-3 text-[12px] font-mono-tabular"
-                          style={{
-                            backgroundColor: 'var(--bg-inset)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--text-primary)',
-                          }}
-                        >
-                          {bulkPreview.valid_domains.slice(0, 100).join('\n')}
-                        </pre>
-                      </div>
-
-                      <div
-                        className="flex flex-wrap items-end justify-between gap-3 border-t pt-4"
-                        style={{ borderColor: 'var(--divider-soft)' }}
-                      >
-                        <div className="flex flex-wrap items-center gap-3">
-                          <div>
-                            <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                              {translate(lang, 'komdigi.bulkApplyAction')}
-                            </label>
-                            <select
-                              value={bulkApplyKind}
-                              onChange={(e) => setBulkApplyKind(e.target.value as ActionKind)}
-                              className="rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none"
-                              style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                            >
-                              <option value="default">{translate(lang, 'komdigi.actionDefault')}</option>
-                              <option value="block_page_redirect">{translate(lang, 'komdigi.actionRedirect')}</option>
-                              <option value="nx_domain">{translate(lang, 'komdigi.actionNxdomain')}</option>
-                              <option value="no_data">{translate(lang, 'komdigi.actionNodata')}</option>
-                              <option value="cname">{translate(lang, 'komdigi.actionCname')}</option>
-                            </select>
-                          </div>
-                          {bulkApplyKind === 'cname' && (
-                            <div>
-                              <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                                {translate(lang, 'komdigi.cnameTarget')}
-                              </label>
-                              <input
-                                type="text"
-                                value={bulkApplyCname}
-                                onChange={(e) => setBulkApplyCname(e.target.value)}
-                                className="rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none"
-                                style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                              />
-                            </div>
-                          )}
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={handleApplyBulkPreview}
-                          className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal cursor-pointer"
-                          style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-                        >
-                          <CheckCircle2 className="h-4 w-4" />
-                          <span>{translate(lang, 'komdigi.bulkApplyBtn')}</span>
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
             </div>
           </div>
-        </div>
+
+          <TextArea
+            rows={7}
+            aria-label={translate(lang, 'komdigi.bulkContentPlaceholder')}
+            value={bulkContent}
+            onChange={(e) => setBulkContent(e.target.value)}
+            placeholder={translate(lang, 'komdigi.bulkContentPlaceholder')}
+          />
+
+          <div className="flex justify-end">
+            <Button icon={Search} loading={bulkAnalyzing} onClick={() => void handleRunBulkPreview()}>
+              {bulkAnalyzing ? translate(lang, 'komdigi.bulkAnalyzing') : translate(lang, 'komdigi.bulkPreviewRun')}
+            </Button>
+          </div>
+
+          {bulkError && (
+            <Notice tone="danger">
+              <span className="font-mono-tabular">{bulkError}</span>
+            </Notice>
+          )}
+
+          {bulkPreview && (
+            <div className="space-y-4">
+              <StatStrip
+                items={[
+                  { label: translate(lang, 'komdigi.bulkFormat'), value: <span className="text-lead">{bulkPreview.format}</span> },
+                  { label: translate(lang, 'komdigi.bulkValid'), value: bulkPreview.valid_domains.length.toLocaleString(), tone: 'ok' },
+                  {
+                    label: translate(lang, 'komdigi.bulkInvalid'),
+                    value: bulkPreview.invalid_count.toLocaleString(),
+                    tone: bulkPreview.invalid_count > 0 ? 'warn' : 'default',
+                  },
+                  { label: translate(lang, 'komdigi.bulkDuplicate'), value: bulkPreview.duplicate_count.toLocaleString() },
+                ]}
+              />
+
+              {bulkPreview.valid_domains.length > 0 && (
+                <>
+                  <div className="space-y-1.5">
+                    <div className="text-label font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                      {translate(lang, 'komdigi.bulkSamplePreview')}
+                    </div>
+                    <pre
+                      className="m-0 max-h-36 overflow-auto rounded-ctl border p-3 font-mono-tabular text-caption"
+                      style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    >
+                      {bulkPreview.valid_domains.slice(0, 100).join('\n')}
+                    </pre>
+                  </div>
+
+                  <div className="flex flex-wrap items-end justify-between gap-3 border-t pt-4" style={{ borderColor: 'var(--divider-soft)' }}>
+                    <div className="flex flex-wrap items-end gap-3">
+                      <div className="w-64">
+                        <Field label={translate(lang, 'komdigi.bulkApplyAction')} htmlFor="kd-bulk-kind">
+                          <Select id="kd-bulk-kind" value={bulkApplyKind} onChange={(e) => setBulkApplyKind(e.target.value as ActionKind)}>
+                            {actionOptions}
+                          </Select>
+                        </Field>
+                      </div>
+                      {bulkApplyKind === 'cname' && (
+                        <div className="w-56">
+                          <Field label={translate(lang, 'komdigi.cnameTarget')} htmlFor="kd-bulk-cname">
+                            <TextInput id="kd-bulk-cname" type="text" value={bulkApplyCname} onChange={(e) => setBulkApplyCname(e.target.value)} />
+                          </Field>
+                        </div>
+                      )}
+                    </div>
+                    <Button icon={CheckCircle2} onClick={handleApplyBulkPreview}>
+                      {translate(lang, 'komdigi.bulkApplyBtn')}
+                    </Button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </Modal>
       )}
     </div>
   );

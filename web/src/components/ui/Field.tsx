@@ -1,4 +1,4 @@
-import { forwardRef, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react';
+import { forwardRef, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 
 interface FieldProps {
   label: string;
@@ -48,6 +48,18 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
       {...props}
       ref={ref}
       className="h-10 w-full cursor-pointer rounded-ctl border border-[var(--border-strong)] bg-[var(--bg-surface-2)] px-3 text-body text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-60"
+    />
+  );
+});
+
+type TextAreaProps = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'className' | 'style'>;
+
+export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function TextArea(props, ref) {
+  return (
+    <textarea
+      {...props}
+      ref={ref}
+      className="w-full rounded-ctl border border-[var(--border-strong)] bg-[var(--bg-surface-2)] px-3.5 py-2.5 font-mono-tabular text-label text-[var(--text-primary)] placeholder:text-[var(--text-muted)] disabled:opacity-60"
     />
   );
 });

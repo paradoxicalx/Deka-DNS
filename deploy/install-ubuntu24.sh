@@ -79,7 +79,7 @@ fi
 
 GENERATED_PASS=0
 if [[ -z "$ADMIN_PASS" ]]; then
-  ADMIN_PASS="$(tr -dc 'A-Za-z0-9!@#%_-' </dev/urandom | head -c 20)"
+  ADMIN_PASS="$( (set +o pipefail; tr -dc 'A-Za-z0-9!@#%_-' </dev/urandom | head -c 20) )"
   GENERATED_PASS=1
 fi
 

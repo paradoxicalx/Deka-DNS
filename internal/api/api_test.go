@@ -88,11 +88,10 @@ func TestTwoNodeProxyWebSocketPartialFanoutAndLastAdminGuard(t *testing.T) {
 
 	// 1. First-run setup creates admin, second call returns 409.
 	setupBody := []byte(`{"username":"admin","password":"strong-password-123"}`)
-	resp, err := client.Post("https://"+addr1+"/api/v1/auth/setup", "application/json", bytes.NewReader(setupBody))
-	if err != nil || resp.StatusCode != http.StatusCreated {
-		t.Fatalf("setup failed: status=%v err=%v", resp, err)
-	}
-	resp.Body.Close()
+	// These fixtures register their peers up front, and first-run setup is refused on a node that
+	// already has peers. Seed the admin the way a seed node has it before anyone joins.
+	seedFirstAdmin(t, st1)
+	var resp *http.Response
 
 	resp, _ = client.Post("https://"+addr1+"/api/v1/auth/setup", "application/json", bytes.NewReader(setupBody))
 	if resp.StatusCode != http.StatusConflict {
@@ -236,13 +235,10 @@ func TestRBACProxyAntiSpoofAndLastAdminDemote(t *testing.T) {
 	adminClient := &http.Client{Jar: adminJar, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 
 	// Setup & login admin.
-	resp, err := adminClient.Post("https://"+addr1+"/api/v1/auth/setup", "application/json", bytes.NewReader([]byte(`{"username":"admin","password":"strong-password-123"}`)))
-	if err != nil || resp.StatusCode != http.StatusCreated {
-		t.Fatalf("setup failed: %v", err)
-	}
-	var createdAdmin store.User
-	_ = json.NewDecoder(resp.Body).Decode(&createdAdmin)
-	resp.Body.Close()
+	// First-run setup is refused on a node that already has peers, so seed the admin as a seed node
+	// would have it before anyone joined.
+	createdAdmin := seedFirstAdmin(t, st1)
+	var resp *http.Response
 
 	resp, _ = adminClient.Post("https://"+addr1+"/api/v1/auth/login", "application/json", bytes.NewReader([]byte(`{"username":"admin","password":"strong-password-123"}`)))
 	resp.Body.Close()
@@ -518,8 +514,8 @@ func TestTokensJoinGossipPeersAuditAndUnreachableProxy(t *testing.T) {
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 
-	resp, _ := client.Post("https://"+addr1+"/api/v1/auth/setup", "application/json", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
-	resp.Body.Close()
+	seedFirstAdmin(t, st1) // setup is refused on a node that already has peers
+	var resp *http.Response
 	resp, _ = client.Post("https://"+addr1+"/api/v1/auth/login", "application/json", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
 	resp.Body.Close()
 
@@ -739,11 +735,10 @@ func TestCrossOriginWSRejectionAcrossProxyAndConcurrentPolicyPut(t *testing.T) {
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 
-	resp, err := client.Post("https://"+addr1+"/api/v1/auth/setup", "application/json", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
-	if err != nil || resp.StatusCode != http.StatusCreated {
-		t.Fatalf("setup failed: status=%v err=%v", resp, err)
-	}
-	resp.Body.Close()
+	// These fixtures register their peers up front, and first-run setup is refused on a node that
+	// already has peers. Seed the admin the way a seed node has it before anyone joins.
+	seedFirstAdmin(t, st1)
+	var resp *http.Response
 	resp, err = client.Post("https://"+addr1+"/api/v1/auth/login", "application/json", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("login failed: status=%v err=%v", resp, err)
@@ -885,11 +880,10 @@ func TestMTLSActorValidationJoinTokenUserTombstoneAndTransportEviction(t *testin
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 
-	resp, err := client.Post("https://"+addr1+"/api/v1/auth/setup", "application/json", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
-	if err != nil || resp.StatusCode != http.StatusCreated {
-		t.Fatalf("setup failed: status=%v err=%v", resp, err)
-	}
-	resp.Body.Close()
+	// These fixtures register their peers up front, and first-run setup is refused on a node that
+	// already has peers. Seed the admin the way a seed node has it before anyone joins.
+	seedFirstAdmin(t, st1)
+	var resp *http.Response
 	resp, err = client.Post("https://"+addr1+"/api/v1/auth/login", "application/json", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("login failed: status=%v err=%v", resp, err)
@@ -948,7 +942,7 @@ func TestMTLSActorValidationJoinTokenUserTombstoneAndTransportEviction(t *testin
 	}
 
 	// 3. handlePatchUser trims whitespace around role, and handleCreateUser bumps tombstone lamport on recreation.
-	resp, err = client.Post("https://"+addr1+"/api/v1/cluster/users", "application/json", strings.NewReader(`{"username":"recreated","password":"pw-123456","role":"viewer"}`))
+	resp, err = client.Post("https://"+addr1+"/api/v1/cluster/users", "application/json", strings.NewReader(`{"username":"recreated","password":"pw-12345678907890","role":"viewer"}`))
 	if err != nil || resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create user failed: status=%v err=%v", resp, err)
 	}

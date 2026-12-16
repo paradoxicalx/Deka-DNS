@@ -207,12 +207,8 @@ func setupTelemetryClusterEnv(t *testing.T) *telemetryClusterEnv {
 	viewClient, _ := newClient()
 
 	// Create admin via first-run setup.
-	resp, err := admClient.Post("https://"+addr1+"/api/v1/auth/setup", "application/json",
-		strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
-	if err != nil || resp.StatusCode != http.StatusCreated {
-		t.Fatalf("setup admin failed: status=%v err=%v", resp, err)
-	}
-	resp.Body.Close()
+	// Setup is refused on a node that already has peers, so seed the admin like a seed node would.
+	seedFirstAdmin(t, st1)
 
 	loginUser := func(c *http.Client, username, password string) {
 		r, err := c.Post("https://"+addr1+"/api/v1/auth/login", "application/json",

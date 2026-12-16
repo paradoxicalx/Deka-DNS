@@ -24,9 +24,40 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
+	needs := count == 0
+	if needs {
+		// A node that belongs to a cluster gets its users from gossip; it never offers first-run setup.
+		clustered, cErr := s.isClustered(r.Context())
+		if cErr != nil {
+			writeError(w, http.StatusInternalServerError, "STORE_ERROR", cErr.Error())
+			return
+		}
+		needs = !clustered
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{
-		"needs_setup": count == 0,
+		"needs_setup": needs,
 	})
+}
+
+// isClustered reports whether this node knows any other active cluster member. The seed always has
+// an admin before it can issue a join token, so a node with peers and no users is a freshly joined
+// node waiting for gossip, and must not let anyone create an admin that would replicate everywhere.
+func (s *Server) isClustered(ctx context.Context) (bool, error) {
+	peers, err := s.store.ListPeers(ctx, false)
+	if err != nil {
+		return false, err
+	}
+	self := s.mgr.SelfID()
+	for _, p := range peers {
+		if p.NodeID != self {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func writeWeakPassword(w http.ResponseWriter, err error) {
+	writeError(w, http.StatusBadRequest, "WEAK_PASSWORD", err.Error())
 }
 
 func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
@@ -38,6 +69,10 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(req.Username)
 	if username == "" || req.Password == "" {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "username and password are required")
+		return
+	}
+	if err := auth.ValidatePassword(req.Password, username); err != nil {
+		writeWeakPassword(w, err)
 		return
 	}
 
@@ -52,6 +87,15 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	if count > 0 {
 		writeError(w, http.StatusConflict, "ALREADY_INITIALIZED", "initial admin user already exists")
+		return
+	}
+	clustered, err := s.isClustered(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	if clustered {
+		writeError(w, http.StatusConflict, "CLUSTERED", "this node belongs to a cluster; its users arrive through cluster sync")
 		return
 	}
 

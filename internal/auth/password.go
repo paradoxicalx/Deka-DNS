@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -25,6 +26,32 @@ const (
 	maxArgonTime      uint32 = 10
 	maxArgonThreads   uint32 = 16
 )
+
+const (
+	// MinPasswordLength is the shortest password (in characters) accepted for a new or changed password.
+	MinPasswordLength = 10
+	// MaxPasswordBytes bounds the input handed to Argon2.
+	MaxPasswordBytes = 512
+)
+
+// ValidatePassword checks a new password against the cluster policy. It is applied where a person
+// chooses a password (first-run setup, user creation, password change), not when verifying one, so
+// existing accounts keep working. The username is used to refuse a password equal to it.
+func ValidatePassword(password, username string) error {
+	if strings.TrimSpace(password) == "" {
+		return errors.New("password must not be empty")
+	}
+	if len(password) > MaxPasswordBytes {
+		return fmt.Errorf("password must be at most %d bytes", MaxPasswordBytes)
+	}
+	if utf8.RuneCountInString(password) < MinPasswordLength {
+		return fmt.Errorf("password must be at least %d characters", MinPasswordLength)
+	}
+	if u := strings.TrimSpace(username); u != "" && strings.EqualFold(password, u) {
+		return errors.New("password must not be the same as the username")
+	}
+	return nil
+}
 
 // HashPassword hashes a plaintext password using Argon2id (t=3, m=65536, p=2, keyLen=32)
 // and returns it encoded in standard PHC string format.

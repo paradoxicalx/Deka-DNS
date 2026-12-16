@@ -388,11 +388,10 @@ func TestDNSClusterRoutesKomdigiSyncAndImperativeSyncE2E(t *testing.T) {
 	}
 
 	// Setup admin + viewer user, then login admin.
-	resp, err := adminClient.Post("https://"+addr1+"/api/v1/auth/setup", "application/json", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
-	if err != nil || resp.StatusCode != http.StatusCreated {
-		t.Fatalf("setup failed: status=%v err=%v", resp, err)
-	}
-	resp.Body.Close()
+	// These fixtures register their peers up front, and first-run setup is refused on a node that
+	// already has peers. Seed the admin the way a seed node has it before anyone joins.
+	seedFirstAdmin(t, st1)
+	var resp *http.Response
 	resp, _ = adminClient.Post("https://"+addr1+"/api/v1/auth/login", "application/json", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
 	resp.Body.Close()
 
@@ -855,11 +854,10 @@ func TestSyncAllPendingSlowSyncAndGossipPushFailure(t *testing.T) {
 
 	jar, _ := cookiejar.New(nil)
 	adminClient := &http.Client{Jar: jar, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
-	resp, err := adminClient.Post("https://"+addr1+"/api/v1/auth/setup", "application/json", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
-	if err != nil || resp.StatusCode != http.StatusCreated {
-		t.Fatalf("setup failed: status=%v err=%v", resp, err)
-	}
-	resp.Body.Close()
+	// These fixtures register their peers up front, and first-run setup is refused on a node that
+	// already has peers. Seed the admin the way a seed node has it before anyone joins.
+	seedFirstAdmin(t, st1)
+	var resp *http.Response
 	resp, _ = adminClient.Post("https://"+addr1+"/api/v1/auth/login", "application/json", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
 	resp.Body.Close()
 

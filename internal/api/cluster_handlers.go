@@ -552,6 +552,10 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "valid username, password, and role (admin|operator|viewer) are required")
 		return
 	}
+	if err := auth.ValidatePassword(req.Password, username); err != nil {
+		writeWeakPassword(w, err)
+		return
+	}
 
 	userID, err := newUUIDv4()
 	if err != nil {
@@ -696,6 +700,10 @@ func (s *Server) handlePatchUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Password != nil {
+		if err := auth.ValidatePassword(*req.Password, u.Username); err != nil {
+			writeWeakPassword(w, err)
+			return
+		}
 		hash, err := auth.HashPassword(*req.Password)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())

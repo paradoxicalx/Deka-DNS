@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { CheckCircle2, FileUp, Plus, RefreshCw, Save, Search, Sparkles, Trash2, Upload } from 'lucide-react';
-import { api } from '../lib/api';
+import { CheckCircle2, FileUp, Pencil, Plus, RefreshCw, Save, Search, Trash2, Upload } from 'lucide-react';
+import { ApiError, api } from '../lib/api';
 import { translate, type Lang, type RouteId } from '../lib/i18n';
 import {
   findAndParsePolicy,
@@ -10,7 +10,6 @@ import {
   isValidIPv4,
   isValidIPv6,
   isValidRpzZoneName,
-  KOMDIGI_OFFICIAL_PRESET,
   normalizeDomain,
   parseCsvOrLines,
 } from '../lib/policyHelpers';
@@ -21,10 +20,13 @@ import type {
   ClusterPolicy,
   CustomBlockRuleSpec,
   ImportPreview,
-  KomdigiConfig,
-  KomdigiSyncState,
   LocalOverrideSpec,
   Peer,
+  RpzLegacyConfig,
+  RpzSource,
+  RpzSourcesResponse,
+  RpzSourceStatus,
+  RpzSyncState,
 } from '../lib/types';
 import { HelpTip } from '../components/HelpTip';
 import { PendingSyncNotice } from '../components/PendingSyncNotice';
@@ -40,10 +42,10 @@ import { Panel } from '../components/ui/Panel';
 import { Segmented } from '../components/ui/Segmented';
 import { StatStrip } from '../components/ui/StatStrip';
 
-type KomdigiTab = 'config' | 'blocklist' | 'whitelist' | 'overrides';
+type RpzTab = 'config' | 'blocklist' | 'whitelist' | 'overrides';
 type ActionKind = 'default' | 'block_page_redirect' | 'nx_domain' | 'no_data' | 'cname';
 
-interface KomdigiBlocklistProps {
+interface RpzBlocklistProps {
   lang: Lang;
   user: AuthMeResponse;
   overview: ClusterOverview | null;
@@ -52,13 +54,167 @@ interface KomdigiBlocklistProps {
   onRefreshCluster: () => Promise<void>;
 }
 
-const DEFAULT_KOMDIGI_CONFIG: KomdigiConfig = {
-  enabled: false,
-  zone: KOMDIGI_OFFICIAL_PRESET.zone,
-  primary_servers: [...KOMDIGI_OFFICIAL_PRESET.primary_servers],
-  poll_interval_seconds: KOMDIGI_OFFICIAL_PRESET.poll_interval_seconds,
-  mode: KOMDIGI_OFFICIAL_PRESET.mode,
-};
+const MAX_SOURCES = 16;
+const MAX_SOURCE_SERVERS = 8;
+const MIN_POLL_SECONDS = 30;
+const MAX_POLL_SECONDS = 7 * 24 * 3600;
+const DEFAULT_POLL_SECONDS = 300;
+
+interface SourceDraft {
+  /** Index in the draft list, or -1 while adding a new source. */
+  index: number;
+  id: string;
+  idTouched: boolean;
+  name: string;
+  zone: string;
+  serversText: string;
+  poll: string;
+  mode: RpzSource['mode'];
+  enabled: boolean;
+  allowShrink: boolean;
+}
+
+function emptyDraft(): SourceDraft {
+  return {
+    index: -1,
+    id: '',
+    idTouched: false,
+    name: '',
+    zone: '',
+    serversText: '',
+    poll: String(DEFAULT_POLL_SECONDS),
+    mode: 'direct_pull',
+    enabled: true,
+    allowShrink: false,
+  };
+}
+
+function draftFromSource(src: RpzSource, index: number): SourceDraft {
+  return {
+    index,
+    id: src.id,
+    idTouched: true,
+    name: src.name,
+    zone: src.zone,
+    serversText: src.servers.join('\n'),
+    poll: String(src.poll_interval_seconds),
+    mode: src.mode,
+    enabled: src.enabled,
+    allowShrink: Boolean(src.allow_large_shrink),
+  };
+}
+
+/** Turns a display name into a safe source id: lowercase letters, digits, "-", "_" and inner ".". */
+function slugifySourceId(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^[.-]+|[.]+$/g, '')
+    .slice(0, 48)
+    .replace(/\.+$/, '');
+}
+
+function isValidSourceId(id: string): boolean {
+  return id.length > 0 && id.length <= 48 && /^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/.test(id);
+}
+
+/** Mirrors the server-side checks so mistakes show up before the policy is saved. */
+function sourceFromDraft(
+  draft: SourceDraft,
+  others: ReadonlyArray<RpzSource>,
+): { source: RpzSource } | { error: 'rpz.errId' | 'rpz.errIdTaken' | 'rpz.errName' | 'rpz.errZone' | 'rpz.errServers' | 'rpz.errInterval' | 'rpz.errLimit' } {
+  const id = draft.id.trim();
+  if (!isValidSourceId(id)) return { error: 'rpz.errId' };
+  if (others.some((o) => o.id === id)) return { error: 'rpz.errIdTaken' };
+  if (draft.index < 0 && others.length >= MAX_SOURCES) return { error: 'rpz.errLimit' };
+  const name = draft.name.trim();
+  if (name.length > 80) return { error: 'rpz.errName' };
+  if (!isValidRpzZoneName(draft.zone)) return { error: 'rpz.errZone' };
+  const poll = Number(draft.poll);
+  if (!Number.isInteger(poll) || poll < MIN_POLL_SECONDS || poll > MAX_POLL_SECONDS) return { error: 'rpz.errInterval' };
+  const servers = draft.mode === 'direct_pull' ? parseCsvOrLines(draft.serversText) : [];
+  if (draft.mode === 'direct_pull') {
+    if (servers.length === 0 || servers.length > MAX_SOURCE_SERVERS || !servers.every((srv) => isValidHostPort(srv))) {
+      return { error: 'rpz.errServers' };
+    }
+  }
+  const source: RpzSource = {
+    id,
+    name: name || id,
+    zone: normalizeDomain(draft.zone),
+    servers,
+    poll_interval_seconds: poll,
+    mode: draft.mode,
+    enabled: draft.enabled,
+  };
+  if (draft.allowShrink) source.allow_large_shrink = true;
+  return { source };
+}
+
+/** Reads the single-source policy older versions stored, so an existing list still shows up. */
+function sourceFromLegacy(cfg: RpzLegacyConfig): RpzSource {
+  const zone = normalizeDomain(cfg.zone || '');
+  const source: RpzSource = {
+    id: zone,
+    name: zone,
+    zone,
+    servers: Array.isArray(cfg.primary_servers) ? cfg.primary_servers : [],
+    poll_interval_seconds: cfg.poll_interval_seconds > 0 ? cfg.poll_interval_seconds : DEFAULT_POLL_SECONDS,
+    mode: cfg.mode === 'cluster_mirror' ? 'cluster_mirror' : 'direct_pull',
+    enabled: Boolean(cfg.enabled),
+  };
+  if (cfg.allow_large_shrink) source.allow_large_shrink = true;
+  return source;
+}
+
+/** The saved list: the rpz_sources policy, or the earlier single-source policy read as one source. */
+function parseSavedSources(list: ClusterPolicy[]): { sources: RpzSource[]; fromLegacy: boolean; version: number } {
+  const parsed = findAndParsePolicy<RpzSource[]>(list, 'rpz_sources', []);
+  if (parsed.present) {
+    return { sources: Array.isArray(parsed.value) ? parsed.value : [], fromLegacy: false, version: parsed.version };
+  }
+  const legacy = findAndParsePolicy<RpzLegacyConfig | null>(list, 'komdigi_config', null);
+  if (legacy.present && legacy.value && typeof legacy.value === 'object') {
+    return { sources: [sourceFromLegacy(legacy.value)], fromLegacy: true, version: legacy.version };
+  }
+  return { sources: [], fromLegacy: false, version: 0 };
+}
+
+interface SourceAggregate {
+  reporting: number;
+  errorNodes: number;
+  pendingNodes: number;
+  domains: number;
+  serial: number;
+  lastSyncAt: number;
+  firstError: string;
+}
+
+function aggregateSource(id: string, byNode: Record<string, RpzSourcesResponse>): SourceAggregate {
+  const agg: SourceAggregate = { reporting: 0, errorNodes: 0, pendingNodes: 0, domains: 0, serial: 0, lastSyncAt: 0, firstError: '' };
+  for (const resp of Object.values(byNode)) {
+    const row: RpzSourceStatus | undefined = resp.sources.find((r) => r.source.id === id);
+    if (!row) {
+      agg.pendingNodes += 1;
+      continue;
+    }
+    if (!row.applied) agg.pendingNodes += 1;
+    const st: RpzSyncState | null = row.state;
+    if (!st) continue;
+    agg.reporting += 1;
+    if (st.last_error) {
+      agg.errorNodes += 1;
+      if (!agg.firstError) agg.firstError = st.last_error;
+    }
+    if (st.domain_count > agg.domains) {
+      agg.domains = st.domain_count;
+      agg.serial = st.soa_serial;
+    }
+    if (st.last_sync_at > agg.lastSyncAt) agg.lastSyncAt = st.last_sync_at;
+  }
+  return agg;
+}
 
 function buildBlockAction(kind: ActionKind, cnameTarget: string): BlockAction | null {
   switch (kind) {
@@ -78,16 +234,16 @@ function formatTs(tsSec: number): string {
   return new Date(tsSec * 1000).toLocaleString(undefined, { hour12: false });
 }
 
-export function KomdigiBlocklist({
+export function RpzBlocklist({
   lang,
   user,
   overview,
   peers,
   onNavigate,
   onRefreshCluster,
-}: KomdigiBlocklistProps) {
+}: RpzBlocklistProps) {
   const canMutate = user.role !== 'viewer';
-  const [tab, setTab] = useState<KomdigiTab>('config');
+  const [tab, setTab] = useState<RpzTab>('config');
 
   const [policies, setPolicies] = useState<ClusterPolicy[]>([]);
   const [loading, setLoading] = useState(true);
@@ -96,14 +252,14 @@ export function KomdigiBlocklist({
   const [justSavedKey, setJustSavedKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  // Komdigi Config state
-  const [komdigiCfg, setKomdigiCfg] = useState<KomdigiConfig>(DEFAULT_KOMDIGI_CONFIG);
-  const [primariesText, setPrimariesText] = useState<string>(
-    KOMDIGI_OFFICIAL_PRESET.primary_servers.join('\n'),
-  );
-  const [komdigiStates, setKomdigiStates] = useState<Record<string, KomdigiSyncState>>({});
-  const [komdigiStateErrors, setKomdigiStateErrors] = useState<Record<string, string>>({});
+  // RPZ sources state
+  const [sources, setSources] = useState<RpzSource[]>([]);
+  const [nodeRpz, setNodeRpz] = useState<Record<string, RpzSourcesResponse>>({});
+  const [nodeRpzErrors, setNodeRpzErrors] = useState<Record<string, string>>({});
+  const [draft, setDraft] = useState<SourceDraft | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
   const [syncTargetNodeId, setSyncTargetNodeId] = useState<string>('');
+  const [syncSourceId, setSyncSourceId] = useState<string>('');
   const [syncingRpz, setSyncingRpz] = useState(false);
 
   // Custom Blocklist state
@@ -116,7 +272,7 @@ export function KomdigiBlocklist({
   // Bulk Import Preview modal state
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkContent, setBulkContent] = useState('');
-  const [bulkZoneHint, setBulkZoneHint] = useState('trustpositifkominfo');
+  const [bulkZoneHint, setBulkZoneHint] = useState('');
   const [bulkAnalyzing, setBulkAnalyzing] = useState(false);
   const [bulkPreview, setBulkPreview] = useState<ImportPreview | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
@@ -161,25 +317,7 @@ export function KomdigiBlocklist({
       if (loadSeqRef.current !== seq) return;
       setPolicies(list);
 
-      const kParsed = findAndParsePolicy<KomdigiConfig>(
-        list,
-        'komdigi_config',
-        DEFAULT_KOMDIGI_CONFIG,
-      );
-      const nextK: KomdigiConfig = {
-        enabled: Boolean(kParsed.value.enabled),
-        zone: kParsed.value.zone || KOMDIGI_OFFICIAL_PRESET.zone,
-        primary_servers:
-          Array.isArray(kParsed.value.primary_servers) && kParsed.value.primary_servers.length > 0
-            ? kParsed.value.primary_servers
-            : [...KOMDIGI_OFFICIAL_PRESET.primary_servers],
-        poll_interval_seconds:
-          kParsed.value.poll_interval_seconds > 0 ? kParsed.value.poll_interval_seconds : 300,
-        mode:
-          kParsed.value.mode === 'cluster_mirror' ? 'cluster_mirror' : 'direct_pull',
-      };
-      setKomdigiCfg(nextK);
-      setPrimariesText(nextK.primary_servers.join('\n'));
+      setSources(parseSavedSources(list).sources);
 
       const cbParsed = findAndParsePolicy<CustomBlockRuleSpec[]>(list, 'custom_blocklist', []);
       setCustomBlocklist(Array.isArray(cbParsed.value) ? cbParsed.value : []);
@@ -199,21 +337,21 @@ export function KomdigiBlocklist({
     }
   }, []);
 
-  const loadNodeKomdigiStates = useCallback(async () => {
+  const loadNodeRpzStates = useCallback(async () => {
     const seq = ++statusSeqRef.current;
     if (onlineNodes.length === 0) {
-      setKomdigiStates({});
-      setKomdigiStateErrors({});
+      setNodeRpz({});
+      setNodeRpzErrors({});
       return;
     }
     const settled = await Promise.allSettled(
       onlineNodes.map(async (n) => {
-        const st = await api.nodeKomdigiStatus(n.node_id);
-        return [n.node_id, st] as const;
+        const resp = await api.nodeRpzSources(n.node_id);
+        return [n.node_id, resp] as const;
       }),
     );
     if (statusSeqRef.current !== seq) return;
-    const nextStates: Record<string, KomdigiSyncState> = {};
+    const nextStates: Record<string, RpzSourcesResponse> = {};
     const nextErrs: Record<string, string> = {};
     settled.forEach((res, idx) => {
       const nodeId = onlineNodes[idx].node_id;
@@ -223,8 +361,8 @@ export function KomdigiBlocklist({
         nextErrs[nodeId] = res.reason instanceof Error ? res.reason.message : 'Status unavailable';
       }
     });
-    setKomdigiStates(nextStates);
-    setKomdigiStateErrors(nextErrs);
+    setNodeRpz(nextStates);
+    setNodeRpzErrors(nextErrs);
   }, [onlineNodes]);
 
   useEffect(() => {
@@ -232,8 +370,8 @@ export function KomdigiBlocklist({
   }, [loadPolicies]);
 
   useEffect(() => {
-    void loadNodeKomdigiStates();
-  }, [loadNodeKomdigiStates]);
+    void loadNodeRpzStates();
+  }, [loadNodeRpzStates]);
 
   useEffect(() => {
     if (!bulkOpen) return;
@@ -277,67 +415,67 @@ export function KomdigiBlocklist({
     }
   };
 
-  const handleApplyOfficialPreset = () => {
-    setKomdigiCfg((prev) => ({
-      ...prev,
-      zone: KOMDIGI_OFFICIAL_PRESET.zone,
-      primary_servers: [...KOMDIGI_OFFICIAL_PRESET.primary_servers],
-      poll_interval_seconds: KOMDIGI_OFFICIAL_PRESET.poll_interval_seconds,
-      mode: KOMDIGI_OFFICIAL_PRESET.mode,
-    }));
-    setPrimariesText(KOMDIGI_OFFICIAL_PRESET.primary_servers.join('\n'));
-    setFeedback({ kind: 'ok', text: translate(lang, 'komdigi.presetApplied') });
+  const saved = useMemo(() => parseSavedSources(policies), [policies]);
+  const dirty = JSON.stringify(sources) !== JSON.stringify(saved.sources);
+
+  const openAddSource = () => {
+    setDraftError(null);
+    setDraft(emptyDraft());
   };
 
-  const handleSaveKomdigiConfig = async (e: FormEvent) => {
+  const openEditSource = (index: number) => {
+    setDraftError(null);
+    setDraft(draftFromSource(sources[index], index));
+  };
+
+  const handleDraftSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!isValidRpzZoneName(komdigiCfg.zone)) {
-      setFeedback({ kind: 'err', text: 'Invalid RPZ zone name (must not contain "..", empty labels, or illegal characters).' });
+    if (!draft) return;
+    const others = sources.filter((_, i) => i !== draft.index);
+    const result = sourceFromDraft(draft, others);
+    if ('error' in result) {
+      setDraftError(translate(lang, result.error));
       return;
     }
-    const zone = normalizeDomain(komdigiCfg.zone);
-    const servers = parseCsvOrLines(primariesText);
-    if (servers.length === 0) {
-      setFeedback({ kind: 'err', text: 'At least one primary RPZ server (IP:port) is required.' });
-      return;
-    }
-    for (const srv of servers) {
-      if (!isValidHostPort(srv)) {
-        setFeedback({ kind: 'err', text: `Invalid primary server "${srv}" — expected host:port (e.g. 139.255.196.202:53).` });
-        return;
+    setSources((prev) => {
+      if (draft.index >= 0 && draft.index < prev.length) {
+        const next = [...prev];
+        next[draft.index] = result.source;
+        return next;
       }
-    }
-    const pollSec = Number(komdigiCfg.poll_interval_seconds);
-    if (!Number.isInteger(pollSec) || pollSec < 10) {
-      setFeedback({ kind: 'err', text: 'Poll interval must be an integer >= 10 seconds.' });
-      return;
-    }
-    const payload: KomdigiConfig = {
-      enabled: komdigiCfg.enabled,
-      zone,
-      primary_servers: servers,
-      poll_interval_seconds: pollSec,
-      mode: komdigiCfg.mode,
-    };
-    setKomdigiCfg(payload);
-    await savePolicy('komdigi_config', payload);
+      return [...prev, result.source];
+    });
+    setDraft(null);
+    setDraftError(null);
+    setFeedback(null);
   };
 
-  const handleTriggerManualSync = async () => {
+  const handleRemoveSource = (index: number) => {
+    setSources((prev) => prev.filter((_, i) => i !== index));
+    setFeedback({ kind: 'ok', text: translate(lang, 'rpz.removeConfirmNote') });
+  };
+
+  const handleTriggerManualSync = async (sourceId?: string) => {
     if (!canMutate || !syncTargetNodeId || syncingRpz) return;
     setSyncingRpz(true);
     setFeedback(null);
     try {
-      const res = await api.nodeKomdigiSync(syncTargetNodeId);
+      const res = await api.nodeRpzSync(syncTargetNodeId, sourceId);
+      const failed = res.results.filter((r) => r.error);
+      const domains = res.results.reduce((sum, r) => sum + r.domain_count, 0);
       setFeedback({
-        kind: 'ok',
-        text: `${translate(lang, 'komdigi.syncSuccess')} (${syncTargetNodeId}): serial ${res.serial}, ${res.domain_count.toLocaleString()} domains (${res.transfer_mode})`,
+        kind: failed.length > 0 ? 'err' : 'ok',
+        text:
+          failed.length > 0
+            ? `${translate(lang, 'rpz.syncFailedSome')} (${syncTargetNodeId}): ${failed.map((r) => `${r.source_id}: ${r.error}`).join('; ')}`
+            : `${translate(lang, 'rpz.syncSuccess')} (${syncTargetNodeId}): ${res.results.length} source(s), ${domains.toLocaleString()} domains`,
       });
-      await loadNodeKomdigiStates();
+      await loadNodeRpzStates();
     } catch (err) {
+      const code = err instanceof ApiError ? err.code : '';
       setFeedback({
         kind: 'err',
-        text: err instanceof Error ? err.message : 'Komdigi sync trigger failed',
+        text: code === 'SOURCE_NOT_FOUND' ? translate(lang, 'rpz.notApplied') : err instanceof Error ? err.message : 'RPZ sync failed',
       });
     } finally {
       setSyncingRpz(false);
@@ -571,25 +709,34 @@ export function KomdigiBlocklist({
     return localOverrides.filter((o) => o.name.toLowerCase().includes(q));
   }, [localOverrides, ovFilter]);
 
-  const tabOptions: Array<{ value: KomdigiTab; label: string }> = [
-    { value: 'config', label: translate(lang, 'komdigi.tabConfig') },
-    { value: 'blocklist', label: `${translate(lang, 'komdigi.tabBlocklist')} (${customBlocklist.length})` },
-    { value: 'whitelist', label: `${translate(lang, 'komdigi.tabWhitelist')} (${whitelist.length})` },
-    { value: 'overrides', label: `${translate(lang, 'komdigi.tabOverrides')} (${localOverrides.length})` },
+  const tabOptions: Array<{ value: RpzTab; label: string }> = [
+    { value: 'config', label: translate(lang, 'rpz.tabConfig') },
+    { value: 'blocklist', label: `${translate(lang, 'rpz.tabBlocklist')} (${customBlocklist.length})` },
+    { value: 'whitelist', label: `${translate(lang, 'rpz.tabWhitelist')} (${whitelist.length})` },
+    { value: 'overrides', label: `${translate(lang, 'rpz.tabOverrides')} (${localOverrides.length})` },
   ];
 
-  const stateList = onlineNodes.map((n) => komdigiStates[n.node_id]).filter((st): st is KomdigiSyncState => Boolean(st));
-  const richest = stateList.reduce<KomdigiSyncState | null>((best, st) => (!best || st.domain_count > best.domain_count ? st : best), null);
-  const latestSync = stateList.reduce<KomdigiSyncState | null>((best, st) => (!best || st.last_sync_at > best.last_sync_at ? st : best), null);
-  const nodesWithError = onlineNodes.filter((n) => komdigiStates[n.node_id]?.last_error || komdigiStateErrors[n.node_id]).length;
+  const aggregates = useMemo(() => {
+    const out: Record<string, SourceAggregate> = {};
+    for (const src of sources) out[src.id] = aggregateSource(src.id, nodeRpz);
+    return out;
+  }, [sources, nodeRpz]);
+  const enabledCount = sources.filter((src) => src.enabled).length;
+  const totalDomains = sources.reduce((sum, src) => sum + (aggregates[src.id]?.domains ?? 0), 0);
+  const latestSyncAt = sources.reduce((max, src) => Math.max(max, aggregates[src.id]?.lastSyncAt ?? 0), 0);
+  const nodesWithError = onlineNodes.filter(
+    (n) => nodeRpzErrors[n.node_id] || nodeRpz[n.node_id]?.sources.some((row) => row.state?.last_error),
+  ).length;
+  const nodesReporting = onlineNodes.filter((n) => nodeRpz[n.node_id]).length;
+  const savedById = useMemo(() => new Map(saved.sources.map((src) => [src.id, JSON.stringify(src)])), [saved]);
 
   const actionOptions = (
     <>
-      <option value="default">{translate(lang, 'komdigi.actionDefault')}</option>
-      <option value="block_page_redirect">{translate(lang, 'komdigi.actionRedirect')}</option>
-      <option value="nx_domain">{translate(lang, 'komdigi.actionNxdomain')}</option>
-      <option value="no_data">{translate(lang, 'komdigi.actionNodata')}</option>
-      <option value="cname">{translate(lang, 'komdigi.actionCname')}</option>
+      <option value="default">{translate(lang, 'rpz.actionDefault')}</option>
+      <option value="block_page_redirect">{translate(lang, 'rpz.actionRedirect')}</option>
+      <option value="nx_domain">{translate(lang, 'rpz.actionNxdomain')}</option>
+      <option value="no_data">{translate(lang, 'rpz.actionNodata')}</option>
+      <option value="cname">{translate(lang, 'rpz.actionCname')}</option>
     </>
   );
 
@@ -614,7 +761,7 @@ export function KomdigiBlocklist({
   const syncColumns: Column<(typeof onlineNodes)[number]>[] = [
     {
       key: 'node',
-      header: translate(lang, 'komdigi.colNode'),
+      header: translate(lang, 'rpz.colNode'),
       render: (n) => (
         <div>
           <div className="font-semibold">{n.name}</div>
@@ -624,32 +771,57 @@ export function KomdigiBlocklist({
         </div>
       ),
     },
-    { key: 'serial', header: translate(lang, 'komdigi.colSerial'), mono: true, render: (n) => komdigiStates[n.node_id]?.soa_serial ?? '-' },
     {
-      key: 'domains',
-      header: translate(lang, 'komdigi.colDomains'),
-      align: 'right',
-      render: (n) => {
-        const st = komdigiStates[n.node_id];
-        return st ? st.domain_count.toLocaleString() : '-';
-      },
-    },
-    { key: 'mode', header: translate(lang, 'komdigi.colMode'), mono: true, render: (n) => komdigiStates[n.node_id]?.last_sync_mode || '-' },
-    {
-      key: 'last',
-      header: translate(lang, 'komdigi.colLastSync'),
+      key: 'sources',
+      header: translate(lang, 'rpz.statSources'),
       mono: true,
       render: (n) => {
-        const st = komdigiStates[n.node_id];
-        return st ? formatTs(st.last_sync_at) : '-';
+        const resp = nodeRpz[n.node_id];
+        if (!resp) return '-';
+        const running = resp.sources.filter((row) => row.applied && row.source.enabled).length;
+        return `${running}/${resp.sources.filter((row) => row.source.enabled).length}`;
+      },
+    },
+    {
+      key: 'domains',
+      header: translate(lang, 'rpz.colDomains'),
+      align: 'right',
+      render: (n) => {
+        const resp = nodeRpz[n.node_id];
+        if (!resp) return '-';
+        return resp.sources.reduce((sum, row) => sum + (row.state?.domain_count ?? 0), 0).toLocaleString();
+      },
+    },
+    {
+      key: 'last',
+      header: translate(lang, 'rpz.colLastSync'),
+      mono: true,
+      render: (n) => {
+        const resp = nodeRpz[n.node_id];
+        const last = resp ? resp.sources.reduce((max, row) => Math.max(max, row.state?.last_sync_at ?? 0), 0) : 0;
+        return formatTs(last);
+      },
+    },
+    {
+      key: 'status',
+      header: translate(lang, 'rpz.colStatus'),
+      render: (n) => {
+        if (nodeRpzErrors[n.node_id]) return <StatusBadge variant="danger">{translate(lang, 'rpz.statusError')}</StatusBadge>;
+        const resp = nodeRpz[n.node_id];
+        if (!resp) return '-';
+        if (resp.sources.some((row) => row.state?.last_error)) return <StatusBadge variant="danger">{translate(lang, 'rpz.statusError')}</StatusBadge>;
+        if (resp.pending_apply) return <StatusBadge variant="warn">{translate(lang, 'rpz.statusPending')}</StatusBadge>;
+        return <StatusBadge variant="ok">{translate(lang, 'rpz.statusOk')}</StatusBadge>;
       },
     },
     {
       key: 'error',
-      header: translate(lang, 'komdigi.colError'),
+      header: translate(lang, 'rpz.colError'),
       wrap: true,
       render: (n) => {
-        const err = komdigiStateErrors[n.node_id] || komdigiStates[n.node_id]?.last_error;
+        const resp = nodeRpz[n.node_id];
+        const failing = resp?.sources.find((row) => row.state?.last_error);
+        const err = nodeRpzErrors[n.node_id] || (failing ? `${failing.source.name || failing.source.id}: ${failing.state?.last_error}` : '');
         return (
           <span className="font-mono-tabular text-caption" style={{ color: err ? 'var(--danger)' : 'var(--text-muted)' }}>
             {err || '-'}
@@ -659,14 +831,96 @@ export function KomdigiBlocklist({
     },
   ];
 
+  const sourceColumns: Column<RpzSource>[] = [
+    {
+      key: 'source',
+      header: translate(lang, 'rpz.colSource'),
+      render: (src) => (
+        <div>
+          <div className="font-semibold">{src.name || src.id}</div>
+          <div className="font-mono-tabular text-caption" style={{ color: 'var(--text-muted)' }}>
+            {src.zone} · {src.id}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'mode',
+      header: translate(lang, 'rpz.colMode'),
+      mono: true,
+      render: (src) => src.mode,
+    },
+    {
+      key: 'servers',
+      header: translate(lang, 'rpz.colServers'),
+      mono: true,
+      wrap: true,
+      render: (src) => (src.mode === 'cluster_mirror' ? translate(lang, 'rpz.mirrorServers') : src.servers.join(', ')),
+    },
+    { key: 'poll', header: translate(lang, 'rpz.colPoll'), mono: true, align: 'right', render: (src) => `${src.poll_interval_seconds}s` },
+    {
+      key: 'domains',
+      header: translate(lang, 'rpz.colDomains'),
+      align: 'right',
+      render: (src) => {
+        const agg = aggregates[src.id];
+        return agg && agg.reporting > 0 ? agg.domains.toLocaleString() : '-';
+      },
+    },
+    {
+      key: 'status',
+      header: translate(lang, 'rpz.colStatus'),
+      render: (src) => {
+        const agg = aggregates[src.id];
+        if (!src.enabled) return <StatusBadge variant="neutral">{translate(lang, 'rpz.statusOff')}</StatusBadge>;
+        if (savedById.get(src.id) !== JSON.stringify(src)) return <StatusBadge variant="warn">{translate(lang, 'rpz.unsaved')}</StatusBadge>;
+        if (agg && agg.errorNodes > 0) {
+          return (
+            <StatusBadge variant="danger">
+              {translate(lang, 'rpz.statusError')}: {agg.errorNodes}
+            </StatusBadge>
+          );
+        }
+        if (agg && agg.pendingNodes > 0) return <StatusBadge variant="warn">{translate(lang, 'rpz.statusPending')}</StatusBadge>;
+        if (!agg || agg.lastSyncAt === 0) return <StatusBadge variant="neutral">{translate(lang, 'rpz.statusNever')}</StatusBadge>;
+        return <StatusBadge variant="ok">{translate(lang, 'rpz.statusOk')}</StatusBadge>;
+      },
+    },
+    { key: 'last', header: translate(lang, 'rpz.colLastSync'), mono: true, render: (src) => formatTs(aggregates[src.id]?.lastSyncAt ?? 0) },
+    ...(canMutate
+      ? [
+          {
+            key: 'actions',
+            header: translate(lang, 'common.actions'),
+            align: 'right' as const,
+            render: (src: RpzSource) => {
+              const index = sources.indexOf(src);
+              return (
+                <div className="inline-flex items-center gap-1">
+                  <IconButton
+                    icon={RefreshCw}
+                    label={`${translate(lang, 'rpz.srcSync')}: ${src.name || src.id}`}
+                    disabled={syncingRpz || !src.enabled || !syncTargetNodeId}
+                    onClick={() => void handleTriggerManualSync(src.id)}
+                  />
+                  <IconButton icon={Pencil} label={`${translate(lang, 'rpz.srcEdit')}: ${src.name || src.id}`} onClick={() => openEditSource(index)} />
+                  <IconButton icon={Trash2} label={`${translate(lang, 'rpz.srcRemove')}: ${src.name || src.id}`} onClick={() => handleRemoveSource(index)} />
+                </div>
+              );
+            },
+          },
+        ]
+      : []),
+  ];
+
   const blockColumns: Column<CustomBlockRuleSpec>[] = [
     { key: 'domain', header: 'Domain', mono: true, render: (rule) => <span className="font-semibold">{rule.domain}</span> },
     {
       key: 'action',
-      header: translate(lang, 'komdigi.ruleAction'),
+      header: translate(lang, 'rpz.ruleAction'),
       render: (rule) => (
         <StatusBadge variant={rule.action ? 'warn' : 'neutral'}>
-          {formatBlockAction(rule.action, translate(lang, 'komdigi.actionDefault'))}
+          {formatBlockAction(rule.action, translate(lang, 'rpz.actionDefault'))}
         </StatusBadge>
       ),
     },
@@ -751,7 +1005,7 @@ export function KomdigiBlocklist({
   return (
     <div className="space-y-5">
       <PageHeader
-        description={translate(lang, 'komdigi.pageDesc')}
+        description={translate(lang, 'rpz.pageDesc')}
         actions={
           <>
             {!canMutate && <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>}
@@ -761,7 +1015,7 @@ export function KomdigiBlocklist({
               loading={loading}
               onClick={() => {
                 void loadPolicies();
-                void loadNodeKomdigiStates();
+                void loadNodeRpzStates();
               }}
             >
               {translate(lang, 'shell.refresh')}
@@ -802,128 +1056,89 @@ export function KomdigiBlocklist({
       <StatStrip
         items={[
           {
-            label: translate(lang, 'komdigi.statRpzDomains'),
-            value: richest ? richest.domain_count.toLocaleString() : '-',
-            sub: richest ? `${komdigiCfg.zone} · ${translate(lang, 'komdigi.colSerial')} ${richest.soa_serial}` : komdigiCfg.zone,
+            label: translate(lang, 'rpz.statSources'),
+            value: sources.length,
+            sub: `${enabledCount} ${translate(lang, 'rpz.enabled').toLowerCase()} · ${sources.length - enabledCount} ${translate(lang, 'rpz.statusOff').toLowerCase()}`,
           },
           {
-            label: translate(lang, 'komdigi.statLastSync'),
-            value: latestSync && latestSync.last_sync_at ? new Date(latestSync.last_sync_at * 1000).toLocaleTimeString([], { hour12: false }) : translate(lang, 'komdigi.statNever'),
-            sub: latestSync && latestSync.last_sync_at ? `${new Date(latestSync.last_sync_at * 1000).toLocaleDateString()} · ${latestSync.last_sync_mode || '-'}` : undefined,
+            label: translate(lang, 'rpz.statRpzDomains'),
+            value: totalDomains > 0 ? totalDomains.toLocaleString() : '-',
+            sub: latestSyncAt ? `${translate(lang, 'rpz.statLastSync')}: ${formatTs(latestSyncAt)}` : translate(lang, 'rpz.statNever'),
           },
           {
-            label: translate(lang, 'komdigi.statSyncErrors'),
+            label: translate(lang, 'rpz.statSyncErrors'),
             value: nodesWithError,
             tone: nodesWithError > 0 ? 'danger' : 'ok',
-            sub: `${stateList.length}/${onlineNodes.length} ${translate(lang, 'komdigi.statNodesReporting')}`,
+            sub: `${nodesReporting}/${onlineNodes.length} ${translate(lang, 'rpz.statNodesReporting')}`,
           },
           {
-            label: translate(lang, 'komdigi.statRules'),
+            label: translate(lang, 'rpz.statRules'),
             value: customBlocklist.length.toLocaleString(),
-            sub: `${translate(lang, 'komdigi.tabWhitelist')}: ${whitelist.length} · ${translate(lang, 'komdigi.tabOverrides')}: ${localOverrides.length}`,
+            sub: `${translate(lang, 'rpz.tabWhitelist')}: ${whitelist.length} · ${translate(lang, 'rpz.tabOverrides')}: ${localOverrides.length}`,
           },
         ]}
       />
 
-      <Segmented ariaLabel={translate(lang, 'komdigi.title')} options={tabOptions} value={tab} onChange={setTab} />
+      <Segmented ariaLabel={translate(lang, 'rpz.title')} options={tabOptions} value={tab} onChange={setTab} />
 
       {tab === 'config' && (
         <>
-          <form onSubmit={(e) => void handleSaveKomdigiConfig(e)}>
-            <Panel
-              title="komdigi_config"
-              description={versionTag('komdigi_config')}
-              actions={
-                <>
-                  <HelpTip lang={lang} text={translate(lang, 'komdigi.helpConfig')} align="right" />
-                  {canMutate && (
-                    <Button variant="secondary" size="sm" icon={Sparkles} onClick={handleApplyOfficialPreset}>
-                      {translate(lang, 'komdigi.applyPreset')}
-                    </Button>
-                  )}
-                </>
-              }
-            >
-              <div className="space-y-5">
-                <label className="inline-flex cursor-pointer items-center gap-2.5 text-body">
-                  <input
-                    type="checkbox"
-                    disabled={!canMutate}
-                    checked={komdigiCfg.enabled}
-                    onChange={(e) => setKomdigiCfg((p) => ({ ...p, enabled: e.target.checked }))}
-                    className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
-                  />
-                  <span>{translate(lang, 'komdigi.enabled')}</span>
-                </label>
-
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                  <Field label={translate(lang, 'komdigi.zone')} htmlFor="kd-zone">
-                    <TextInput
-                      id="kd-zone"
-                      type="text"
-                      disabled={!canMutate}
-                      value={komdigiCfg.zone}
-                      onChange={(e) => setKomdigiCfg((p) => ({ ...p, zone: e.target.value }))}
-                    />
-                  </Field>
-                  <Field label={translate(lang, 'komdigi.pollInterval')} htmlFor="kd-poll">
-                    <TextInput
-                      id="kd-poll"
-                      type="number"
-                      min={10}
-                      disabled={!canMutate}
-                      value={komdigiCfg.poll_interval_seconds}
-                      onChange={(e) => setKomdigiCfg((p) => ({ ...p, poll_interval_seconds: Number(e.target.value) || 0 }))}
-                    />
-                  </Field>
-                  <Field label={translate(lang, 'komdigi.syncMode')} htmlFor="kd-mode">
-                    <Select
-                      id="kd-mode"
-                      disabled={!canMutate}
-                      value={komdigiCfg.mode}
-                      onChange={(e) =>
-                        setKomdigiCfg((p) => ({ ...p, mode: e.target.value === 'cluster_mirror' ? 'cluster_mirror' : 'direct_pull' }))
-                      }
-                    >
-                      <option value="direct_pull">{translate(lang, 'komdigi.modeDirect')}</option>
-                      <option value="cluster_mirror">{translate(lang, 'komdigi.modeMirror')}</option>
-                    </Select>
-                  </Field>
-                </div>
-
-                <Field label={translate(lang, 'komdigi.primaries')} htmlFor="kd-primaries" hint={translate(lang, 'komdigi.primariesHint')}>
-                  <TextArea
-                    id="kd-primaries"
-                    rows={2}
-                    disabled={!canMutate}
-                    value={primariesText}
-                    onChange={(e) => setPrimariesText(e.target.value)}
-                  />
-                </Field>
-
-                {canMutate && (
-                  <div className="flex justify-end border-t pt-4" style={{ borderColor: 'var(--divider-soft)' }}>
-                    <Button type="submit" icon={Save} loading={savingKey === 'komdigi_config'} disabled={savingKey !== null}>
-                      {savingKey === 'komdigi_config' ? translate(lang, 'policy.saving') : translate(lang, 'policy.saveMarksPending')}
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </Panel>
-          </form>
+          {saved.fromLegacy && <Notice tone="info">{translate(lang, 'rpz.legacyNote')}</Notice>}
 
           <Panel
             flush
-            title={translate(lang, 'komdigi.syncStatusTitle')}
+            title={translate(lang, 'rpz.tabConfig')}
+            description={versionTag('rpz_sources')}
+            actions={
+              <>
+                <HelpTip lang={lang} text={translate(lang, 'rpz.helpConfig')} align="right" />
+                {dirty && <StatusBadge variant="warn">{translate(lang, 'rpz.unsaved')}</StatusBadge>}
+                {canMutate && (
+                  <>
+                    <Button variant="secondary" size="sm" icon={Plus} onClick={openAddSource} disabled={sources.length >= MAX_SOURCES}>
+                      {translate(lang, 'rpz.srcAdd')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      icon={Save}
+                      loading={savingKey === 'rpz_sources'}
+                      disabled={!dirty || savingKey !== null}
+                      onClick={() => void savePolicy('rpz_sources', sources)}
+                    >
+                      {savingKey === 'rpz_sources' ? translate(lang, 'policy.saving') : translate(lang, 'rpz.saveSources')}
+                    </Button>
+                  </>
+                )}
+              </>
+            }
+          >
+            <DataTable
+              caption={translate(lang, 'rpz.tabConfig')}
+              columns={sourceColumns}
+              rows={sources}
+              rowKey={(src) => src.id}
+              loading={loading}
+              loadingLabel={translate(lang, 'common.loading')}
+              empty={{
+                title: translate(lang, 'rpz.srcEmpty'),
+                hint: translate(lang, 'rpz.srcEmptyHint'),
+                action: canMutate ? (
+                  <Button size="sm" icon={Plus} onClick={openAddSource}>
+                    {translate(lang, 'rpz.srcAdd')}
+                  </Button>
+                ) : undefined,
+              }}
+            />
+          </Panel>
+
+          <Panel
+            flush
+            title={translate(lang, 'rpz.syncStatusTitle')}
             actions={
               canMutate && onlineNodes.length > 0 ? (
                 <>
-                  <div className="w-[220px]">
-                    <Select
-                      aria-label={translate(lang, 'komdigi.targetNode')}
-                      value={syncTargetNodeId}
-                      onChange={(e) => setSyncTargetNodeId(e.target.value)}
-                    >
+                  <div className="w-[200px]">
+                    <Select aria-label={translate(lang, 'rpz.targetNode')} value={syncTargetNodeId} onChange={(e) => setSyncTargetNodeId(e.target.value)}>
                       {onlineNodes.map((n) => (
                         <option key={n.node_id} value={n.node_id}>
                           {n.name} ({n.role})
@@ -931,19 +1146,31 @@ export function KomdigiBlocklist({
                       ))}
                     </Select>
                   </div>
-                  <Button icon={RefreshCw} loading={syncingRpz} disabled={!syncTargetNodeId} onClick={() => void handleTriggerManualSync()}>
-                    {syncingRpz ? translate(lang, 'komdigi.syncingNode') : translate(lang, 'komdigi.triggerSync')}
+                  <div className="w-[200px]">
+                    <Select aria-label={translate(lang, 'rpz.syncSource')} value={syncSourceId} onChange={(e) => setSyncSourceId(e.target.value)}>
+                      <option value="">{translate(lang, 'rpz.allSources')}</option>
+                      {saved.sources
+                        .filter((src) => src.enabled)
+                        .map((src) => (
+                          <option key={src.id} value={src.id}>
+                            {src.name || src.id}
+                          </option>
+                        ))}
+                    </Select>
+                  </div>
+                  <Button icon={RefreshCw} loading={syncingRpz} disabled={!syncTargetNodeId} onClick={() => void handleTriggerManualSync(syncSourceId || undefined)}>
+                    {syncingRpz ? translate(lang, 'rpz.syncingNode') : translate(lang, 'rpz.triggerSync')}
                   </Button>
                 </>
               ) : undefined
             }
           >
             <DataTable
-              caption={translate(lang, 'komdigi.syncStatusTitle')}
+              caption={translate(lang, 'rpz.syncStatusTitle')}
               columns={syncColumns}
               rows={onlineNodes}
               rowKey={(n) => n.node_id}
-              empty={{ title: translate(lang, 'komdigi.emptySync'), hint: translate(lang, 'komdigi.emptySyncHint') }}
+              empty={{ title: translate(lang, 'rpz.emptySync'), hint: translate(lang, 'rpz.emptySyncHint') }}
             />
           </Panel>
         </>
@@ -966,7 +1193,7 @@ export function KomdigiBlocklist({
                     setBulkOpen(true);
                   }}
                 >
-                  {translate(lang, 'komdigi.bulkImportBtn')}
+                  {translate(lang, 'rpz.bulkImportBtn')}
                 </Button>
                 {saveButton('custom_blocklist', customBlocklist)}
               </>
@@ -980,7 +1207,7 @@ export function KomdigiBlocklist({
               style={{ borderColor: 'var(--divider-soft)' }}
             >
               <div className="md:col-span-5">
-                <Field label={translate(lang, 'komdigi.addRuleDomain')} htmlFor="kd-new-domain">
+                <Field label={translate(lang, 'rpz.addRuleDomain')} htmlFor="kd-new-domain">
                   <TextInput
                     id="kd-new-domain"
                     type="text"
@@ -991,7 +1218,7 @@ export function KomdigiBlocklist({
                 </Field>
               </div>
               <div className="md:col-span-3">
-                <Field label={translate(lang, 'komdigi.ruleAction')} htmlFor="kd-new-kind">
+                <Field label={translate(lang, 'rpz.ruleAction')} htmlFor="kd-new-kind">
                   <Select id="kd-new-kind" value={newBlockKind} onChange={(e) => setNewBlockKind(e.target.value as ActionKind)}>
                     {actionOptions}
                   </Select>
@@ -999,7 +1226,7 @@ export function KomdigiBlocklist({
               </div>
               <div className="md:col-span-2">
                 {newBlockKind === 'cname' && (
-                  <Field label={translate(lang, 'komdigi.cnameTarget')} htmlFor="kd-new-cname">
+                  <Field label={translate(lang, 'rpz.cnameTarget')} htmlFor="kd-new-cname">
                     <TextInput
                       id="kd-new-cname"
                       type="text"
@@ -1012,7 +1239,7 @@ export function KomdigiBlocklist({
               </div>
               <div className="md:col-span-2">
                 <Button type="submit" variant="secondary" icon={Plus} fullWidth>
-                  {translate(lang, 'komdigi.addRule')}
+                  {translate(lang, 'rpz.addRule')}
                 </Button>
               </div>
             </form>
@@ -1021,10 +1248,10 @@ export function KomdigiBlocklist({
           <div className="border-b px-5 py-3" style={{ borderColor: 'var(--divider-soft)' }}>
             <TextInput
               type="text"
-              aria-label={translate(lang, 'komdigi.searchDomain')}
+              aria-label={translate(lang, 'rpz.searchDomain')}
               value={blockFilter}
               onChange={(e) => setBlockFilter(e.target.value)}
-              placeholder={translate(lang, 'komdigi.searchDomain')}
+              placeholder={translate(lang, 'rpz.searchDomain')}
             />
           </div>
 
@@ -1034,7 +1261,7 @@ export function KomdigiBlocklist({
               columns={blockColumns}
               rows={filteredBlocklist.slice(0, 500)}
               rowKey={(rule) => rule.domain}
-              empty={{ title: translate(lang, 'komdigi.emptyBlocklist'), hint: translate(lang, 'komdigi.emptyBlocklistHint') }}
+              empty={{ title: translate(lang, 'rpz.emptyBlocklist'), hint: translate(lang, 'rpz.emptyBlocklistHint') }}
             />
           </div>
           {filteredBlocklist.length > 500 && (
@@ -1052,7 +1279,7 @@ export function KomdigiBlocklist({
           description={versionTag('whitelist')}
           actions={
             <>
-              <HelpTip lang={lang} text={translate(lang, 'komdigi.helpWhitelist')} align="right" />
+              <HelpTip lang={lang} text={translate(lang, 'rpz.helpWhitelist')} align="right" />
               {saveButton('whitelist', whitelist)}
             </>
           }
@@ -1066,14 +1293,14 @@ export function KomdigiBlocklist({
               <div className="flex-1">
                 <TextInput
                   type="text"
-                  aria-label={translate(lang, 'komdigi.whitelistAddPlaceholder')}
+                  aria-label={translate(lang, 'rpz.whitelistAddPlaceholder')}
                   value={newWlInput}
                   onChange={(e) => setNewWlInput(e.target.value)}
-                  placeholder={translate(lang, 'komdigi.whitelistAddPlaceholder')}
+                  placeholder={translate(lang, 'rpz.whitelistAddPlaceholder')}
                 />
               </div>
               <Button type="submit" variant="secondary" icon={Plus}>
-                {translate(lang, 'komdigi.addWhitelist')}
+                {translate(lang, 'rpz.addWhitelist')}
               </Button>
             </form>
           )}
@@ -1081,10 +1308,10 @@ export function KomdigiBlocklist({
           <div className="border-b px-5 py-3" style={{ borderColor: 'var(--divider-soft)' }}>
             <TextInput
               type="text"
-              aria-label={translate(lang, 'komdigi.searchDomain')}
+              aria-label={translate(lang, 'rpz.searchDomain')}
               value={wlFilter}
               onChange={(e) => setWlFilter(e.target.value)}
-              placeholder={translate(lang, 'komdigi.searchDomain')}
+              placeholder={translate(lang, 'rpz.searchDomain')}
             />
           </div>
 
@@ -1094,7 +1321,7 @@ export function KomdigiBlocklist({
               columns={whitelistColumns}
               rows={filteredWhitelist}
               rowKey={(dom) => dom}
-              empty={{ title: translate(lang, 'komdigi.emptyWhitelist'), hint: translate(lang, 'komdigi.emptyWhitelistHint') }}
+              empty={{ title: translate(lang, 'rpz.emptyWhitelist'), hint: translate(lang, 'rpz.emptyWhitelistHint') }}
             />
           </div>
         </Panel>
@@ -1107,7 +1334,7 @@ export function KomdigiBlocklist({
           description={versionTag('local_overrides')}
           actions={
             <>
-              <HelpTip lang={lang} text={translate(lang, 'komdigi.helpOverrides')} align="right" />
+              <HelpTip lang={lang} text={translate(lang, 'rpz.helpOverrides')} align="right" />
               {saveButton('local_overrides', localOverrides)}
             </>
           }
@@ -1116,14 +1343,14 @@ export function KomdigiBlocklist({
             <form onSubmit={handleSaveOverrideItem} className="space-y-4 border-b px-5 py-4" style={{ borderColor: 'var(--divider-soft)' }}>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
                 <div className="md:col-span-2">
-                  <Field label={translate(lang, 'komdigi.overrideName')} htmlFor="kd-ov-name">
+                  <Field label={translate(lang, 'rpz.overrideName')} htmlFor="kd-ov-name">
                     <TextInput id="kd-ov-name" type="text" value={ovName} onChange={(e) => setOvName(e.target.value)} placeholder="portal.isp.internal" />
                   </Field>
                 </div>
-                <Field label={translate(lang, 'komdigi.overrideTtl')} htmlFor="kd-ov-ttl">
+                <Field label={translate(lang, 'rpz.overrideTtl')} htmlFor="kd-ov-ttl">
                   <TextInput id="kd-ov-ttl" type="number" min={1} value={ovTtl} onChange={(e) => setOvTtl(e.target.value)} />
                 </Field>
-                <Field label={translate(lang, 'komdigi.overrideCname')} htmlFor="kd-ov-cname">
+                <Field label={translate(lang, 'rpz.overrideCname')} htmlFor="kd-ov-cname">
                   <TextInput
                     id="kd-ov-cname"
                     type="text"
@@ -1136,7 +1363,7 @@ export function KomdigiBlocklist({
               </div>
 
               <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                <Field label={translate(lang, 'komdigi.overrideA')} htmlFor="kd-ov-a">
+                <Field label={translate(lang, 'rpz.overrideA')} htmlFor="kd-ov-a">
                   <TextInput
                     id="kd-ov-a"
                     type="text"
@@ -1146,7 +1373,7 @@ export function KomdigiBlocklist({
                     placeholder="10.10.10.5, 10.10.10.6"
                   />
                 </Field>
-                <Field label={translate(lang, 'komdigi.overrideAaaa')} htmlFor="kd-ov-aaaa">
+                <Field label={translate(lang, 'rpz.overrideAaaa')} htmlFor="kd-ov-aaaa">
                   <TextInput
                     id="kd-ov-aaaa"
                     type="text"
@@ -1156,7 +1383,7 @@ export function KomdigiBlocklist({
                     placeholder="2001:db8::5"
                   />
                 </Field>
-                <Field label={translate(lang, 'komdigi.overrideTxt')} htmlFor="kd-ov-txt">
+                <Field label={translate(lang, 'rpz.overrideTxt')} htmlFor="kd-ov-txt">
                   <TextArea
                     id="kd-ov-txt"
                     rows={1}
@@ -1175,7 +1402,7 @@ export function KomdigiBlocklist({
                   </Button>
                 )}
                 <Button type="submit" variant="secondary" icon={Plus}>
-                  {editingOvIndex !== null ? translate(lang, 'komdigi.updateOverride') : translate(lang, 'komdigi.addOverride')}
+                  {editingOvIndex !== null ? translate(lang, 'rpz.updateOverride') : translate(lang, 'rpz.addOverride')}
                 </Button>
               </div>
             </form>
@@ -1184,10 +1411,10 @@ export function KomdigiBlocklist({
           <div className="border-b px-5 py-3" style={{ borderColor: 'var(--divider-soft)' }}>
             <TextInput
               type="text"
-              aria-label={translate(lang, 'komdigi.searchDomain')}
+              aria-label={translate(lang, 'rpz.searchDomain')}
               value={ovFilter}
               onChange={(e) => setOvFilter(e.target.value)}
-              placeholder={translate(lang, 'komdigi.searchDomain')}
+              placeholder={translate(lang, 'rpz.searchDomain')}
             />
           </div>
 
@@ -1196,50 +1423,151 @@ export function KomdigiBlocklist({
             columns={overrideColumns}
             rows={filteredOverrides}
             rowKey={(ov) => ov.name}
-            empty={{ title: translate(lang, 'komdigi.emptyOverrides'), hint: translate(lang, 'komdigi.emptyOverridesHint') }}
+            empty={{ title: translate(lang, 'rpz.emptyOverrides'), hint: translate(lang, 'rpz.emptyOverridesHint') }}
           />
         </Panel>
+      )}
+
+      {draft && (
+        <Modal
+          size="md"
+          title={translate(lang, draft.index >= 0 ? 'rpz.srcEdit' : 'rpz.srcAdd')}
+          closeLabel={translate(lang, 'common.close')}
+          onClose={() => setDraft(null)}
+          footer={
+            <>
+              <Button variant="quiet" onClick={() => setDraft(null)}>
+                {translate(lang, 'common.cancel')}
+              </Button>
+              <Button type="submit" form="rpz-source-form" icon={Save}>
+                {translate(lang, draft.index >= 0 ? 'common.save' : 'rpz.srcAdd')}
+              </Button>
+            </>
+          }
+        >
+          <form id="rpz-source-form" onSubmit={handleDraftSubmit} className="space-y-4">
+            {draftError && <Notice tone="danger">{draftError}</Notice>}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label={translate(lang, 'rpz.srcName')} htmlFor="rpz-name" hint={translate(lang, 'rpz.srcNameHint')}>
+                <TextInput
+                  id="rpz-name"
+                  type="text"
+                  value={draft.name}
+                  onChange={(e) =>
+                    setDraft((d) => (d ? { ...d, name: e.target.value, id: d.idTouched ? d.id : slugifySourceId(e.target.value) } : d))
+                  }
+                />
+              </Field>
+              <Field label={translate(lang, 'rpz.srcId')} htmlFor="rpz-id" hint={translate(lang, 'rpz.srcIdHint')}>
+                <TextInput
+                  id="rpz-id"
+                  type="text"
+                  disabled={draft.index >= 0}
+                  value={draft.id}
+                  onChange={(e) => setDraft((d) => (d ? { ...d, id: e.target.value.toLowerCase(), idTouched: true } : d))}
+                />
+              </Field>
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label={translate(lang, 'rpz.zone')} htmlFor="rpz-zone">
+                <TextInput id="rpz-zone" type="text" value={draft.zone} onChange={(e) => setDraft((d) => (d ? { ...d, zone: e.target.value } : d))} />
+              </Field>
+              <Field label={translate(lang, 'rpz.pollInterval')} htmlFor="rpz-poll">
+                <TextInput
+                  id="rpz-poll"
+                  type="number"
+                  min={MIN_POLL_SECONDS}
+                  value={draft.poll}
+                  onChange={(e) => setDraft((d) => (d ? { ...d, poll: e.target.value } : d))}
+                />
+              </Field>
+            </div>
+            <Field label={translate(lang, 'rpz.syncMode')} htmlFor="rpz-mode">
+              <Select
+                id="rpz-mode"
+                value={draft.mode}
+                onChange={(e) => setDraft((d) => (d ? { ...d, mode: e.target.value === 'cluster_mirror' ? 'cluster_mirror' : 'direct_pull' } : d))}
+              >
+                <option value="direct_pull">{translate(lang, 'rpz.modeDirect')}</option>
+                <option value="cluster_mirror">{translate(lang, 'rpz.modeMirror')}</option>
+              </Select>
+            </Field>
+            {draft.mode === 'direct_pull' && (
+              <Field label={translate(lang, 'rpz.primaries')} htmlFor="rpz-servers" hint={translate(lang, 'rpz.primariesHint')}>
+                <TextArea
+                  id="rpz-servers"
+                  rows={3}
+                  value={draft.serversText}
+                  onChange={(e) => setDraft((d) => (d ? { ...d, serversText: e.target.value } : d))}
+                />
+              </Field>
+            )}
+            <label className="flex cursor-pointer items-center gap-2.5 text-body">
+              <input
+                type="checkbox"
+                checked={draft.enabled}
+                onChange={(e) => setDraft((d) => (d ? { ...d, enabled: e.target.checked } : d))}
+                className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
+              />
+              <span>{translate(lang, 'rpz.enabled')}</span>
+            </label>
+            <div className="space-y-1">
+              <label className="flex cursor-pointer items-center gap-2.5 text-body">
+                <input
+                  type="checkbox"
+                  checked={draft.allowShrink}
+                  onChange={(e) => setDraft((d) => (d ? { ...d, allowShrink: e.target.checked } : d))}
+                  className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
+                />
+                <span>{translate(lang, 'rpz.srcAllowShrink')}</span>
+              </label>
+              <p className="m-0 pl-[26px] text-caption" style={{ color: 'var(--text-muted)' }}>
+                {translate(lang, 'rpz.srcAllowShrinkHint')}
+              </p>
+            </div>
+          </form>
+        </Modal>
       )}
 
       {bulkOpen && (
         <Modal
           size="lg"
-          title={translate(lang, 'komdigi.bulkModalTitle')}
+          title={translate(lang, 'rpz.bulkModalTitle')}
           closeLabel={translate(lang, 'common.close')}
           onClose={() => setBulkOpen(false)}
         >
           <p className="m-0 text-body" style={{ color: 'var(--text-secondary)' }}>
-            {translate(lang, 'komdigi.bulkHelp')}
+            {translate(lang, 'rpz.bulkHelp')}
           </p>
 
           <div className="flex flex-wrap items-center gap-3">
             <label className="apple-pressable inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1.5 rounded-chip border border-[var(--border)] bg-[var(--bg-surface-2)] px-3.5 text-label text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]">
               <Upload className="h-4 w-4" aria-hidden="true" />
-              <span>{translate(lang, 'komdigi.bulkUploadFile')}</span>
+              <span>{translate(lang, 'rpz.bulkUploadFile')}</span>
               <input type="file" accept=".txt,.hosts,.zone,.rpz,.list,.db" onChange={(e) => void handleBulkFileUpload(e)} className="hidden" />
             </label>
             <div className="min-w-48 flex-1">
               <TextInput
                 type="text"
-                aria-label={translate(lang, 'komdigi.bulkZoneHint')}
+                aria-label={translate(lang, 'rpz.bulkZoneHint')}
                 value={bulkZoneHint}
                 onChange={(e) => setBulkZoneHint(e.target.value)}
-                placeholder={translate(lang, 'komdigi.bulkZoneHint')}
+                placeholder={translate(lang, 'rpz.bulkZoneHint')}
               />
             </div>
           </div>
 
           <TextArea
             rows={7}
-            aria-label={translate(lang, 'komdigi.bulkContentPlaceholder')}
+            aria-label={translate(lang, 'rpz.bulkContentPlaceholder')}
             value={bulkContent}
             onChange={(e) => setBulkContent(e.target.value)}
-            placeholder={translate(lang, 'komdigi.bulkContentPlaceholder')}
+            placeholder={translate(lang, 'rpz.bulkContentPlaceholder')}
           />
 
           <div className="flex justify-end">
             <Button icon={Search} loading={bulkAnalyzing} onClick={() => void handleRunBulkPreview()}>
-              {bulkAnalyzing ? translate(lang, 'komdigi.bulkAnalyzing') : translate(lang, 'komdigi.bulkPreviewRun')}
+              {bulkAnalyzing ? translate(lang, 'rpz.bulkAnalyzing') : translate(lang, 'rpz.bulkPreviewRun')}
             </Button>
           </div>
 
@@ -1253,14 +1581,14 @@ export function KomdigiBlocklist({
             <div className="space-y-4">
               <StatStrip
                 items={[
-                  { label: translate(lang, 'komdigi.bulkFormat'), value: <span className="text-lead">{bulkPreview.format}</span> },
-                  { label: translate(lang, 'komdigi.bulkValid'), value: bulkPreview.valid_domains.length.toLocaleString(), tone: 'ok' },
+                  { label: translate(lang, 'rpz.bulkFormat'), value: <span className="text-lead">{bulkPreview.format}</span> },
+                  { label: translate(lang, 'rpz.bulkValid'), value: bulkPreview.valid_domains.length.toLocaleString(), tone: 'ok' },
                   {
-                    label: translate(lang, 'komdigi.bulkInvalid'),
+                    label: translate(lang, 'rpz.bulkInvalid'),
                     value: bulkPreview.invalid_count.toLocaleString(),
                     tone: bulkPreview.invalid_count > 0 ? 'warn' : 'default',
                   },
-                  { label: translate(lang, 'komdigi.bulkDuplicate'), value: bulkPreview.duplicate_count.toLocaleString() },
+                  { label: translate(lang, 'rpz.bulkDuplicate'), value: bulkPreview.duplicate_count.toLocaleString() },
                 ]}
               />
 
@@ -1268,7 +1596,7 @@ export function KomdigiBlocklist({
                 <>
                   <div className="space-y-1.5">
                     <div className="text-label font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                      {translate(lang, 'komdigi.bulkSamplePreview')}
+                      {translate(lang, 'rpz.bulkSamplePreview')}
                     </div>
                     <pre
                       className="m-0 max-h-36 overflow-auto rounded-ctl border p-3 font-mono-tabular text-caption"
@@ -1281,7 +1609,7 @@ export function KomdigiBlocklist({
                   <div className="flex flex-wrap items-end justify-between gap-3 border-t pt-4" style={{ borderColor: 'var(--divider-soft)' }}>
                     <div className="flex flex-wrap items-end gap-3">
                       <div className="w-64">
-                        <Field label={translate(lang, 'komdigi.bulkApplyAction')} htmlFor="kd-bulk-kind">
+                        <Field label={translate(lang, 'rpz.bulkApplyAction')} htmlFor="kd-bulk-kind">
                           <Select id="kd-bulk-kind" value={bulkApplyKind} onChange={(e) => setBulkApplyKind(e.target.value as ActionKind)}>
                             {actionOptions}
                           </Select>
@@ -1289,14 +1617,14 @@ export function KomdigiBlocklist({
                       </div>
                       {bulkApplyKind === 'cname' && (
                         <div className="w-56">
-                          <Field label={translate(lang, 'komdigi.cnameTarget')} htmlFor="kd-bulk-cname">
+                          <Field label={translate(lang, 'rpz.cnameTarget')} htmlFor="kd-bulk-cname">
                             <TextInput id="kd-bulk-cname" type="text" value={bulkApplyCname} onChange={(e) => setBulkApplyCname(e.target.value)} />
                           </Field>
                         </div>
                       )}
                     </div>
                     <Button icon={CheckCircle2} onClick={handleApplyBulkPreview}>
-                      {translate(lang, 'komdigi.bulkApplyBtn')}
+                      {translate(lang, 'rpz.bulkApplyBtn')}
                     </Button>
                   </div>
                 </>

@@ -19,7 +19,7 @@ import { AuthPage } from './pages/AuthPage';
 import { ClusterOverview as ClusterOverviewPage } from './pages/ClusterOverview';
 import { NodeDetail } from './pages/NodeDetail';
 import { AccessedDomains } from './pages/AccessedDomains';
-import { KomdigiBlocklist } from './pages/KomdigiBlocklist';
+import { RpzBlocklist } from './pages/RpzBlocklist';
 import { ClientSubnets } from './pages/ClientSubnets';
 import { ReverseDNS } from './pages/ReverseDNS';
 import { BlockPageEditor } from './pages/BlockPageEditor';
@@ -296,9 +296,9 @@ export function App() {
       );
     }
 
-    if (route === 'komdigi-rpz') {
+    if (route === 'rpz') {
       return (
-        <KomdigiBlocklist
+        <RpzBlocklist
           lang={lang}
           user={user}
           overview={overview}

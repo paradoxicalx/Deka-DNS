@@ -28,6 +28,7 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { Panel } from '../components/ui/Panel';
 import { Segmented } from '../components/ui/Segmented';
 import { StatStrip } from '../components/ui/StatStrip';
+import { ruleSourceLabel } from '../lib/ruleLabels';
 
 type RangePreset = 'realtime' | '15m' | '1h' | '24h' | '7d' | '30d' | 'custom';
 type ExplorerTab = 'live' | 'grouped' | 'raw';
@@ -822,7 +823,7 @@ export function AccessedDomains({
       <StatusBadge variant={actionVariant(action, ruleSource)}>{action}</StatusBadge>
       {ruleSource && (
         <div className="text-caption" style={{ color: 'var(--text-muted)' }}>
-          {ruleSource}
+          {ruleSourceLabel(ruleSource)}
         </div>
       )}
     </div>

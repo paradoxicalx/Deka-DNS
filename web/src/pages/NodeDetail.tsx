@@ -9,8 +9,8 @@ import type {
   ClusterOverview,
   ClusterPolicy,
   EdgeStatsResponse,
-  KomdigiSyncResult,
-  KomdigiSyncState,
+  RpzSourceStatus,
+  RpzSourcesResponse,
   LocalInfo,
   LocalMetricsResponse,
   Peer,
@@ -34,8 +34,9 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { Panel } from '../components/ui/Panel';
 import { Segmented } from '../components/ui/Segmented';
 import { StatStrip } from '../components/ui/StatStrip';
+import { counterLabel, policyKeyLabel, ruleTypeLabel } from '../lib/ruleLabels';
 
-type NodeTab = 'overview' | 'edge' | 'unbound' | 'komdigi' | 'dig' | 'logs';
+type NodeTab = 'overview' | 'edge' | 'unbound' | 'rpz' | 'dig' | 'logs';
 
 interface NodeDetailProps {
   lang: Lang;
@@ -108,7 +109,7 @@ export function NodeDetail({
   const [metrics, setMetrics] = useState<LocalMetricsResponse | null>(null);
   const [nodeAlerts, setNodeAlerts] = useState<AlertEvent[]>([]);
   const [edgeStats, setEdgeStats] = useState<EdgeStatsResponse | null>(null);
-  const [komdigiState, setKomdigiState] = useState<KomdigiSyncState | null>(null);
+  const [rpzSources, setRpzSources] = useState<RpzSourcesResponse | null>(null);
   const [snapshots, setSnapshots] = useState<UnboundSnapshot[]>([]);
   const [policyDiff, setPolicyDiff] = useState<PolicyDiff | null>(null);
   const [clusterPolicies, setClusterPolicies] = useState<ClusterPolicy[]>([]);
@@ -196,10 +197,10 @@ export function NodeDetail({
             }
           }
         }
-      } else if (tab === 'komdigi') {
-        const kRes = await api.nodeKomdigiStatus(nodeId);
+      } else if (tab === 'rpz') {
+        const rRes = await api.nodeRpzSources(nodeId);
         if (tabSeqRef.current !== reqSeq) return;
-        setKomdigiState(kRes);
+        setRpzSources(rRes);
       } else if (tab === 'logs') {
         const [diffRes, logsRes] = await Promise.allSettled([
           api.nodePolicyDiff(nodeId),
@@ -228,7 +229,7 @@ export function NodeDetail({
     setMetrics(null);
     setNodeAlerts([]);
     setEdgeStats(null);
-    setKomdigiState(null);
+    setRpzSources(null);
     setSnapshots([]);
     setPolicyDiff(null);
     setClusterPolicies([]);
@@ -349,19 +350,24 @@ export function NodeDetail({
     }
   };
 
-  const handleKomdigiSync = async () => {
+  const handleRpzSync = async () => {
     if (!canMutate || actionBusy) return;
-    setActionBusy('komdigi-sync');
+    setActionBusy('rpz-sync');
     setFeedback(null);
     try {
-      const res: KomdigiSyncResult = await api.nodeKomdigiSync(nodeId);
+      const res = await api.nodeRpzSync(nodeId);
+      const failed = res.results.filter((r) => r.error);
+      const domains = res.results.reduce((sum, r) => sum + r.domain_count, 0);
       setFeedback({
-        kind: 'ok',
-        text: `${translate(lang, 'node.komdigiSyncedMsg')}: serial ${res.serial}, ${res.domain_count.toLocaleString()} domains (${res.transfer_mode})`,
+        kind: failed.length > 0 ? 'err' : 'ok',
+        text:
+          failed.length > 0
+            ? `${translate(lang, 'rpz.syncFailedSome')}: ${failed.map((r) => `${r.source_id} (${r.error})`).join('; ')}`
+            : `${translate(lang, 'node.rpzSyncedMsg')}: ${res.results.length} source(s), ${domains.toLocaleString()} domains`,
       });
       await loadTabData();
     } catch (err) {
-      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Komdigi sync failed' });
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'RPZ sync failed' });
     } finally {
       setActionBusy(null);
     }
@@ -434,7 +440,7 @@ export function NodeDetail({
     { id: 'overview', labelKey: 'node.tabOverview' },
     { id: 'edge', labelKey: 'node.tabEdge' },
     { id: 'unbound', labelKey: 'node.tabUnbound' },
-    { id: 'komdigi', labelKey: 'node.tabKomdigi' },
+    { id: 'rpz', labelKey: 'node.tabRpz' },
     { id: 'dig', labelKey: 'node.tabDig' },
     { id: 'logs', labelKey: 'node.tabLogs' },
   ];
@@ -443,9 +449,50 @@ export function NodeDetail({
   const pending = displaySyncStatus === 'pending_sync';
   const busy = actionBusy !== null;
 
+  const rpzColumns: Column<RpzSourceStatus>[] = [
+    {
+      key: 'source',
+      header: translate(lang, 'rpz.colSource'),
+      render: (row) => (
+        <div>
+          <div className="font-semibold">{row.source.name || row.source.id}</div>
+          <div className="font-mono-tabular text-caption" style={{ color: 'var(--text-muted)' }}>
+            {row.source.zone}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      header: translate(lang, 'rpz.colStatus'),
+      render: (row) => {
+        if (!row.source.enabled) return <StatusBadge variant="neutral">{translate(lang, 'rpz.statusOff')}</StatusBadge>;
+        if (!row.applied) return <StatusBadge variant="warn">{translate(lang, 'rpz.statusPending')}</StatusBadge>;
+        if (row.state?.last_error) return <StatusBadge variant="danger">{translate(lang, 'rpz.statusError')}</StatusBadge>;
+        if (!row.state || !row.state.last_sync_at) return <StatusBadge variant="neutral">{translate(lang, 'rpz.statusNever')}</StatusBadge>;
+        return <StatusBadge variant="ok">{translate(lang, 'rpz.statusOk')}</StatusBadge>;
+      },
+    },
+    { key: 'serial', header: translate(lang, 'node.rpzSerial'), mono: true, render: (row) => row.state?.soa_serial ?? '-' },
+    { key: 'domains', header: translate(lang, 'node.rpzDomains'), align: 'right', render: (row) => (row.state ? row.state.domain_count.toLocaleString() : '-') },
+    { key: 'mode', header: translate(lang, 'node.rpzMode'), mono: true, render: (row) => row.state?.last_sync_mode || row.source.mode },
+    { key: 'last', header: translate(lang, 'node.rpzLastSync'), mono: true, render: (row) => (row.state ? formatDateTime(row.state.last_sync_at) : '-') },
+    { key: 'from', header: translate(lang, 'node.rpzSource'), mono: true, render: (row) => row.state?.source_node_id || '-' },
+    {
+      key: 'error',
+      header: translate(lang, 'node.rpzError'),
+      wrap: true,
+      render: (row) => (
+        <span className="font-mono-tabular text-caption" style={{ color: row.state?.last_error ? 'var(--danger)' : 'var(--text-muted)' }}>
+          {row.state?.last_error || '-'}
+        </span>
+      ),
+    },
+  ];
+
   const alertColumns: Column<AlertEvent>[] = [
     { key: 'sev', header: translate(lang, 'alerts.colSeverity'), render: (al) => <StatusBadge variant={variantForStatus(al.severity)} dot>{al.severity}</StatusBadge> },
-    { key: 'rule', header: translate(lang, 'alerts.colRule'), mono: true, render: (al) => <span className="font-semibold">{al.rule_type}</span> },
+    { key: 'rule', header: translate(lang, 'alerts.colRule'), mono: true, render: (al) => <span className="font-semibold">{ruleTypeLabel(al.rule_type)}</span> },
     { key: 'msg', header: translate(lang, 'alerts.colMessage'), wrap: true, render: (al) => al.message },
     { key: 'ts', header: translate(lang, 'alerts.colTriggered'), mono: true, render: (al) => formatDateTime(al.triggered_at) },
     ...(canMutate
@@ -500,7 +547,7 @@ export function NodeDetail({
 
   const policyColumns: Column<PolicyDiff['policies'][number]>[] = policyDiff
     ? [
-        { key: 'key', header: translate(lang, 'node.colPolicy'), mono: true, render: (pol) => <span className="font-semibold">{pol.key}</span> },
+        { key: 'key', header: translate(lang, 'node.colPolicy'), mono: true, render: (pol) => <span className="font-semibold">{policyKeyLabel(pol.key)}</span> },
         {
           key: 'ver',
           header: translate(lang, 'node.colVersion'),
@@ -730,7 +777,7 @@ export function NodeDetail({
                 <StatStrip
                   items={[
                     { label: translate(lang, 'node.snapshotVersion'), value: `v${edgeStats.snapshot_version}` },
-                    { label: translate(lang, 'node.komdigiSerial'), value: String(edgeStats.komdigi_serial) },
+                    { label: translate(lang, 'node.rpzSerial'), value: String(edgeStats.komdigi_serial) },
                     { label: translate(lang, 'node.rpzDomains'), value: edgeStats.rpz_domain_count.toLocaleString() },
                     { label: translate(lang, 'node.cacheEntries'), value: edgeStats.cache_entries.toLocaleString() },
                   ]}
@@ -753,7 +800,7 @@ export function NodeDetail({
                         ['dropped_events', edgeStats.counters.dropped_events],
                       ] as const
                     ).map(([k, v]) => (
-                      <KeyValue key={k} label={k} value={v.toLocaleString()} />
+                      <KeyValue key={k} label={counterLabel(k)} value={v.toLocaleString()} />
                     ))}
                   </dl>
                 </div>
@@ -873,36 +920,30 @@ export function NodeDetail({
         </div>
       )}
 
-      {tab === 'komdigi' && (
+      {tab === 'rpz' && (
         <Panel
-          title={translate(lang, 'node.komdigiTitle')}
+          flush
+          title={translate(lang, 'node.rpzTitle')}
           actions={
             <>
-              <HelpTip lang={lang} text={translate(lang, 'help.komdigiSync')} />
+              <HelpTip lang={lang} text={translate(lang, 'help.rpzSync')} />
               {canMutate && (
-                <Button icon={RefreshCw} loading={actionBusy === 'komdigi-sync'} disabled={busy} onClick={() => void handleKomdigiSync()}>
-                  {translate(lang, 'node.komdigiTrigger')}
+                <Button icon={RefreshCw} loading={actionBusy === 'rpz-sync'} disabled={busy} onClick={() => void handleRpzSync()}>
+                  {translate(lang, 'node.rpzTrigger')}
                 </Button>
               )}
             </>
           }
         >
-          {komdigiState ? (
-            <dl className="m-0 grid grid-cols-1 gap-x-8 lg:grid-cols-2">
-              <KeyValue label={translate(lang, 'node.komdigiZone')} value={komdigiState.zone || '-'} />
-              <KeyValue label={translate(lang, 'node.komdigiSerial')} value={String(komdigiState.soa_serial)} />
-              <KeyValue label={translate(lang, 'node.rpzDomains')} value={komdigiState.domain_count.toLocaleString()} />
-              <KeyValue label={translate(lang, 'node.komdigiMode')} value={komdigiState.last_sync_mode || '-'} />
-              <KeyValue label={translate(lang, 'node.komdigiSource')} value={komdigiState.source_node_id || '-'} />
-              <KeyValue label={translate(lang, 'node.komdigiLastSync')} value={formatDateTime(komdigiState.last_sync_at)} />
-              <KeyValue label={translate(lang, 'node.komdigiSha')} value={komdigiState.bundle_sha256 || '-'} />
-              <KeyValue label={translate(lang, 'node.komdigiError')} value={komdigiState.last_error || '-'} />
-            </dl>
-          ) : (
-            <div className="text-label" style={{ color: 'var(--text-muted)' }}>
-              {loadingTab ? translate(lang, 'common.loading') : translate(lang, 'common.noData')}
-            </div>
-          )}
+          <DataTable
+            caption={translate(lang, 'node.rpzTitle')}
+            columns={rpzColumns}
+            rows={rpzSources?.sources ?? []}
+            rowKey={(row) => row.source.id}
+            loading={loadingTab && !rpzSources}
+            loadingLabel={translate(lang, 'common.loading')}
+            empty={{ title: translate(lang, 'rpz.srcEmpty'), hint: translate(lang, 'rpz.srcEmptyHint') }}
+          />
         </Panel>
       )}
 
@@ -967,7 +1008,7 @@ export function NodeDetail({
       )}
 
       {expandedPolicy && (
-        <Modal size="lg" title={expandedPolicy.key} closeLabel={closeLabel} onClose={() => setExpandedPolicyKey(null)}>
+        <Modal size="lg" title={policyKeyLabel(expandedPolicy.key)} closeLabel={closeLabel} onClose={() => setExpandedPolicyKey(null)}>
           <pre className="m-0 max-h-[60vh] overflow-auto rounded-ctl border p-4 font-mono-tabular text-caption" style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
             {formatJsonPretty(expandedPolicy.payload_json)}
           </pre>

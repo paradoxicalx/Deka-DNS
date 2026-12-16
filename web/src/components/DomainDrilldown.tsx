@@ -25,6 +25,7 @@ import { HelpTip } from './HelpTip';
 import { MetricsChart } from './MetricsChart';
 import type { Theme } from './Shell';
 import { StatusBadge } from './StatusBadge';
+import { ruleSourceLabel } from '../lib/ruleLabels';
 
 interface DomainDrilldownProps {
   lang: Lang;
@@ -677,7 +678,7 @@ export function DomainDrilldown({
                         <td className="px-2.5 py-1.5">{ev.rcode}</td>
                         <td className="px-2.5 py-1.5">{ev.action}</td>
                         <td className="px-2.5 py-1.5" style={{ color: 'var(--text-secondary)' }}>
-                          {ev.rule_source || '-'}
+                          {ev.rule_source ? ruleSourceLabel(ev.rule_source) : '-'}
                         </td>
                         <td className="px-2.5 py-1.5 text-right">{(ev.latency_us / 1000).toFixed(2)} ms</td>
                       </tr>

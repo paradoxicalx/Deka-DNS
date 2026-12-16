@@ -28,6 +28,7 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { Panel } from '../components/ui/Panel';
 import { Segmented } from '../components/ui/Segmented';
 import { StatStrip } from '../components/ui/StatStrip';
+import { ruleTypeLabel } from '../lib/ruleLabels';
 
 interface AlertsWebhooksProps {
   lang: Lang;
@@ -444,6 +445,7 @@ export function AlertsWebhooks({
       if (!q) return true;
       return (
         ev.rule_type.toLowerCase().includes(q) ||
+        ruleTypeLabel(ev.rule_type).includes(q) ||
         ev.node_id.toLowerCase().includes(q) ||
         ev.source_node_id.toLowerCase().includes(q) ||
         ev.message.toLowerCase().includes(q)
@@ -482,7 +484,7 @@ export function AlertsWebhooks({
         );
       },
     },
-    { key: 'rule', header: translate(lang, 'alerts.colRule'), mono: true, render: (ev) => <span className="font-semibold">{ev.rule_type}</span> },
+    { key: 'rule', header: translate(lang, 'alerts.colRule'), mono: true, render: (ev) => <span className="font-semibold">{ruleTypeLabel(ev.rule_type)}</span> },
     {
       key: 'node',
       header: translate(lang, 'alerts.colNode'),
@@ -796,9 +798,9 @@ export function AlertsWebhooks({
                 </RuleCard>
                 <RuleCard code="edge_down" severity="critical" title={translate(lang, 'alerts.ruleEdgeDown')} desc={translate(lang, 'alerts.ruleEdgeDownDesc')} />
                 <RuleCard code="unbound_down" severity="critical" title={translate(lang, 'alerts.ruleUnboundDown')} desc={translate(lang, 'alerts.ruleUnboundDownDesc')} />
-                <RuleCard code="komdigi_sync_failed" severity="critical" title={translate(lang, 'alerts.ruleKomdigiFailed')} desc={translate(lang, 'alerts.ruleKomdigiFailedDesc')} />
-                <RuleCard code="komdigi_stale" severity="warning" title={translate(lang, 'alerts.ruleKomdigiStale')} desc={translate(lang, 'alerts.ruleKomdigiStaleDesc')}>
-                  <Field label={translate(lang, 'alerts.ruleKomdigiStaleThreshold')} htmlFor="ar-stale">
+                <RuleCard code="rpz_sync_failed" severity="critical" title={translate(lang, 'alerts.ruleRpzFailed')} desc={translate(lang, 'alerts.ruleRpzFailedDesc')} />
+                <RuleCard code="rpz_stale" severity="warning" title={translate(lang, 'alerts.ruleRpzStale')} desc={translate(lang, 'alerts.ruleRpzStaleDesc')}>
+                  <Field label={translate(lang, 'alerts.ruleRpzStaleThreshold')} htmlFor="ar-stale">
                     <TextInput id="ar-stale" type="number" min={60} disabled={!canMutate} value={rules.komdigi_stale_seconds} onChange={setNum('komdigi_stale_seconds')} />
                   </Field>
                 </RuleCard>

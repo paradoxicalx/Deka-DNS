@@ -558,7 +558,7 @@ export function ClientSubnets({
                 </Select>
               </Field>
               {blockKind === 'cname' && (
-                <Field label={translate(lang, 'komdigi.cnameTarget')} htmlFor="sn-cname">
+                <Field label={translate(lang, 'rpz.cnameTarget')} htmlFor="sn-cname">
                   <TextInput id="sn-cname" type="text" value={blockCname} onChange={(e) => setBlockCname(e.target.value)} placeholder="safe.isp.net.id" />
                 </Field>
               )}

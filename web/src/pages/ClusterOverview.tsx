@@ -28,6 +28,7 @@ import { Notice } from '../components/ui/Notice';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Panel } from '../components/ui/Panel';
 import { StatStrip } from '../components/ui/StatStrip';
+import { policyKeyLabel } from '../lib/ruleLabels';
 
 type OfflineNode = { node_id: string; name: string; role: string; advertise_addr: string; error: string };
 type NodeRow = { kind: 'online'; node: LocalInfo } | { kind: 'offline'; node: OfflineNode };
@@ -779,7 +780,7 @@ export function ClusterOverview({
                         className="flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-2.5 text-left font-mono-tabular text-label"
                       >
                         <span className="flex min-w-0 items-center gap-2">
-                          <span className="truncate font-semibold">{pol.key}</span>
+                          <span className="truncate font-semibold">{policyKeyLabel(pol.key)}</span>
                           <StatusBadge variant={isNewerThanApplied ? 'warn' : 'neutral'}>v{pol.version}</StatusBadge>
                         </span>
                         <span className="shrink-0 text-micro" style={{ color: 'var(--text-muted)' }}>

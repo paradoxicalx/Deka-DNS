@@ -24,9 +24,9 @@ import type {
   DomainRollupsResponse,
   EdgeStatsResponse,
   ImportPreview,
+  RpzSourcesResponse,
+  RpzSyncResponse,
   JoinTokenMeta,
-  KomdigiSyncResult,
-  KomdigiSyncState,
   LocalAlertsResponse,
   LocalHealthResponse,
   LocalInfo,
@@ -373,11 +373,6 @@ export const api = {
     }),
 
   // Local & Node-scoped Proxied Endpoints
-  localKomdigiStatus: (zone?: string) =>
-    request<KomdigiSyncState>(`/api/v1/local/komdigi/status${buildQuery({ zone })}`, { method: 'GET' }),
-
-  localKomdigiSync: () =>
-    request<KomdigiSyncResult>('/api/v1/local/komdigi/sync', { method: 'POST' }),
 
   nodeInfo: (nodeId: string) =>
     request<LocalInfo>(`${nodeBase(nodeId)}/info`, { method: 'GET' }),
@@ -391,11 +386,14 @@ export const api = {
   nodeEdgeFlushCache: (nodeId: string) =>
     request<{ ok: boolean; node_id: string }>(`${nodeBase(nodeId)}/edge/flush-cache`, { method: 'POST' }),
 
-  nodeKomdigiStatus: (nodeId: string, zone?: string) =>
-    request<KomdigiSyncState>(`${nodeBase(nodeId)}/komdigi/status${buildQuery({ zone })}`, { method: 'GET' }),
+  nodeRpzSources: (nodeId: string) =>
+    request<RpzSourcesResponse>(`${nodeBase(nodeId)}/rpz/sources`, { method: 'GET' }),
 
-  nodeKomdigiSync: (nodeId: string) =>
-    request<KomdigiSyncResult>(`${nodeBase(nodeId)}/komdigi/sync`, { method: 'POST' }),
+  nodeRpzSync: (nodeId: string, sourceId?: string) =>
+    request<RpzSyncResponse>(`${nodeBase(nodeId)}/rpz/sync`, {
+      method: 'POST',
+      body: JSON.stringify(sourceId ? { id: sourceId } : {}),
+    }),
 
   nodePolicyDiff: (nodeId: string) =>
     request<PolicyDiff>(`${nodeBase(nodeId)}/policy-diff`, { method: 'GET' }),

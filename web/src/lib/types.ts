@@ -229,15 +229,29 @@ export interface CustomBlockRuleSpec {
   action: BlockAction | null;
 }
 
-export interface KomdigiConfig {
+/** One RPZ source: a zone fetched from upstream servers, or mirrored from an rpz_puller peer. */
+export interface RpzSource {
+  id: string;
+  name: string;
+  zone: string;
+  servers: string[];
+  poll_interval_seconds: number;
+  mode: 'direct_pull' | 'cluster_mirror';
+  enabled: boolean;
+  allow_large_shrink?: boolean;
+}
+
+/** The single-source configuration older versions stored as the komdigi_config policy. */
+export interface RpzLegacyConfig {
   enabled: boolean;
   zone: string;
   primary_servers: string[];
   poll_interval_seconds: number;
   mode: 'direct_pull' | 'cluster_mirror';
+  allow_large_shrink?: boolean;
 }
 
-export interface KomdigiSyncState {
+export interface RpzSyncState {
   zone: string;
   soa_serial: number;
   domain_count: number;
@@ -248,12 +262,29 @@ export interface KomdigiSyncState {
   bundle_sha256: string;
 }
 
-export interface KomdigiSyncResult {
+/** A source as one node sees it: whether the node runs it as configured, and its last sync. */
+export interface RpzSourceStatus {
+  source: RpzSource;
+  applied: boolean;
+  state: RpzSyncState | null;
+}
+
+export interface RpzSourcesResponse {
+  sources: RpzSourceStatus[];
+  pending_apply: boolean;
+}
+
+export interface RpzSyncItem {
+  source_id: string;
   serial: number;
   domain_count: number;
-  transfer_mode: string;
-  bundle_sha256: string;
   changed: boolean;
+  transfer_mode?: string;
+  error?: string;
+}
+
+export interface RpzSyncResponse {
+  results: RpzSyncItem[];
 }
 
 export interface ImportPreview {

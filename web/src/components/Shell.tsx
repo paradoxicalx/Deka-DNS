@@ -38,7 +38,7 @@ interface NavItem {
 const CLUSTER_NAV_ITEMS: NavItem[] = [
   { id: 'cluster-overview', labelKey: 'nav.clusterOverview', icon: LayoutDashboard },
   { id: 'accessed-domains', labelKey: 'nav.accessedDomains', icon: Activity },
-  { id: 'komdigi-rpz', labelKey: 'nav.komdigiRpz', icon: ShieldAlert },
+  { id: 'rpz', labelKey: 'nav.rpz', icon: ShieldAlert },
   { id: 'client-subnets', labelKey: 'nav.clientSubnets', icon: Network },
   { id: 'reverse-dns', labelKey: 'nav.reverseDns', icon: Globe },
   { id: 'block-page', labelKey: 'nav.blockPage', icon: ShieldCheck },

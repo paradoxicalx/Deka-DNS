@@ -8,13 +8,6 @@ import type {
   SoaSpec,
 } from './types';
 
-export const KOMDIGI_OFFICIAL_PRESET = {
-  zone: 'trustpositifkominfo',
-  primary_servers: ['139.255.196.202:53', '182.23.79.202:53'] as string[],
-  poll_interval_seconds: 300,
-  mode: 'direct_pull' as const,
-};
-
 export interface ParsedPolicy<T> {
   value: T;
   version: number;

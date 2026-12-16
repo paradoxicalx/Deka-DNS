@@ -773,6 +773,19 @@ const enMessages = {
 
   // Alerts & Webhooks
   'alerts.title': 'Alert Center, Rules & Webhooks',
+  'alerts.pageDesc': 'What the cluster is complaining about right now, which conditions raise an alert, and where notifications are sent. Alerts are evaluated on every node and merged here.',
+  'alerts.statFiring': 'Firing now',
+  'alerts.statUnacked': 'not acknowledged yet',
+  'alerts.statLoaded': 'Events loaded',
+  'alerts.statSources': 'Nodes not reporting',
+  'alerts.statWebhooks': 'Webhook targets',
+  'alerts.statWebhooksOn': 'enabled',
+  'alerts.statRules': 'Alert rules',
+  'alerts.rulesOn': 'Enabled',
+  'alerts.rulesOff': 'Disabled',
+  'alerts.statCooldown': 'cooldown',
+  'alerts.emptyEvents': 'No alerts match',
+  'alerts.emptyEventsHint': 'Nothing is firing under the current filters. Resolved and acknowledged alerts stay visible under their status filter.',
   'alerts.help':
     'Monitor firing/resolved cluster alerts, configure evaluation thresholds and cooldowns, and manage outbound webhook integrations.',
   'alerts.tabEvents': 'Alert Events',
@@ -1603,6 +1616,19 @@ const idMessages = {
 
   // Alerts & Webhooks
   'alerts.title': 'Pusat Alert, Aturan & Webhook',
+  'alerts.pageDesc': 'Apa yang sedang dikeluhkan cluster saat ini, kondisi apa yang memicu alert, dan ke mana notifikasi dikirim. Alert dievaluasi di setiap node lalu digabung di sini.',
+  'alerts.statFiring': 'Sedang firing',
+  'alerts.statUnacked': 'belum di-ack',
+  'alerts.statLoaded': 'Event termuat',
+  'alerts.statSources': 'Node tidak melapor',
+  'alerts.statWebhooks': 'Target webhook',
+  'alerts.statWebhooksOn': 'aktif',
+  'alerts.statRules': 'Aturan alert',
+  'alerts.rulesOn': 'Aktif',
+  'alerts.rulesOff': 'Nonaktif',
+  'alerts.statCooldown': 'cooldown',
+  'alerts.emptyEvents': 'Tidak ada alert yang cocok',
+  'alerts.emptyEventsHint': 'Tidak ada yang firing pada filter saat ini. Alert yang sudah resolved atau di-ack tetap terlihat di filter statusnya.',
   'alerts.help':
     'Pantau alert cluster yang aktif/selesai, atur ambang batas dan cooldown evaluasi, serta kelola target notifikasi webhook.',
   'alerts.tabEvents': 'Event Alert',

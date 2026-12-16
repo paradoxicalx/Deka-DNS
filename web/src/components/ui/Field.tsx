@@ -10,17 +10,17 @@ interface FieldProps {
 
 export function Field({ label, htmlFor, hint, error, children }: FieldProps) {
   return (
-    <div className="space-y-1.5">
-      <label htmlFor={htmlFor} className="block text-label font-semibold" style={{ color: 'var(--text-secondary)' }}>
+    <div className="flex h-full flex-col">
+      <label htmlFor={htmlFor} className="mb-1.5 block text-label font-semibold" style={{ color: 'var(--text-secondary)' }}>
         {label}
       </label>
-      {children}
+      <div className="mt-auto">{children}</div>
       {error ? (
-        <p className="m-0 text-caption" style={{ color: 'var(--danger)' }}>
+        <p className="mt-1.5 mb-0 text-caption" style={{ color: 'var(--danger)' }}>
           {error}
         </p>
       ) : hint ? (
-        <p className="m-0 text-caption" style={{ color: 'var(--text-muted)' }}>
+        <p className="mt-1.5 mb-0 text-caption" style={{ color: 'var(--text-muted)' }}>
           {hint}
         </p>
       ) : null}

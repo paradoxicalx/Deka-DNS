@@ -1447,7 +1447,7 @@ export function RpzBlocklist({
         >
           <form id="rpz-source-form" onSubmit={handleDraftSubmit} className="space-y-4">
             {draftError && <Notice tone="danger">{draftError}</Notice>}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
               <Field label={translate(lang, 'rpz.srcName')} htmlFor="rpz-name" hint={translate(lang, 'rpz.srcNameHint')}>
                 <TextInput
                   id="rpz-name"

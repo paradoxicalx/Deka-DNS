@@ -790,7 +790,7 @@ export function ReverseDNS({
               </Field>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2">
               <Field label={translate(lang, 'reverse.nsRecords')} htmlFor="rz-ns">
                 <TextArea id="rz-ns" rows={2} value={nsText} onChange={(e) => setNsText(e.target.value)} />
               </Field>

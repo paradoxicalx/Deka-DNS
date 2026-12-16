@@ -1,22 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import {
-  Activity,
-  AlertTriangle,
-  ArrowLeft,
-  CheckCircle2,
-  Cpu,
-  Database,
-  FileText,
-  Flame,
-  History,
-  Play,
-  RefreshCw,
-  RotateCcw,
-  Search,
-  ShieldAlert,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Play, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang } from '../lib/i18n';
 import type {
@@ -42,6 +25,15 @@ import { HelpTip } from '../components/HelpTip';
 import { MetricsChart } from '../components/MetricsChart';
 import type { Theme } from '../components/Shell';
 import { StatusBadge, variantForStatus } from '../components/StatusBadge';
+import { Button } from '../components/ui/Button';
+import { DataTable, type Column } from '../components/ui/DataTable';
+import { Field, TextInput } from '../components/ui/Field';
+import { Modal } from '../components/ui/Modal';
+import { Notice } from '../components/ui/Notice';
+import { PageHeader } from '../components/ui/PageHeader';
+import { Panel } from '../components/ui/Panel';
+import { Segmented } from '../components/ui/Segmented';
+import { StatStrip } from '../components/ui/StatStrip';
 
 type NodeTab = 'overview' | 'edge' | 'unbound' | 'komdigi' | 'dig' | 'logs';
 
@@ -84,6 +76,17 @@ function formatJsonPretty(raw: string): string {
   } catch {
     return raw;
   }
+}
+
+function KeyValue({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex min-w-0 items-baseline justify-between gap-3 border-b py-2 text-label" style={{ borderColor: 'var(--divider-soft)' }}>
+      <dt className="shrink-0" style={{ color: 'var(--text-secondary)' }}>
+        {label}
+      </dt>
+      <dd className="m-0 min-w-0 break-all text-right font-mono-tabular font-semibold">{value}</dd>
+    </div>
+  );
 }
 
 export function NodeDetail({
@@ -427,1138 +430,548 @@ export function NodeDetail({
 
   const latestMetric = metrics?.latest?.metrics ?? (metrics?.raw.length ? metrics.raw[metrics.raw.length - 1] : undefined);
 
-  const tabs: Array<{ id: NodeTab; labelKey: Parameters<typeof translate>[1]; icon: typeof Activity }> = [
-    { id: 'overview', labelKey: 'node.tabOverview', icon: Activity },
-    { id: 'edge', labelKey: 'node.tabEdge', icon: Flame },
-    { id: 'unbound', labelKey: 'node.tabUnbound', icon: Database },
-    { id: 'komdigi', labelKey: 'node.tabKomdigi', icon: ShieldAlert },
-    { id: 'dig', labelKey: 'node.tabDig', icon: Search },
-    { id: 'logs', labelKey: 'node.tabLogs', icon: FileText },
+  const tabs: Array<{ id: NodeTab; labelKey: Parameters<typeof translate>[1] }> = [
+    { id: 'overview', labelKey: 'node.tabOverview' },
+    { id: 'edge', labelKey: 'node.tabEdge' },
+    { id: 'unbound', labelKey: 'node.tabUnbound' },
+    { id: 'komdigi', labelKey: 'node.tabKomdigi' },
+    { id: 'dig', labelKey: 'node.tabDig' },
+    { id: 'logs', labelKey: 'node.tabLogs' },
   ];
 
+  const closeLabel = translate(lang, 'common.close');
+  const pending = displaySyncStatus === 'pending_sync';
+  const busy = actionBusy !== null;
+
+  const alertColumns: Column<AlertEvent>[] = [
+    { key: 'sev', header: translate(lang, 'alerts.colSeverity'), render: (al) => <StatusBadge variant={variantForStatus(al.severity)} dot>{al.severity}</StatusBadge> },
+    { key: 'rule', header: translate(lang, 'alerts.colRule'), mono: true, render: (al) => <span className="font-semibold">{al.rule_type}</span> },
+    { key: 'msg', header: translate(lang, 'alerts.colMessage'), wrap: true, render: (al) => al.message },
+    { key: 'ts', header: translate(lang, 'alerts.colTriggered'), mono: true, render: (al) => formatDateTime(al.triggered_at) },
+    ...(canMutate
+      ? [
+          {
+            key: 'ack',
+            header: translate(lang, 'common.actions'),
+            align: 'right' as const,
+            render: (al: AlertEvent) => (
+              <Button variant="quiet" size="sm" icon={CheckCircle2} disabled={busy} onClick={() => void handleAckAlert(al.id)}>
+                {translate(lang, 'node.ackAlert')}
+              </Button>
+            ),
+          },
+        ]
+      : []),
+  ];
+
+  const snapshotColumns: Column<UnboundSnapshot>[] = [
+    {
+      key: 'id',
+      header: 'ID',
+      mono: true,
+      render: (snap) => (
+        <span className="inline-flex flex-wrap items-center gap-2">
+          {snap.id}
+          {snapshots[0]?.id === snap.id && <StatusBadge variant="ok">{translate(lang, 'node.latestBadge')}</StatusBadge>}
+        </span>
+      ),
+    },
+    { key: 'created', header: translate(lang, 'node.colCreated'), mono: true, render: (snap) => formatDateTime(snap.created_at) },
+    { key: 'actor', header: translate(lang, 'node.colActor'), mono: true, render: (snap) => <span title={snap.created_by}>{snap.created_by.length > 14 ? `${snap.created_by.slice(0, 8)}…` : snap.created_by}</span> },
+    { key: 'note', header: translate(lang, 'node.unboundNote'), wrap: true, render: (snap) => snap.note || '-' },
+    {
+      key: 'actions',
+      header: translate(lang, 'common.actions'),
+      align: 'right',
+      render: (snap) => (
+        <div className="inline-flex items-center gap-2">
+          <Button variant="quiet" size="sm" onClick={() => setExpandedSnapId(snap.id)}>
+            {translate(lang, 'node.unboundShowConfig')}
+          </Button>
+          {canMutate && (
+            <Button variant="quiet" size="sm" icon={RotateCcw} disabled={busy} onClick={() => void handleUnboundRollback(snap.id)}>
+              {translate(lang, 'node.unboundRollback')}
+            </Button>
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  const policyColumns: Column<PolicyDiff['policies'][number]>[] = policyDiff
+    ? [
+        { key: 'key', header: translate(lang, 'node.colPolicy'), mono: true, render: (pol) => <span className="font-semibold">{pol.key}</span> },
+        {
+          key: 'ver',
+          header: translate(lang, 'node.colVersion'),
+          render: (pol) => <StatusBadge variant={pol.version > policyDiff.applied_version ? 'warn' : 'neutral'}>v{pol.version}</StatusBadge>,
+        },
+        {
+          key: 'view',
+          header: translate(lang, 'common.actions'),
+          align: 'right',
+          render: (pol) => (
+            <Button variant="quiet" size="sm" onClick={() => setExpandedPolicyKey(pol.key)}>
+              {translate(lang, 'node.viewJson')}
+            </Button>
+          ),
+        },
+      ]
+    : [];
+
+  const auditColumns: Column<AuditLog>[] = [
+    { key: 'ts', header: translate(lang, 'node.colTime'), mono: true, render: (log) => formatDateTime(log.ts) },
+    { key: 'action', header: translate(lang, 'node.colAction'), mono: true, render: (log) => <span className="font-semibold" style={{ color: 'var(--accent-text)' }}>{log.action}</span> },
+    { key: 'actor', header: translate(lang, 'node.colActor'), render: (log) => `${log.actor.length > 14 ? `${log.actor.slice(0, 8)}…` : log.actor} (${log.actor_role})` },
+    { key: 'target', header: translate(lang, 'node.colTarget'), mono: true, wrap: true, render: (log) => <span title={log.target || undefined}>{log.target ? (log.target.length > 24 ? `${log.target.slice(0, 8)}…` : log.target) : '-'}</span> },
+  ];
+
+  const numField = (
+    id: string,
+    label: string,
+    value: number,
+    min: number,
+    set: (n: number) => void,
+    fallback: number,
+    max?: number,
+  ) => (
+    <Field label={label} htmlFor={id}>
+      <TextInput id={id} type="number" min={min} max={max} disabled={!canMutate} value={value} onChange={(e) => set(Number(e.target.value) || fallback)} />
+    </Field>
+  );
+
+  const expandedSnap = snapshots.find((x) => x.id === expandedSnapId) ?? null;
+  const expandedPolicy = policyDiff?.policies.find((x) => x.key === expandedPolicyKey) ?? null;
+
   return (
-    <div className="space-y-6">
-      {/* Hero KPI Surface — Apple Near-Black Tile */}
-      <section
-        className="rounded-[18px] p-6 sm:p-8"
-        style={{ backgroundColor: 'var(--tile-dark)', color: 'var(--on-dark)' }}
-      >
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-2.5 min-w-0">
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={onBackToCluster}
-                className="apple-pressable inline-flex items-center gap-1.5 text-[14px] font-normal hover:underline cursor-pointer"
-                style={{ color: 'var(--link-on-dark)' }}
-              >
-                <ArrowLeft className="h-4 w-4" />
-                <span>{translate(lang, 'node.backToCluster')}</span>
-              </button>
-
-              <span style={{ color: 'rgba(255, 255, 255, 0.25)' }}>·</span>
-
-              <span
-                className="text-[12px] font-normal font-mono-tabular"
-                style={{ color: 'var(--on-dark-muted)' }}
-              >
-                {nodeId} · {displayRole} · {displayAddr}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <h1 className="m-0 font-display text-[34px] sm:text-[40px] font-semibold tracking-[-0.025em] leading-[1.1] text-white">
-                {displayName}
-              </h1>
-
-              <span
-                className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-semibold leading-none font-mono-tabular"
-                style={{
-                  backgroundColor: isOnline ? 'rgba(48, 209, 88, 0.16)' : 'rgba(255, 69, 58, 0.16)',
-                  borderColor: isOnline ? 'rgba(48, 209, 88, 0.35)' : 'rgba(255, 69, 58, 0.35)',
-                  color: isOnline ? '#30d158' : '#ff453a',
-                }}
-              >
-                <span
-                  className="h-1.5 w-1.5 rounded-full shrink-0"
-                  style={{ backgroundColor: isOnline ? '#30d158' : '#ff453a' }}
-                />
-                {translate(lang, isOnline ? 'status.online' : 'status.offline')}
-              </span>
-
-              {displaySyncStatus && (
-                <span
-                  className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-semibold leading-none font-mono-tabular"
-                  style={{
-                    backgroundColor:
-                      displaySyncStatus === 'pending_sync'
-                        ? 'rgba(255, 159, 10, 0.16)'
-                        : 'rgba(48, 209, 88, 0.16)',
-                    borderColor:
-                      displaySyncStatus === 'pending_sync'
-                        ? 'rgba(255, 159, 10, 0.35)'
-                        : 'rgba(48, 209, 88, 0.35)',
-                    color: displaySyncStatus === 'pending_sync' ? '#ff9f0a' : '#30d158',
-                  }}
-                >
-                  <span
-                    className="h-1.5 w-1.5 rounded-full shrink-0"
-                    style={{ backgroundColor: displaySyncStatus === 'pending_sync' ? '#ff9f0a' : '#30d158' }}
-                  />
-                  {displaySyncStatus === 'pending_sync'
-                    ? translate(lang, 'status.pending_sync')
-                    : translate(lang, 'status.in_sync')}
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
+    <div className="space-y-5">
+      <PageHeader
+        meta={`${nodeId} · ${displayRole} · ${displayAddr}`}
+        description={translate(lang, 'node.pageDesc')}
+        actions={
+          <>
+            <StatusBadge variant={isOnline ? 'ok' : 'danger'} dot>
+              {translate(lang, isOnline ? 'status.online' : 'status.offline')}
+            </StatusBadge>
+            {displaySyncStatus && (
+              <StatusBadge variant={pending ? 'warn' : 'ok'} dot>
+                {translate(lang, pending ? 'status.pending_sync' : 'status.in_sync')}
+              </StatusBadge>
+            )}
+            <Button variant="quiet" icon={ArrowLeft} onClick={onBackToCluster}>
+              {translate(lang, 'node.backToCluster')}
+            </Button>
+            <Button
+              variant="secondary"
+              icon={RefreshCw}
+              loading={loadingTab}
               onClick={() => {
                 void loadCore();
                 void loadTabData();
               }}
-              className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-[14px] font-normal cursor-pointer"
-              style={{
-                backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                borderColor: 'rgba(255, 255, 255, 0.22)',
-                color: 'var(--on-dark)',
-              }}
             >
-              <RefreshCw className={`h-4 w-4 ${loadingTab ? 'animate-spin' : ''}`} />
-              <span>{translate(lang, 'shell.refresh')}</span>
-            </button>
-
+              {translate(lang, 'shell.refresh')}
+            </Button>
             {canMutate ? (
-              <button
-                type="button"
-                disabled={actionBusy !== null || !isOnline}
-                onClick={() => void handleSyncNow()}
-                className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-45 cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--accent)',
-                  color: 'var(--on-accent)',
-                }}
-              >
-                <Play className="h-4 w-4" />
-                <span>{translate(lang, 'shell.syncNow')}</span>
-              </button>
+              <Button icon={Play} loading={actionBusy === 'sync-now'} disabled={busy || !isOnline} onClick={() => void handleSyncNow()}>
+                {translate(lang, 'shell.syncNow')}
+              </Button>
             ) : (
-              <span
-                className="inline-flex items-center rounded-full border px-3 py-1 text-[12px] font-semibold font-mono-tabular"
-                style={{
-                  borderColor: 'rgba(255, 255, 255, 0.2)',
-                  backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                  color: 'var(--on-dark-muted)',
-                }}
-              >
-                {translate(lang, 'common.viewerReadOnly')}
-              </span>
+              <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>
             )}
-          </div>
-        </div>
+          </>
+        }
+      />
 
-        {/* 4 Tabular Node KPI Metrics */}
-        <div
-          className="mt-7 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6 border-t pt-6"
-          style={{ borderColor: 'rgba(255, 255, 255, 0.12)' }}
-        >
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[13px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
-                {translate(lang, 'overview.kpiQps')}
-              </span>
-              <Activity className="h-4 w-4 shrink-0" style={{ color: 'var(--link-on-dark)' }} />
-            </div>
-            <div className="text-[28px] sm:text-[34px] font-semibold leading-[1.15] tracking-[-0.02em] font-mono-tabular text-white">
-              {latestMetric ? latestMetric.qps.toFixed(1) : '-'}
-            </div>
-            <div className="text-[12px] font-normal font-mono-tabular" style={{ color: 'var(--on-dark-muted)' }}>
-              {latestMetric ? `${latestMetric.avg_latency_ms.toFixed(2)} ms avg latency` : translate(lang, 'overview.kpiQpsSub')}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[13px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
-                {translate(lang, 'overview.kpiCacheHit')}
-              </span>
-              <CheckCircle2 className="h-4 w-4 shrink-0" style={{ color: '#30d158' }} />
-            </div>
-            <div className="flex flex-wrap items-baseline gap-2">
-              <span className="text-[28px] sm:text-[34px] font-semibold leading-[1.15] tracking-[-0.02em] font-mono-tabular text-white">
-                {latestMetric ? `${(latestMetric.l1_hit_ratio * 100).toFixed(1)}%` : '-'}
-              </span>
-              <span className="text-[13px] font-normal font-mono-tabular" style={{ color: 'var(--on-dark-muted)' }}>
-                L1 / {latestMetric ? `${(latestMetric.unbound_hit_ratio * 100).toFixed(1)}%` : '-'} Unbound
-              </span>
-            </div>
-            <div className="text-[12px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
-              {translate(lang, 'overview.kpiCacheHitSub')}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[13px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
-                {translate(lang, 'node.cpuPct')}
-              </span>
-              <Cpu className="h-4 w-4 shrink-0" style={{ color: 'var(--link-on-dark)' }} />
-            </div>
-            <div className="text-[28px] sm:text-[34px] font-semibold leading-[1.15] tracking-[-0.02em] font-mono-tabular text-white">
-              {latestMetric ? `${latestMetric.cpu_pct.toFixed(1)}%` : '-'}
-            </div>
-            <div className="text-[12px] font-normal font-mono-tabular" style={{ color: 'var(--on-dark-muted)' }}>
-              {latestMetric
-                ? `${latestMetric.mem_used_mb.toFixed(0)} / ${latestMetric.mem_total_mb.toFixed(0)} MB`
-                : translate(lang, 'node.memUsage')}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[13px] font-normal" style={{ color: 'var(--on-dark-muted)' }}>
-                {translate(lang, 'overview.colPolicyVer')}
-              </span>
-              <ShieldAlert className="h-4 w-4 shrink-0" style={{ color: nodeAlerts.length > 0 ? '#ff453a' : 'var(--on-dark-muted)' }} />
-            </div>
-            <div className="text-[28px] sm:text-[34px] font-semibold leading-[1.15] tracking-[-0.02em] font-mono-tabular text-white">
-              {info ? `v${info.applied_policy_version} / v${info.target_policy_version}` : '-'}
-            </div>
-            <div className="flex flex-wrap items-center gap-2 text-[12px] font-normal font-mono-tabular">
-              <span style={{ color: 'var(--on-dark-muted)' }}>
-                {info?.edge_version ? `edge ${info.edge_version}` : '-'}
-              </span>
-              <span style={{ color: 'var(--on-dark-muted)' }}>·</span>
-              <button
-                type="button"
-                onClick={() => setTab('dig')}
-                className="hover:underline cursor-pointer"
-                style={{ color: 'var(--link-on-dark)' }}
-              >
-                {translate(lang, 'node.tabDig')} ›
-              </button>
-              <span style={{ color: 'var(--on-dark-muted)' }}>·</span>
-              <button
-                type="button"
-                onClick={() => setTab('logs')}
-                className="hover:underline cursor-pointer"
-                style={{ color: 'var(--link-on-dark)' }}
-              >
-                {translate(lang, 'node.tabLogs')} ›
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Node Unreachable Warning */}
       {(infoError || peerMeta.unreachable) && (
-        <div
-          className="flex items-center gap-3 rounded-[18px] border px-6 py-4 text-[13px] font-normal font-mono-tabular"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
-            color: 'var(--danger)',
-          }}
-        >
-          <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span>
-            {translate(lang, 'shell.unreachable')}: {infoError || peerMeta.unreachable?.error}
-          </span>
-        </div>
+        <Notice tone="danger" title={translate(lang, 'shell.unreachable')}>
+          <span className="font-mono-tabular">{infoError || peerMeta.unreachable?.error}</span>
+        </Notice>
       )}
 
-      {/* Feedback Banner */}
       {feedback && (
-        <div
-          className="flex items-center justify-between gap-3 rounded-[18px] border px-6 py-4 text-[13px] font-normal font-mono-tabular"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor:
-              feedback.kind === 'ok'
-                ? 'color-mix(in srgb, var(--ok) 35%, transparent)'
-                : 'color-mix(in srgb, var(--danger) 35%, transparent)',
-            color: feedback.kind === 'ok' ? 'var(--ok)' : 'var(--danger)',
-          }}
-        >
-          <span>{feedback.text}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            aria-label={translate(lang, 'common.close')}
-            className="apple-pressable rounded-full p-1 cursor-pointer"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+        <Notice tone={feedback.kind === 'ok' ? 'ok' : 'danger'} onDismiss={() => setFeedback(null)} dismissLabel={closeLabel}>
+          <span className="font-mono-tabular">{feedback.text}</span>
+        </Notice>
       )}
 
-      {/* Tabs Bar */}
-      <div
-        className="flex flex-wrap items-center gap-2 rounded-[18px] border px-4 pt-2"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        {tabs.map((t) => {
-          const Icon = t.icon;
-          const active = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className="apple-pressable inline-flex items-center gap-2 border-b-2 px-3.5 py-3 text-[13px] transition-colors cursor-pointer"
-              style={{
-                borderColor: active ? 'var(--accent)' : 'transparent',
-                color: active ? 'var(--accent)' : 'var(--text-secondary)',
-                fontWeight: active ? 600 : 400,
-              }}
-            >
-              <Icon className="h-4 w-4" />
-              <span>{translate(lang, t.labelKey)}</span>
-            </button>
-          );
-        })}
-      </div>
+      <StatStrip
+        items={[
+          {
+            label: translate(lang, 'node.statQps'),
+            value: latestMetric ? latestMetric.qps.toFixed(1) : '-',
+            sub: latestMetric ? `${latestMetric.avg_latency_ms.toFixed(2)} ms ${translate(lang, 'node.statLatencySub')}` : translate(lang, 'node.statNoMetrics'),
+          },
+          {
+            label: translate(lang, 'overview.kpiCacheHit'),
+            value: latestMetric ? `${(latestMetric.l1_hit_ratio * 100).toFixed(1)}%` : '-',
+            unit: 'L1',
+            sub: latestMetric ? `${(latestMetric.unbound_hit_ratio * 100).toFixed(1)}% Unbound` : translate(lang, 'overview.kpiCacheHitSub'),
+          },
+          {
+            label: translate(lang, 'node.cpuPct'),
+            value: latestMetric ? `${latestMetric.cpu_pct.toFixed(1)}%` : '-',
+            sub: latestMetric ? `${latestMetric.mem_used_mb.toFixed(0)} / ${latestMetric.mem_total_mb.toFixed(0)} MB` : translate(lang, 'node.memUsage'),
+          },
+          {
+            label: translate(lang, 'overview.colPolicyVer'),
+            value: info ? `v${info.applied_policy_version}` : '-',
+            unit: info ? `/ v${info.target_policy_version}` : undefined,
+            tone: pending ? 'warn' : 'default',
+            sub: info?.edge_version ? `${translate(lang, 'node.statEdge')} ${info.edge_version}` : undefined,
+          },
+        ]}
+      />
 
-      {tabError && (
-        <div
-          className="flex items-center gap-3 rounded-[18px] border px-6 py-4 text-[13px] font-normal font-mono-tabular"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'color-mix(in srgb, var(--warn) 38%, transparent)',
-            color: 'var(--warn)',
-          }}
-        >
-          <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span>{tabError}</span>
-        </div>
-      )}
+      <Segmented
+        ariaLabel={displayName}
+        options={tabs.map((t) => ({ value: t.id, label: translate(lang, t.labelKey) }))}
+        value={tab}
+        onChange={setTab}
+      />
 
-      {/* Tab 1: Overview */}
+      {tabError && <Notice tone="warn"><span className="font-mono-tabular">{tabError}</span></Notice>}
+
       {tab === 'overview' && (
-        <div className="space-y-6">
+        <div className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div
-              className="inline-flex items-center gap-1 rounded-full border p-1 text-[12px] font-mono-tabular"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-            >
-              {(['raw', '5m'] as const).map((resMode) => (
-                <button
-                  key={resMode}
-                  type="button"
-                  onClick={() => setResolution(resMode)}
-                  className="apple-pressable rounded-full px-3.5 py-1 cursor-pointer"
-                  style={{
-                    backgroundColor: resolution === resMode ? 'var(--accent-soft)' : 'transparent',
-                    color: resolution === resMode ? 'var(--accent)' : 'var(--text-secondary)',
-                    fontWeight: resolution === resMode ? 600 : 400,
-                  }}
-                >
-                  {translate(lang, resMode === 'raw' ? 'node.resolutionRaw' : 'node.resolution5m')}
-                </button>
-              ))}
-            </div>
+            <Segmented
+              ariaLabel={translate(lang, 'node.chartTraffic')}
+              options={[
+                { value: 'raw', label: translate(lang, 'node.resolutionRaw') },
+                { value: '5m', label: translate(lang, 'node.resolution5m') },
+              ]}
+              value={resolution}
+              onChange={setResolution}
+            />
             {metrics && (
-              <span className="text-[12px] font-normal font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
+              <span className="font-mono-tabular text-caption" style={{ color: 'var(--text-muted)' }}>
                 {translate(lang, 'node.droppedEvents')}: {metrics.edge_dropped_events.toLocaleString()}
               </span>
             )}
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <MetricsChart
-              lang={lang}
-              theme={theme}
-              title={translate(lang, 'node.chartTraffic')}
-              series={trafficSeries}
-              yAxes={[{ min: 0 }, { min: 0, unit: 'ms' }]}
-              loading={loadingTab}
-            />
-            <MetricsChart
-              lang={lang}
-              theme={theme}
-              title={translate(lang, 'node.chartCache')}
-              series={cacheSeries}
-              yAxes={[{ min: 0, max: 100, unit: '%' }]}
-              loading={loadingTab}
-            />
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            <MetricsChart lang={lang} theme={theme} title={translate(lang, 'node.chartTraffic')} series={trafficSeries} yAxes={[{ min: 0 }, { min: 0, unit: 'ms' }]} loading={loadingTab} />
+            <MetricsChart lang={lang} theme={theme} title={translate(lang, 'node.chartCache')} series={cacheSeries} yAxes={[{ min: 0, max: 100, unit: '%' }]} loading={loadingTab} />
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
             <div className="lg:col-span-2">
-              <MetricsChart
-                lang={lang}
-                theme={theme}
-                title={translate(lang, 'node.chartResources')}
-                series={resourceSeries}
-                yAxes={[{ min: 0, max: 100, unit: '%' }]}
-                height={185}
-                loading={loadingTab}
-              />
+              <MetricsChart lang={lang} theme={theme} title={translate(lang, 'node.chartResources')} series={resourceSeries} yAxes={[{ min: 0, max: 100, unit: '%' }]} height={185} loading={loadingTab} />
             </div>
-
-            {/* Service Health & Host Snapshot */}
-            <section
-              className="overflow-hidden rounded-[18px] border flex flex-col"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-            >
-              <div
-                className="border-b px-6 py-4 text-[15px] font-semibold tracking-[-0.015em]"
-                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
-              >
-                {translate(lang, 'node.serviceHealth')}
-              </div>
-              <div className="p-6 space-y-3.5 text-[13px] font-mono-tabular">
-                <div className="flex items-center justify-between">
-                  <span className="font-normal" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'node.edgeUp')}
-                  </span>
+            <Panel title={translate(lang, 'node.serviceHealth')}>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between text-label">
+                  <span style={{ color: 'var(--text-secondary)' }}>{translate(lang, 'node.edgeUp')}</span>
                   <StatusBadge variant={metrics?.latest?.edge_up ? 'ok' : 'danger'} dot>
                     {translate(lang, metrics?.latest?.edge_up ? 'node.up' : 'node.down')}
                   </StatusBadge>
                 </div>
-                <div className="flex items-center justify-between">
-                  <span className="font-normal" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'node.unboundUp')}
-                  </span>
+                <div className="flex items-center justify-between text-label">
+                  <span style={{ color: 'var(--text-secondary)' }}>{translate(lang, 'node.unboundUp')}</span>
                   <StatusBadge variant={metrics?.latest?.unbound_up ? 'ok' : 'danger'} dot>
                     {translate(lang, metrics?.latest?.unbound_up ? 'node.up' : 'node.down')}
                   </StatusBadge>
                 </div>
-                <div className="border-t pt-3.5 space-y-2" style={{ borderColor: 'var(--divider-soft)' }}>
-                  <div className="flex justify-between">
-                    <span className="font-normal" style={{ color: 'var(--text-muted)' }}>
-                      {translate(lang, 'node.cpuPct')}
-                    </span>
-                    <span className="font-semibold">
-                      {metrics?.latest ? `${metrics.latest.metrics.cpu_pct.toFixed(1)}%` : '-'}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="font-normal" style={{ color: 'var(--text-muted)' }}>
-                      {translate(lang, 'node.memUsage')}
-                    </span>
-                    <span className="font-semibold">
-                      {metrics?.latest
-                        ? `${metrics.latest.metrics.mem_used_mb.toFixed(0)} / ${metrics.latest.metrics.mem_total_mb.toFixed(0)} MB`
-                        : '-'}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="font-normal" style={{ color: 'var(--text-muted)' }}>
-                      {translate(lang, 'node.diskUsage')}
-                    </span>
-                    <span className="font-semibold">
-                      {metrics?.latest ? `${metrics.latest.metrics.disk_used_pct.toFixed(1)}%` : '-'}
-                    </span>
-                  </div>
-                </div>
+                <dl className="m-0">
+                  <KeyValue label={translate(lang, 'node.cpuPct')} value={metrics?.latest ? `${metrics.latest.metrics.cpu_pct.toFixed(1)}%` : '-'} />
+                  <KeyValue
+                    label={translate(lang, 'node.memUsage')}
+                    value={metrics?.latest ? `${metrics.latest.metrics.mem_used_mb.toFixed(0)} / ${metrics.latest.metrics.mem_total_mb.toFixed(0)} MB` : '-'}
+                  />
+                  <KeyValue label={translate(lang, 'node.diskUsage')} value={metrics?.latest ? `${metrics.latest.metrics.disk_used_pct.toFixed(1)}%` : '-'} />
+                </dl>
                 {metrics?.latest?.last_edge_error && (
-                  <div className="text-[12px] font-normal" style={{ color: 'var(--danger)' }}>
+                  <div className="font-mono-tabular text-caption" style={{ color: 'var(--danger)' }}>
                     edge: {metrics.latest.last_edge_error}
                   </div>
                 )}
                 {metrics?.latest?.last_unbound_error && (
-                  <div className="text-[12px] font-normal" style={{ color: 'var(--danger)' }}>
+                  <div className="font-mono-tabular text-caption" style={{ color: 'var(--danger)' }}>
                     unbound: {metrics.latest.last_unbound_error}
                   </div>
                 )}
               </div>
-            </section>
+            </Panel>
           </div>
 
-          {/* Active Node Alerts */}
-          <section
-            className="overflow-hidden rounded-[18px] border"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-          >
-            <div
-              className="border-b px-6 py-4 text-[15px] font-semibold tracking-[-0.015em]"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
-            >
-              {translate(lang, 'node.nodeAlerts')} ({nodeAlerts.length})
-            </div>
-            <div className="divide-y" style={{ borderColor: 'var(--divider-soft)' }}>
-              {nodeAlerts.length === 0 ? (
-                <div className="px-6 py-8 text-center text-[13px] font-normal font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
-                  {translate(lang, 'common.noData')}
-                </div>
-              ) : (
-                nodeAlerts.map((al) => (
-                  <div key={al.id} className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 text-[13px]">
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <StatusBadge variant={variantForStatus(al.severity)} dot>
-                        {al.severity}
-                      </StatusBadge>
-                      <span className="font-semibold font-mono-tabular">{al.rule_type}</span>
-                      <span className="font-normal" style={{ color: 'var(--text-secondary)' }}>
-                        {al.message}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <span className="text-[12px] font-normal font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
-                        {formatDateTime(al.triggered_at)}
-                      </span>
-                      {canMutate && (
-                        <button
-                          type="button"
-                          disabled={actionBusy !== null}
-                          onClick={() => void handleAckAlert(al.id)}
-                          className="apple-pressable rounded-full px-3.5 py-1.5 text-[12px] font-normal disabled:opacity-50 cursor-pointer"
-                          style={{
-                            backgroundColor: 'var(--bg-surface)',
-                            border: '1px solid var(--accent)',
-                            color: 'var(--accent)',
-                          }}
-                        >
-                          {translate(lang, 'node.ackAlert')}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </section>
+          <Panel flush title={`${translate(lang, 'node.nodeAlerts')} (${nodeAlerts.length})`}>
+            <DataTable
+              caption={translate(lang, 'node.nodeAlerts')}
+              columns={alertColumns}
+              rows={nodeAlerts}
+              rowKey={(al) => al.id}
+              loading={loadingTab && nodeAlerts.length === 0}
+              loadingLabel={translate(lang, 'common.loading')}
+              empty={{ title: translate(lang, 'node.emptyAlerts'), hint: translate(lang, 'node.emptyAlertsHint') }}
+            />
+          </Panel>
         </div>
       )}
 
-      {/* Tab 2: Edge Cache & RRL */}
       {tab === 'edge' && (
-        <div className="space-y-6">
-          <section
-            className="overflow-hidden rounded-[18px] border"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-          >
-            <div
-              className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
-            >
-              <span className="text-[17px] font-semibold tracking-[-0.02em]">
-                {translate(lang, 'node.edgeStatsTitle')}
-              </span>
-              <div className="flex items-center gap-3">
+        <div className="space-y-5">
+          <Panel
+            title={translate(lang, 'node.edgeStatsTitle')}
+            actions={
+              <>
                 <HelpTip lang={lang} text={translate(lang, 'help.edgeFlush')} align="right" />
                 {canMutate && (
-                  <button
-                    type="button"
-                    disabled={actionBusy !== null}
-                    onClick={() => void handleFlushEdge()}
-                    className="apple-pressable inline-flex items-center gap-1.5 rounded-[11px] border px-3.5 py-1.5 text-[13px] font-normal disabled:opacity-50 cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--bg-surface-2)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--warn)',
-                    }}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>{translate(lang, 'node.flushEdgeCache')}</span>
-                  </button>
+                  <Button variant="secondary" size="sm" icon={Trash2} loading={actionBusy === 'edge-flush'} disabled={busy} onClick={() => void handleFlushEdge()}>
+                    {translate(lang, 'node.flushEdgeCache')}
+                  </Button>
                 )}
-              </div>
-            </div>
-
+              </>
+            }
+          >
             {edgeStats ? (
-              <div className="p-6 space-y-6">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 font-mono-tabular">
-                  {[
-                    [translate(lang, 'node.snapshotVersion'), `v${edgeStats.snapshot_version}`],
-                    [translate(lang, 'node.komdigiSerial'), String(edgeStats.komdigi_serial)],
-                    [translate(lang, 'node.rpzDomains'), edgeStats.rpz_domain_count.toLocaleString()],
-                    [translate(lang, 'node.cacheEntries'), edgeStats.cache_entries.toLocaleString()],
-                  ].map(([lbl, val]) => (
-                    <div
-                      key={lbl}
-                      className="rounded-[11px] border p-4"
-                      style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
-                    >
-                      <div className="text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                        {lbl}
-                      </div>
-                      <div className="mt-1 text-[20px] font-semibold tracking-[-0.02em]">{val}</div>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 font-mono-tabular text-[13px]">
-                  {(
-                    [
-                      ['total_queries', edgeStats.counters.total_queries],
-                      ['cache_hits', edgeStats.counters.cache_hits],
-                      ['cache_misses', edgeStats.counters.cache_misses],
-                      ['blocked_komdigi', edgeStats.counters.blocked_komdigi],
-                      ['blocked_custom', edgeStats.counters.blocked_custom],
-                      ['reverse_auth_hits', edgeStats.counters.reverse_auth_hits],
-                      ['rrl_drops', edgeStats.counters.rrl_drops],
-                      ['rrl_slips', edgeStats.counters.rrl_slips],
-                      ['refused_count', edgeStats.counters.refused_count],
-                      ['servfail_count', edgeStats.counters.servfail_count],
-                      ['dropped_events', edgeStats.counters.dropped_events],
-                    ] as const
-                  ).map(([k, v]) => (
-                    <div
-                      key={k}
-                      className="flex items-center justify-between rounded-[11px] border px-4 py-2.5"
-                      style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)' }}
-                    >
-                      <span className="font-normal" style={{ color: 'var(--text-secondary)' }}>
-                        {k}
-                      </span>
-                      <span className="font-semibold">{v.toLocaleString()}</span>
-                    </div>
-                  ))}
+              <div className="space-y-5">
+                <StatStrip
+                  items={[
+                    { label: translate(lang, 'node.snapshotVersion'), value: `v${edgeStats.snapshot_version}` },
+                    { label: translate(lang, 'node.komdigiSerial'), value: String(edgeStats.komdigi_serial) },
+                    { label: translate(lang, 'node.rpzDomains'), value: edgeStats.rpz_domain_count.toLocaleString() },
+                    { label: translate(lang, 'node.cacheEntries'), value: edgeStats.cache_entries.toLocaleString() },
+                  ]}
+                />
+                <div>
+                  <h3 className="m-0 mb-1 text-label font-semibold">{translate(lang, 'node.countersTitle')}</h3>
+                  <dl className="m-0 grid grid-cols-1 gap-x-8 sm:grid-cols-2 lg:grid-cols-3">
+                    {(
+                      [
+                        ['total_queries', edgeStats.counters.total_queries],
+                        ['cache_hits', edgeStats.counters.cache_hits],
+                        ['cache_misses', edgeStats.counters.cache_misses],
+                        ['blocked_komdigi', edgeStats.counters.blocked_komdigi],
+                        ['blocked_custom', edgeStats.counters.blocked_custom],
+                        ['reverse_auth_hits', edgeStats.counters.reverse_auth_hits],
+                        ['rrl_drops', edgeStats.counters.rrl_drops],
+                        ['rrl_slips', edgeStats.counters.rrl_slips],
+                        ['refused_count', edgeStats.counters.refused_count],
+                        ['servfail_count', edgeStats.counters.servfail_count],
+                        ['dropped_events', edgeStats.counters.dropped_events],
+                      ] as const
+                    ).map(([k, v]) => (
+                      <KeyValue key={k} label={k} value={v.toLocaleString()} />
+                    ))}
+                  </dl>
                 </div>
               </div>
             ) : (
-              <div className="p-6 text-[13px] font-normal font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
+              <div className="text-label" style={{ color: 'var(--text-muted)' }}>
                 {loadingTab ? translate(lang, 'common.loading') : translate(lang, 'common.noData')}
               </div>
             )}
-          </section>
+          </Panel>
 
           {rrlPolicy && (
-            <section
-              className="rounded-[18px] border p-6"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+            <Panel
+              title={translate(lang, 'node.rrlPolicyTitle')}
+              actions={<StatusBadge variant={rrlPolicy.enabled ? 'ok' : 'neutral'}>{translate(lang, rrlPolicy.enabled ? 'node.enabled' : 'node.disabled')}</StatusBadge>}
             >
-              <div className="mb-4 flex items-center justify-between">
-                <span className="text-[15px] font-semibold tracking-[-0.015em]">
-                  {translate(lang, 'node.rrlPolicyTitle')}
-                </span>
-                <StatusBadge variant={rrlPolicy.enabled ? 'ok' : 'neutral'}>
-                  {translate(lang, rrlPolicy.enabled ? 'node.enabled' : 'node.disabled')}
-                </StatusBadge>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 text-[13px] font-mono-tabular">
-                <div>
-                  <span className="font-normal" style={{ color: 'var(--text-muted)' }}>per_ip_qps: </span>
-                  <span className="font-semibold">{rrlPolicy.per_ip_qps}</span>
-                </div>
-                <div>
-                  <span className="font-normal" style={{ color: 'var(--text-muted)' }}>per_prefix_qps: </span>
-                  <span className="font-semibold">{rrlPolicy.per_prefix_qps}</span>
-                </div>
-                <div>
-                  <span className="font-normal" style={{ color: 'var(--text-muted)' }}>burst: </span>
-                  <span className="font-semibold">{rrlPolicy.burst}</span>
-                </div>
-                <div>
-                  <span className="font-normal" style={{ color: 'var(--text-muted)' }}>slip_ratio: </span>
-                  <span className="font-semibold">{rrlPolicy.slip_ratio}</span>
-                </div>
-                <div>
-                  <span className="font-normal" style={{ color: 'var(--text-muted)' }}>ipv4_prefix: </span>
-                  <span className="font-semibold">/{rrlPolicy.ipv4_prefix_len}</span>
-                </div>
-                <div>
-                  <span className="font-normal" style={{ color: 'var(--text-muted)' }}>ipv6_prefix: </span>
-                  <span className="font-semibold">/{rrlPolicy.ipv6_prefix_len}</span>
-                </div>
-              </div>
-            </section>
+              <dl className="m-0 grid grid-cols-1 gap-x-8 sm:grid-cols-2 lg:grid-cols-3">
+                <KeyValue label="per_ip_qps" value={String(rrlPolicy.per_ip_qps)} />
+                <KeyValue label="per_prefix_qps" value={String(rrlPolicy.per_prefix_qps)} />
+                <KeyValue label="burst" value={String(rrlPolicy.burst)} />
+                <KeyValue label="slip_ratio" value={String(rrlPolicy.slip_ratio)} />
+                <KeyValue label="ipv4_prefix" value={`/${rrlPolicy.ipv4_prefix_len}`} />
+                <KeyValue label="ipv6_prefix" value={`/${rrlPolicy.ipv6_prefix_len}`} />
+              </dl>
+            </Panel>
           )}
         </div>
       )}
 
-      {/* Tab 3: Unbound Resolver & 50-Version Snapshots */}
       {tab === 'unbound' && (
-        <div className="space-y-6">
-          {/* Config Form & Flush */}
-          <section
-            className="overflow-hidden rounded-[18px] border"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-          >
-            <div
-              className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
-            >
-              <div className="flex items-center gap-2">
-                <span className="text-[17px] font-semibold tracking-[-0.02em]">
-                  {translate(lang, 'node.unboundConfigTitle')}
+        <div className="space-y-5">
+          <form onSubmit={handleUnboundApply}>
+            <Panel
+              title={translate(lang, 'node.unboundConfigTitle')}
+              description={
+                <span className="font-mono-tabular">
+                  {translate(lang, 'node.unboundListen')} {ubConfig.listen_addr} · {translate(lang, 'node.unboundControl')} {ubConfig.control_addr}
                 </span>
-                <HelpTip lang={lang} text={translate(lang, 'help.unboundSnapshots')} />
-              </div>
-
-              {canMutate && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    value={ubFlushZone}
-                    onChange={(e) => setUbFlushZone(e.target.value)}
-                    placeholder={translate(lang, 'node.unboundFlushZonePlaceholder')}
-                    className="w-48 rounded-[8px] border px-3 py-1.5 text-[13px] font-normal font-mono-tabular outline-none"
-                    style={{
-                      backgroundColor: 'var(--bg-inset)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-primary)',
-                    }}
-                  />
-                  <button
-                    type="button"
-                    disabled={actionBusy !== null}
-                    onClick={() => void handleUnboundFlush()}
-                    className="apple-pressable inline-flex items-center gap-1.5 rounded-[11px] border px-3.5 py-1.5 text-[13px] font-normal disabled:opacity-50 cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--bg-surface-2)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--warn)',
-                    }}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>{translate(lang, 'node.unboundFlush')}</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <form onSubmit={handleUnboundApply} className="p-6 space-y-5">
-              <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-4 text-[13px]">
-                <label className="space-y-1.5">
-                  <span className="block font-normal" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'node.unboundThreads')}
-                  </span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={64}
-                    disabled={!canMutate}
-                    value={ubConfig.num_threads}
-                    onChange={(e) => setUbConfig({ ...ubConfig, num_threads: Number(e.target.value) || 1 })}
-                    className="w-full rounded-[8px] border px-3 py-2 font-normal font-mono-tabular"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                  />
-                </label>
-                <label className="space-y-1.5">
-                  <span className="block font-normal" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'node.unboundMsgCache')}
-                  </span>
-                  <input
-                    type="number"
-                    min={16}
-                    disabled={!canMutate}
-                    value={ubConfig.msg_cache_size_mb}
-                    onChange={(e) => setUbConfig({ ...ubConfig, msg_cache_size_mb: Number(e.target.value) || 16 })}
-                    className="w-full rounded-[8px] border px-3 py-2 font-normal font-mono-tabular"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                  />
-                </label>
-                <label className="space-y-1.5">
-                  <span className="block font-normal" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'node.unboundRrsetCache')}
-                  </span>
-                  <input
-                    type="number"
-                    min={32}
-                    disabled={!canMutate}
-                    value={ubConfig.rrset_cache_size_mb}
-                    onChange={(e) => setUbConfig({ ...ubConfig, rrset_cache_size_mb: Number(e.target.value) || 32 })}
-                    className="w-full rounded-[8px] border px-3 py-2 font-normal font-mono-tabular"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                  />
-                </label>
-                <label className="space-y-1.5">
-                  <span className="block font-normal" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'node.unboundOutgoing')}
-                  </span>
-                  <input
-                    type="number"
-                    min={256}
-                    disabled={!canMutate}
-                    value={ubConfig.outgoing_range}
-                    onChange={(e) => setUbConfig({ ...ubConfig, outgoing_range: Number(e.target.value) || 1024 })}
-                    className="w-full rounded-[8px] border px-3 py-2 font-normal font-mono-tabular"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                  />
-                </label>
-                <label className="space-y-1.5">
-                  <span className="block font-normal" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'node.unboundServeExpiredTtl')}
-                  </span>
-                  <input
-                    type="number"
-                    min={0}
-                    disabled={!canMutate}
-                    value={ubConfig.serve_expired_ttl}
-                    onChange={(e) => setUbConfig({ ...ubConfig, serve_expired_ttl: Number(e.target.value) || 0 })}
-                    className="w-full rounded-[8px] border px-3 py-2 font-normal font-mono-tabular"
-                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                  />
-                </label>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-5 text-[13px] font-normal">
-                {(
-                  [
-                    ['so_reuseport', 'node.unboundReuseport'],
-                    ['prefetch', 'node.unboundPrefetch'],
-                    ['prefetch_key', 'node.unboundPrefetchKey'],
-                    ['qname_minimisation', 'node.unboundQnameMin'],
-                    ['serve_expired', 'node.unboundServeExpired'],
-                  ] as const
-                ).map(([field, labelKey]) => (
-                  <label key={field} className="inline-flex items-center gap-2 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      disabled={!canMutate}
-                      checked={ubConfig[field]}
-                      onChange={(e) => setUbConfig({ ...ubConfig, [field]: e.target.checked })}
-                      className="accent-[#0066cc]"
-                    />
-                    <span>{translate(lang, labelKey)}</span>
-                  </label>
-                ))}
-                <span className="text-[12px] font-normal font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
-                  listen: {ubConfig.listen_addr} · control: {ubConfig.control_addr}
-                </span>
-              </div>
-
-              {canMutate && (
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <input
-                    type="text"
-                    value={ubNote}
-                    onChange={(e) => setUbNote(e.target.value)}
-                    placeholder={translate(lang, 'node.unboundNotePlaceholder')}
-                    className="min-w-[220px] flex-1 rounded-[8px] border px-3.5 py-2 text-[14px] font-normal outline-none"
-                    style={{
-                      backgroundColor: 'var(--bg-inset)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-primary)',
-                    }}
-                  />
-                  <button
-                    type="submit"
-                    disabled={actionBusy !== null}
-                    className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-                    style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-                  >
-                    <CheckCircle2 className="h-4 w-4" />
-                    <span>{translate(lang, 'node.unboundApply')}</span>
-                  </button>
-                </div>
-              )}
-            </form>
-          </section>
-
-          {/* 50-Version Snapshots Table */}
-          <section
-            className="overflow-hidden rounded-[18px] border"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-          >
-            <div
-              className="border-b px-6 py-4 text-[15px] font-semibold tracking-[-0.015em]"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
+              }
+              actions={<HelpTip lang={lang} text={translate(lang, 'help.unboundSnapshots')} />}
             >
-              {translate(lang, 'node.unboundSnapshotsTitle')} ({snapshots.length}/50)
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-[13px] font-mono-tabular">
-                <thead>
-                  <tr
-                    className="border-b text-[11px] uppercase tracking-[0.02em]"
-                    style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)', color: 'var(--text-muted)' }}
-                  >
-                    <th className="px-5 py-3 font-semibold">ID</th>
-                    <th className="px-4 py-3 font-semibold">Created</th>
-                    <th className="px-4 py-3 font-semibold">Actor</th>
-                    <th className="px-4 py-3 font-semibold">{translate(lang, 'node.unboundNote')}</th>
-                    <th className="px-5 py-3 font-semibold text-right">{translate(lang, 'common.actions')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y" style={{ borderColor: 'var(--divider-soft)' }}>
-                  {snapshots.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="px-6 py-8 text-center font-normal" style={{ color: 'var(--text-muted)' }}>
-                        {translate(lang, 'common.noData')}
-                      </td>
-                    </tr>
-                  ) : (
-                    snapshots.map((snap, idx) => {
-                      const isExpanded = expandedSnapId === snap.id;
-                      return (
-                        <tr key={snap.id} style={{ borderColor: 'var(--divider-soft)' }}>
-                          <td className="px-5 py-3.5 align-top font-normal">
-                            <span>{snap.id}</span>
-                            {idx === 0 && (
-                              <StatusBadge variant="ok" className="ml-2">
-                                {translate(lang, 'node.latestBadge')}
-                              </StatusBadge>
-                            )}
-                            {isExpanded && (
-                              <pre
-                                className="mt-3 max-h-56 overflow-auto rounded-[11px] border p-3 text-[11.5px]"
-                                style={{
-                                  backgroundColor: 'var(--bg-inset)',
-                                  borderColor: 'var(--border)',
-                                  color: 'var(--text-secondary)',
-                                }}
-                              >
-                                {snap.config_text}
-                              </pre>
-                            )}
-                          </td>
-                          <td className="px-4 py-3.5 align-top whitespace-nowrap font-normal" style={{ color: 'var(--text-secondary)' }}>
-                            {formatDateTime(snap.created_at)}
-                          </td>
-                          <td className="px-4 py-3.5 align-top font-normal">{snap.created_by}</td>
-                          <td className="px-4 py-3.5 align-top font-normal">{snap.note || '-'}</td>
-                          <td className="px-5 py-3.5 align-top text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setExpandedSnapId(isExpanded ? null : snap.id)}
-                                className="apple-pressable rounded-[11px] border px-3 py-1.5 text-[12px] font-normal cursor-pointer"
-                                style={{
-                                  backgroundColor: 'var(--bg-surface-2)',
-                                  borderColor: 'var(--border)',
-                                  color: 'var(--text-secondary)',
-                                }}
-                              >
-                                {translate(lang, 'node.unboundShowConfig')}
-                              </button>
-                              {canMutate && (
-                                <button
-                                  type="button"
-                                  disabled={actionBusy !== null}
-                                  onClick={() => void handleUnboundRollback(snap.id)}
-                                  className="apple-pressable inline-flex items-center gap-1.5 rounded-[11px] border px-3 py-1.5 text-[12px] font-normal disabled:opacity-50 cursor-pointer"
-                                  style={{
-                                    backgroundColor: 'var(--bg-surface-2)',
-                                    borderColor: 'var(--border)',
-                                    color: 'var(--warn)',
-                                  }}
-                                >
-                                  <RotateCcw className="h-3 w-3" />
-                                  <span>{translate(lang, 'node.unboundRollback')}</span>
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
+              <div className="space-y-5">
+                <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
+                  {numField('ub-threads', translate(lang, 'node.unboundThreads'), ubConfig.num_threads, 1, (n) => setUbConfig({ ...ubConfig, num_threads: n }), 1, 64)}
+                  {numField('ub-msg', translate(lang, 'node.unboundMsgCache'), ubConfig.msg_cache_size_mb, 16, (n) => setUbConfig({ ...ubConfig, msg_cache_size_mb: n }), 16)}
+                  {numField('ub-rrset', translate(lang, 'node.unboundRrsetCache'), ubConfig.rrset_cache_size_mb, 32, (n) => setUbConfig({ ...ubConfig, rrset_cache_size_mb: n }), 32)}
+                  {numField('ub-out', translate(lang, 'node.unboundOutgoing'), ubConfig.outgoing_range, 256, (n) => setUbConfig({ ...ubConfig, outgoing_range: n }), 1024)}
+                  {numField('ub-ttl', translate(lang, 'node.unboundServeExpiredTtl'), ubConfig.serve_expired_ttl, 0, (n) => setUbConfig({ ...ubConfig, serve_expired_ttl: n }), 0)}
+                </div>
+
+                <fieldset className="m-0 flex flex-wrap gap-x-6 gap-y-3 border-0 p-0">
+                  <legend className="sr-only">{translate(lang, 'node.unboundOptions')}</legend>
+                  {(
+                    [
+                      ['so_reuseport', 'node.unboundReuseport'],
+                      ['prefetch', 'node.unboundPrefetch'],
+                      ['prefetch_key', 'node.unboundPrefetchKey'],
+                      ['qname_minimisation', 'node.unboundQnameMin'],
+                      ['serve_expired', 'node.unboundServeExpired'],
+                    ] as const
+                  ).map(([field, labelKey]) => (
+                    <label key={field} className="inline-flex cursor-pointer select-none items-center gap-2 text-label">
+                      <input
+                        type="checkbox"
+                        disabled={!canMutate}
+                        checked={ubConfig[field]}
+                        onChange={(e) => setUbConfig({ ...ubConfig, [field]: e.target.checked })}
+                        className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
+                      />
+                      <span>{translate(lang, labelKey)}</span>
+                    </label>
+                  ))}
+                </fieldset>
+
+                {canMutate && (
+                  <div className="flex flex-wrap items-end gap-3 border-t pt-5" style={{ borderColor: 'var(--divider-soft)' }}>
+                    <div className="min-w-56 flex-1">
+                      <Field label={translate(lang, 'node.unboundNote')} htmlFor="ub-note">
+                        <TextInput id="ub-note" type="text" value={ubNote} onChange={(e) => setUbNote(e.target.value)} placeholder={translate(lang, 'node.unboundNotePlaceholder')} />
+                      </Field>
+                    </div>
+                    <Button type="submit" icon={CheckCircle2} loading={actionBusy === 'ub-apply'} disabled={busy}>
+                      {translate(lang, 'node.unboundApply')}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </Panel>
+          </form>
+
+          {canMutate && (
+            <Panel title={translate(lang, 'node.unboundFlush')}>
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="min-w-56 flex-1">
+                  <Field label={translate(lang, 'node.unboundFlushZonePlaceholder')} htmlFor="ub-flush-zone">
+                    <TextInput id="ub-flush-zone" type="text" value={ubFlushZone} onChange={(e) => setUbFlushZone(e.target.value)} placeholder="example.com" />
+                  </Field>
+                </div>
+                <Button variant="secondary" icon={Trash2} loading={actionBusy === 'ub-flush'} disabled={busy} onClick={() => void handleUnboundFlush()}>
+                  {translate(lang, 'node.unboundFlush')}
+                </Button>
+              </div>
+            </Panel>
+          )}
+
+          <Panel flush title={`${translate(lang, 'node.unboundSnapshotsTitle')} (${snapshots.length}/50)`}>
+            <DataTable
+              caption={translate(lang, 'node.unboundSnapshotsTitle')}
+              columns={snapshotColumns}
+              rows={snapshots}
+              rowKey={(snap) => snap.id}
+              loading={loadingTab && snapshots.length === 0}
+              loadingLabel={translate(lang, 'common.loading')}
+              empty={{ title: translate(lang, 'node.emptySnapshots'), hint: translate(lang, 'node.emptySnapshotsHint') }}
+            />
+          </Panel>
         </div>
       )}
 
-      {/* Tab 4: Komdigi Sync */}
       {tab === 'komdigi' && (
-        <section
-          className="overflow-hidden rounded-[18px] border"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          <div
-            className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
-          >
-            <div className="flex items-center gap-2">
-              <span className="text-[17px] font-semibold tracking-[-0.02em]">
-                {translate(lang, 'node.komdigiTitle')}
-              </span>
+        <Panel
+          title={translate(lang, 'node.komdigiTitle')}
+          actions={
+            <>
               <HelpTip lang={lang} text={translate(lang, 'help.komdigiSync')} />
-            </div>
-            {canMutate && (
-              <button
-                type="button"
-                disabled={actionBusy !== null}
-                onClick={() => void handleKomdigiSync()}
-                className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-              >
-                <RefreshCw className={`h-4 w-4 ${actionBusy === 'komdigi-sync' ? 'animate-spin' : ''}`} />
-                <span>{translate(lang, 'node.komdigiTrigger')}</span>
-              </button>
-            )}
-          </div>
-
+              {canMutate && (
+                <Button icon={RefreshCw} loading={actionBusy === 'komdigi-sync'} disabled={busy} onClick={() => void handleKomdigiSync()}>
+                  {translate(lang, 'node.komdigiTrigger')}
+                </Button>
+              )}
+            </>
+          }
+        >
           {komdigiState ? (
-            <div className="p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-[13px] font-mono-tabular">
-              {[
-                [translate(lang, 'node.komdigiZone'), komdigiState.zone || '-'],
-                [translate(lang, 'node.komdigiSerial'), String(komdigiState.soa_serial)],
-                [translate(lang, 'node.rpzDomains'), komdigiState.domain_count.toLocaleString()],
-                [translate(lang, 'node.komdigiMode'), komdigiState.last_sync_mode || '-'],
-                [translate(lang, 'node.komdigiSource'), komdigiState.source_node_id || '-'],
-                [translate(lang, 'node.komdigiLastSync'), formatDateTime(komdigiState.last_sync_at)],
-                [translate(lang, 'node.komdigiSha'), komdigiState.bundle_sha256 || '-'],
-                [translate(lang, 'node.komdigiError'), komdigiState.last_error || '-'],
-              ].map(([lbl, val]) => (
-                <div
-                  key={lbl}
-                  className="rounded-[11px] border p-4"
-                  style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
-                >
-                  <div className="text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                    {lbl}
-                  </div>
-                  <div className="mt-1 break-all font-semibold">{val}</div>
-                </div>
-              ))}
-            </div>
+            <dl className="m-0 grid grid-cols-1 gap-x-8 lg:grid-cols-2">
+              <KeyValue label={translate(lang, 'node.komdigiZone')} value={komdigiState.zone || '-'} />
+              <KeyValue label={translate(lang, 'node.komdigiSerial')} value={String(komdigiState.soa_serial)} />
+              <KeyValue label={translate(lang, 'node.rpzDomains')} value={komdigiState.domain_count.toLocaleString()} />
+              <KeyValue label={translate(lang, 'node.komdigiMode')} value={komdigiState.last_sync_mode || '-'} />
+              <KeyValue label={translate(lang, 'node.komdigiSource')} value={komdigiState.source_node_id || '-'} />
+              <KeyValue label={translate(lang, 'node.komdigiLastSync')} value={formatDateTime(komdigiState.last_sync_at)} />
+              <KeyValue label={translate(lang, 'node.komdigiSha')} value={komdigiState.bundle_sha256 || '-'} />
+              <KeyValue label={translate(lang, 'node.komdigiError')} value={komdigiState.last_error || '-'} />
+            </dl>
           ) : (
-            <div className="p-6 text-[13px] font-normal font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
+            <div className="text-label" style={{ color: 'var(--text-muted)' }}>
               {loadingTab ? translate(lang, 'common.loading') : translate(lang, 'common.noData')}
             </div>
           )}
-        </section>
+        </Panel>
       )}
 
-      {/* Tab 5: Dig & Trace (4-Node) */}
       {tab === 'dig' && (
-        <DigPanel
-          lang={lang}
-          mode="cluster"
-          nodeId={nodeId}
-          nodes={overview?.nodes.map((n) => ({ node_id: n.node_id, name: n.name }))}
-          allowModeSwitch
-        />
+        <DigPanel lang={lang} mode="cluster" nodeId={nodeId} nodes={overview?.nodes.map((n) => ({ node_id: n.node_id, name: n.name }))} allowModeSwitch />
       )}
 
-      {/* Tab 6: Logs & Sync Diff */}
       {tab === 'logs' && (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-          {/* Policy Diff */}
-          <section
-            className="overflow-hidden rounded-[18px] border"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+        <div className="space-y-5">
+          <Panel
+            flush
+            title={translate(lang, 'overview.diffModalTitle')}
+            actions={policyDiff && <StatusBadge variant={variantForStatus(policyDiff.sync_status)} dot>v{policyDiff.applied_version} / v{policyDiff.target_version}</StatusBadge>}
           >
-            <div
-              className="flex items-center justify-between border-b px-6 py-4"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
-            >
-              <span className="text-[15px] font-semibold tracking-[-0.015em]">
-                {translate(lang, 'overview.diffModalTitle')}
-              </span>
-              {policyDiff && (
-                <StatusBadge variant={variantForStatus(policyDiff.sync_status)} dot>
-                  v{policyDiff.applied_version} / v{policyDiff.target_version}
-                </StatusBadge>
-              )}
-            </div>
-            <div className="p-6 space-y-3">
-              {policyDiff ? (
-                policyDiff.policies.map((pol) => {
-                  const isExp = expandedPolicyKey === pol.key;
-                  return (
-                    <div
-                      key={pol.key}
-                      className="overflow-hidden rounded-[11px] border"
-                      style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setExpandedPolicyKey(isExp ? null : pol.key)}
-                        className="flex w-full items-center justify-between px-4 py-2.5 text-left text-[13px] font-mono-tabular cursor-pointer"
-                      >
-                        <span className="font-semibold">{pol.key}</span>
-                        <StatusBadge variant={pol.version > policyDiff.applied_version ? 'warn' : 'neutral'}>
-                          v{pol.version}
-                        </StatusBadge>
-                      </button>
-                      {isExp && (
-                        <pre
-                          className="m-0 max-h-48 overflow-auto border-t p-3.5 text-[12px] font-mono-tabular"
-                          style={{
-                            backgroundColor: 'var(--bg-inset)',
-                            borderColor: 'var(--divider-soft)',
-                            color: 'var(--text-secondary)',
-                          }}
-                        >
-                          {formatJsonPretty(pol.payload_json)}
-                        </pre>
-                      )}
-                    </div>
-                  );
-                })
-              ) : (
-                <div className="text-[13px] font-normal font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
-                  {translate(lang, 'common.noData')}
-                </div>
-              )}
-            </div>
-          </section>
+            <DataTable
+              caption={translate(lang, 'overview.diffModalTitle')}
+              columns={policyColumns}
+              rows={policyDiff?.policies ?? []}
+              rowKey={(pol) => pol.key}
+              loading={loadingTab && !policyDiff}
+              loadingLabel={translate(lang, 'common.loading')}
+              empty={{ title: translate(lang, 'common.noData') }}
+            />
+          </Panel>
 
-          {/* Audit Logs */}
-          <section
-            className="overflow-hidden rounded-[18px] border"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+          <Panel
+            flush
+            title={translate(lang, 'overview.auditTitle')}
+            actions={
+              <Segmented
+                ariaLabel={translate(lang, 'overview.auditTitle')}
+                options={[
+                  { value: 'node', label: translate(lang, 'node.auditNodeOnly') },
+                  { value: 'all', label: translate(lang, 'node.auditAllCluster') },
+                ]}
+                value={auditNodeOnly ? 'node' : 'all'}
+                onChange={(v) => setAuditNodeOnly(v === 'node')}
+              />
+            }
           >
-            <div
-              className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
-            >
-              <div className="flex items-center gap-2">
-                <History className="h-4 w-4" style={{ color: 'var(--accent)' }} />
-                <span className="text-[15px] font-semibold tracking-[-0.015em]">
-                  {translate(lang, 'overview.auditTitle')}
-                </span>
-              </div>
-              <div
-                className="inline-flex rounded-full border p-1 text-[12px]"
-                style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)' }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setAuditNodeOnly(true)}
-                  className="apple-pressable rounded-full px-3 py-1 cursor-pointer"
-                  style={{
-                    backgroundColor: auditNodeOnly ? 'var(--bg-surface)' : 'transparent',
-                    color: auditNodeOnly ? 'var(--accent)' : 'var(--text-secondary)',
-                    fontWeight: auditNodeOnly ? 600 : 400,
-                  }}
-                >
-                  {translate(lang, 'node.auditNodeOnly')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAuditNodeOnly(false)}
-                  className="apple-pressable rounded-full px-3 py-1 cursor-pointer"
-                  style={{
-                    backgroundColor: !auditNodeOnly ? 'var(--bg-surface)' : 'transparent',
-                    color: !auditNodeOnly ? 'var(--accent)' : 'var(--text-secondary)',
-                    fontWeight: !auditNodeOnly ? 600 : 400,
-                  }}
-                >
-                  {translate(lang, 'node.auditAllCluster')}
-                </button>
-              </div>
+            <div className="max-h-96 overflow-y-auto">
+              <DataTable
+                caption={translate(lang, 'overview.auditTitle')}
+                columns={auditColumns}
+                rows={filteredAuditLogs}
+                rowKey={(log) => log.id}
+                loading={loadingTab && auditLogs.length === 0}
+                loadingLabel={translate(lang, 'common.loading')}
+                empty={{ title: translate(lang, 'node.emptyAudit') }}
+              />
             </div>
-            <div
-              className="max-h-96 overflow-y-auto divide-y p-6 text-[12px] font-mono-tabular"
-              style={{ borderColor: 'var(--divider-soft)' }}
-            >
-              {filteredAuditLogs.length === 0 ? (
-                <div className="py-8 text-center font-normal" style={{ color: 'var(--text-muted)' }}>
-                  {translate(lang, 'common.noData')}
-                </div>
-              ) : (
-                filteredAuditLogs.map((log) => (
-                  <div key={log.id} className="py-3 first:pt-0 last:pb-0 space-y-1" style={{ borderColor: 'var(--divider-soft)' }}>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold" style={{ color: 'var(--accent)' }}>
-                        {log.action}
-                      </span>
-                      <span className="text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                        {formatDateTime(log.ts)}
-                      </span>
-                    </div>
-                    <div className="text-[11px] font-normal" style={{ color: 'var(--text-secondary)' }}>
-                      {log.actor} ({log.actor_role}) · node: {log.node_id} · target: {log.target || '-'}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </section>
+          </Panel>
         </div>
+      )}
+
+      {expandedSnap && (
+        <Modal size="lg" title={`${translate(lang, 'node.unboundSnapshotsTitle')} · ${expandedSnap.id}`} closeLabel={closeLabel} onClose={() => setExpandedSnapId(null)}>
+          <pre className="m-0 max-h-[60vh] overflow-auto rounded-ctl border p-4 font-mono-tabular text-caption" style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
+            {expandedSnap.config_text}
+          </pre>
+        </Modal>
+      )}
+
+      {expandedPolicy && (
+        <Modal size="lg" title={expandedPolicy.key} closeLabel={closeLabel} onClose={() => setExpandedPolicyKey(null)}>
+          <pre className="m-0 max-h-[60vh] overflow-auto rounded-ctl border p-4 font-mono-tabular text-caption" style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
+            {formatJsonPretty(expandedPolicy.payload_json)}
+          </pre>
+        </Modal>
       )}
     </div>
   );

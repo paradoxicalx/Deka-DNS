@@ -9,7 +9,7 @@ SHARED_DIR="${DEKA_SHARED_DIR:-/lab-shared}"
 JOIN_TOKEN_FILE="${SHARED_DIR}/join-token"
 ADMIN_USER="${DEKA_LAB_ADMIN_USER:-admin}"
 ADMIN_PASS="${DEKA_LAB_ADMIN_PASS:-deka-lab-admin}"
-MOCK_KOMDIGI_DNS="${DEKA_MOCK_KOMDIGI_DNS:-172.28.0.10:53}"
+MOCK_RPZ_DNS="${DEKA_MOCK_RPZ_DNS:-172.28.0.10:53}"
 
 mkdir -p /var/lib/deka-dns/snapshots /var/lib/deka-dns/rpz /var/lib/deka-dns/artifacts \
   /etc/deka-dns /etc/unbound/unbound.conf.d /var/lib/unbound /run/deka-dns "$SHARED_DIR"
@@ -217,9 +217,10 @@ bootstrap_seed() {
   fi
 
   if [[ ! -f /var/lib/deka-dns/.lab-seeded ]]; then
-    curl -skf -b "$cookie_jar" -X PUT "${base}/api/v1/cluster/policies/komdigi_config" \
+    # One example RPZ source pointing at the mock feed. The product ships with no sources.
+    curl -skf -b "$cookie_jar" -X PUT "${base}/api/v1/cluster/policies/rpz_sources" \
       -H "Content-Type: application/json" \
-      -d "{\"enabled\":true,\"zone\":\"trustpositifkominfo\",\"primary_servers\":[\"${MOCK_KOMDIGI_DNS}\"],\"poll_interval_seconds\":30,\"mode\":\"direct_pull\"}" >/dev/null
+      -d "[{\"id\":\"lab-blocklist\",\"name\":\"Lab blocklist\",\"zone\":\"lab-blocklist\",\"servers\":[\"${MOCK_RPZ_DNS}\"],\"poll_interval_seconds\":30,\"mode\":\"direct_pull\",\"enabled\":true}]" >/dev/null
 
     curl -skf -b "$cookie_jar" -X PUT "${base}/api/v1/cluster/policies/subnet_policies" \
       -H "Content-Type: application/json" \
@@ -318,12 +319,13 @@ bootstrap_seed() {
 
     curl -skf -b "$cookie_jar" -X PUT "${base}/api/v1/cluster/policies/blockpage_config" \
       -H "Content-Type: application/json" \
-      -d '{"enabled":true,"brand_name":"Deka-DNS Lab","title":"Akses Situs Dibatasi","regulation_text":"Permenkomdigi No. 5 Tahun 2020 (Lab Mode)","message":"Domain ini diblokir oleh kebijakan TrustPositif Komdigi Lab.","https_mode":"fast_close"}' >/dev/null
+      -d '{"enabled":true,"brand_name":"Deka-DNS Lab","title":"Akses Situs Dibatasi","regulation_text":"Permenkomdigi No. 5 Tahun 2020 (Lab Mode)","message":"Domain ini diblokir oleh kebijakan penapisan (RPZ Lab).","https_mode":"fast_close"}' >/dev/null
 
-    curl -skf -b "$cookie_jar" -X POST "${base}/api/v1/local/komdigi/sync" >/dev/null || true
+    # A new source only takes effect after Sync Now, so apply first, then pull it.
     curl -skf -b "$cookie_jar" -X POST "${base}/api/v1/local/sync-now" >/dev/null || true
+    curl -skf -b "$cookie_jar" -X POST "${base}/api/v1/local/rpz/sync" -H "Content-Type: application/json" -d '{}' >/dev/null || true
     touch /var/lib/deka-dns/.lab-seeded
-    echo "[${NODE_NAME}] seeded lab policies, Komdigi RPZ, and reverse zone 196.180.103.in-addr.arpa."
+    echo "[${NODE_NAME}] seeded lab policies, an example RPZ source, and reverse zone 196.180.103.in-addr.arpa."
   fi
 
   rm -f "$cookie_jar" /tmp/auth-status.json

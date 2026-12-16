@@ -14,7 +14,7 @@ Milestones 1 through 5 are implemented end-to-end across the Rust DNS data plane
 
 | Layer | Technology | Binary / Service | Ports / IPC | Primary Responsibilities |
 | --- | --- | --- | --- | --- |
-| **Data Plane (Hot Path)** | **Rust (`edge/`)** | `deka-edge` (`deka-edge.service`) | `:53` UDP/TCP, `/run/deka-dns/edge.sock` | Ingress RRL/Anti-DDoS, Public Authoritative Reverse DNS (`in-addr.arpa` / `ip6.arpa`, `AA=1`), CIDR PPPoE subnet policy tree, suffix-trie Komdigi RPZ & custom blocklist with `arc-swap` hot-reload, L1 hot cache + `AAAA`/`HTTPS`/`SVCB` anti-leak, non-blocking telemetry ring buffer |
+| **Data Plane (Hot Path)** | **Rust (`edge/`)** | `deka-edge` (`deka-edge.service`) | `:53` UDP/TCP, `/run/deka-dns/edge.sock` | Ingress RRL/Anti-DDoS, Public Authoritative Reverse DNS (`in-addr.arpa` / `ip6.arpa`, `AA=1`), CIDR PPPoE subnet policy tree, suffix-trie RPZ (merged from all enabled sources) & custom blocklist with `arc-swap` hot-reload, L1 hot cache + `AAAA`/`HTTPS`/`SVCB` anti-leak, non-blocking telemetry ring buffer |
 | **Recursive Backend** | **Unbound** | `unbound` (`unbound.service`) | `127.0.0.1:5353`, control `127.0.0.1:8953` | Iterative root resolution (no public forwarders), DNSSEC validation, prefetch, `serve-expired` via Go-managed thin configuration |
 | **Control Plane & UI** | **Go (`CGO_ENABLED=0`) + React/TS** | `deka-dns` (`deka-dns.service`) | `:8443` HTTPS (SNI split), optional `:80`/`:443` Block Page | Proxmox-style mTLS cluster & transparent HTTP/WS proxy, SNI-isolated bootstrap/mTLS/browser UI, Argon2id + HS256 RBAC, Lamport/LWW gossip, Komdigi `AXFR`/`IXFR` sync + snapshot compiler, Built-in Block Page, Unbound lifecycle, SQLite `WAL` rollups & Accessed Domains Explorer, SSH/SFTP Provisioner, embedded Web UI (`web/embed.go`) |
 
@@ -42,7 +42,7 @@ Plan: [`docs/superpowers/plans/2026-12-05-02-rust-dns-edge.md`](superpowers/plan
 
 ### Milestone 3 — Komdigi RPZ Sync, Snapshot Compiler, Unbound Manager, Block Page & Imperative Sync
 Plan: [`docs/superpowers/plans/2026-12-05-03-komdigi-unbound-blockpage.md`](superpowers/plans/2026-12-05-03-komdigi-unbound-blockpage.md)
-- `internal/rpz/`: Komdigi `trustpositifkominfo` `AXFR`/`IXFR` sync and RPZ bundle building (`internal/api/` `handleInternalRPZBundle` + `internal/syncer/` handle mTLS cluster mirror distribution).
+- `internal/rpz/`: multi-source RPZ (`source.go`: `rpz_sources` policy, no built-in feed) with per-source `AXFR`/`IXFR` sync and bundle building under `rpz/<id>.list.zst`; API `GET /api/v1/local/rpz/sources` and `POST /api/v1/local/rpz/sync` (old `/local/komdigi/*` routes kept for compatibility; stored names `komdigi_config`, `komdigi_sync_state` and the edge IPC field `komdigi_serial` are unchanged on purpose) (`internal/api/` `handleInternalRPZBundle` + `internal/syncer/` handle mTLS cluster mirror distribution).
 - `internal/reverse/`: Reverse DNS (`in-addr.arpa` / `ip6.arpa`) management, Auto-PTR template expansion, per-IP overrides, and legacy BIND9 reverse zone importer.
 - `internal/edge/`: Deterministic binary snapshot compiler and `/run/deka-dns/edge.sock` IPC client.
 - `internal/syncer/`: Imperative policy sync tracking `target_policy_version` vs `applied_policy_version` (`Pending Sync` until **Sync Now**).
@@ -58,7 +58,7 @@ Plan: [`docs/superpowers/plans/2026-12-05-04-telemetry-domains-alerts.md`](super
 ### Milestone 5 — Zero-Touch SSH Provisioner, Docker Lab & Embedded Web UI
 Plan: [`docs/superpowers/plans/2026-12-05-05-provisioner-lab-webui.md`](superpowers/plans/2026-12-05-05-provisioner-lab-webui.md)
 - `internal/provisioner/` & `deploy/systemd/`: Zero-touch SSH/SFTP provisioner (`deka-dns.service`, `deka-edge.service`), legacy BIND9 preflight (`named.conf` + reverse zone discovery), `/etc/bind` backup & PTR import, RAM-only credential handling, async job manager, and live WebSocket provisioning log stream.
-- `deploy/docker-lab/`: Self-contained 6-container lab (`docker-compose.yml`, `Dockerfile.node`, `Dockerfile.blank`, `Dockerfile.komdigi`, `entrypoint-node.sh`, `mock-komdigi/`, `traffic-gen.sh`, `README.md`) simulating `ns1`–`ns4`, `ns5-blank` (legacy BIND9 + SSH), and `mock-komdigi` (`AXFR`/`IXFR` + `/bump`).
+- `deploy/docker-lab/`: Self-contained 6-container lab (`docker-compose.yml`, `Dockerfile.node`, `Dockerfile.blank`, `Dockerfile.rpz`, `entrypoint-node.sh`, `mock-rpz/`, `traffic-gen.sh`, `README.md`) simulating `ns1`–`ns4`, `ns5-blank` (legacy BIND9 + SSH), and `mock-rpz` (`AXFR`/`IXFR` + `/bump`, zone `lab-blocklist`, seeded as one example `rpz_sources` entry).
 - `web/` (`web/src/`, `web/dist/`, `web/embed.go`): Proxmox-style React 19 + TypeScript + Tailwind + ECharts UI embedded into the Go binary via `//go:embed all:dist`, featuring ID/EN i18n (`web/src/lib/i18n.ts`), typed API client (`web/src/lib/api.ts`, `web/src/lib/types.ts`), shared components (`web/src/components/`), and 11 pages (`web/src/pages/AuthPage.tsx`, `ClusterOverview.tsx`, `NodeDetail.tsx`, `AccessedDomains.tsx`, `KomdigiBlocklist.tsx`, `ClientSubnets.tsx`, `ReverseDNS.tsx`, `BlockPageEditor.tsx`, `ProvisionNode.tsx`, `AlertsWebhooks.tsx`, `UsersAudit.tsx`).
 
 ---

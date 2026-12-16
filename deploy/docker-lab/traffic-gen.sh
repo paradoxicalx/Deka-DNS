@@ -16,7 +16,7 @@ run_once() {
   echo "[1/4] Allowed client (lab-ns2 172.28.0.12 / PPPoE policy profile) -> allowed domain lookup"
   dc exec -T ns2 dig +noall +comments +answer +time=3 +tries=1 "@${TARGET_HOST}" example.com A || true
 
-  echo "[2/4] Allowed client -> Komdigi RPZ blocked domain (judi-online.test A + AAAA anti-leak)"
+  echo "[2/4] Allowed client -> RPZ-blocked domain (judi-online.test A + AAAA anti-leak)"
   dc exec -T ns2 dig +noall +comments +answer +time=2 +tries=1 "@${TARGET_HOST}" judi-online.test A
   dc exec -T ns2 dig +noall +comments +answer +time=2 +tries=1 "@${TARGET_HOST}" judi-online.test AAAA
 

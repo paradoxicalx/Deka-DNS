@@ -270,3 +270,16 @@ Mengikuti dokumen resmi *Panduan Sinkronisasi dan Konfigurasi RPZ Komdigi (Ver. 
 3. **Plan 3 — Komdigi RPZ Sync, Unbound Manager, Block Page & Policy Distribution (`2026-12-05-03-komdigi-unbound-blockpage.md`)**: Komdigi `AXFR`/`IXFR` poller + cluster mirror, Custom Blocklist/Whitelist & BIND9 Reverse Zone importer, Binary Snapshot Compiler → Rust Edge hot-swap, Unbound generator + `unbound-control` + rollback, Built-in Block Page (`:80`/`:443`), 4-node `dig` diagnostics, dan Imperative Push + `Pending Sync` / **Sync Now**.
 4. **Plan 4 — ISP Telemetry Engine, Accessed Domains Explorer & Alerting (`2026-12-05-04-telemetry-domains-alerts.md`)**: Ingesti batch telemetri Rust → Go, Unbound + `/proc` collector 5 detik, Top-K 50k hourly pre-aggregator, Adaptive Sampling + DB Guard 2 GB, Server-Side Filtered Live WebSocket Stream, REST/Export CSV+JSON Accessed Domains, Alert Evaluator + Webhook (termasuk Komdigi RPZ stale alert).
 5. **Plan 5 — Zero-Touch SSH Provisioner, Docker Lab & Embedded Web UI (`2026-12-05-05-provisioner-lab-webui.md`)**: SSH/SFTP Provisioner (Blank VPS + migrasi aman BIND9 lama), `deploy/docker-lab/` (`ns1`–`ns4` + `ns5-blank` + `mock-komdigi` + traffic generator), dan React/TypeScript/Tailwind/ECharts Proxmox-style UI di-embed via `//go:embed`.
+
+---
+
+## Addendum (2026-12-16): RPZ is optional and multi-source
+
+This addendum supersedes the single built-in provider described in sections 1, 5.3 and the lab description above:
+
+- The product has **no built-in RPZ feed**. The list of RPZ sources (`rpz_sources` policy) starts empty and the resolver opens no RPZ connection until an admin adds a source. Any number of sources (up to 16) can be added, each with its own zone name, servers, poll interval, mode (`direct_pull` or `cluster_mirror`) and enable switch.
+- All enabled sources are merged and de-duplicated into one list at the edge. A source that fails to sync does not affect the others, and the last good list of each source is kept. A source takes effect only after **Sync Now**, like any other policy.
+- A previous single-source `komdigi_config` policy keeps working: it is read as one source until the admin saves the new list.
+- The Web UI shows neutral wording ("RPZ & Blocklist"). Stored and wire names that carry the old provider name are kept for compatibility and displayed through neutral labels.
+- The lab fixture is now `mock-rpz` (zone `lab-blocklist`), seeded as one example source.
+- Not done yet: TSIG per source (the secret would replicate through the policy payload and needs separate storage).

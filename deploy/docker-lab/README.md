@@ -1,12 +1,12 @@
 # Deka-DNS Local Docker Lab
 
-Self-contained 6-container lab simulating an ISP 4-node DNS recursive cluster, an authoritative Komdigi RPZ primary (`AXFR` + `IXFR`), and a legacy BIND9 VPS ready for zero-touch provisioning.
+Self-contained 6-container lab simulating an ISP 4-node DNS recursive cluster, an authoritative mock RPZ primary (`AXFR` + `IXFR`), and a legacy BIND9 VPS ready for zero-touch provisioning.
 
 ## Topology (`172.28.0.0/24`)
 
 | Service | Static IP | Role / Purpose | Host Ports |
 | --- | --- | --- | --- |
-| `mock-komdigi` | `172.28.0.10` | `trustpositifkominfo` RPZ primary (`AXFR` + delta `IXFR`) + HTTP bump API | `:18080` -> `:8080` |
+| `mock-rpz` | `172.28.0.10` | `lab-blocklist` RPZ primary (`AXFR` + delta `IXFR`) + HTTP bump API | `:18080` -> `:8080` |
 | `ns1` | `172.28.0.11` | Seed node (`rpz_puller`), `deka-edge` + `unbound` + `deka-dns` | `:18441` -> `:8443`, `:15301` -> `:53`, `:18081` -> `:80` |
 | `ns2` | `172.28.0.12` | Peer node (`rpz_mirror`), auto-joins `ns1` | `:18442` -> `:8443`, `:15302` -> `:53` |
 | `ns3` | `172.28.0.13` | Peer node (`rpz_mirror`), auto-joins `ns1` | `:18443` -> `:8443`, `:15303` -> `:53` |
@@ -29,14 +29,14 @@ docker compose -f deploy/docker-lab/docker-compose.yml up -d --build
 # 2. Check container health
 docker compose -f deploy/docker-lab/docker-compose.yml ps
 
-# 3. Generate test traffic (allowed, Komdigi blocked + AAAA anti-leak, PTR AA=1, REFUSED)
+# 3. Generate test traffic (allowed, RPZ-blocked + AAAA anti-leak, PTR AA=1, REFUSED)
 ./deploy/docker-lab/traffic-gen.sh
 
 # Continuous traffic stream for WebSocket Live Queries testing:
 LOOPS=10 ./deploy/docker-lab/traffic-gen.sh
 ```
 
-## Testing Komdigi Incremental `IXFR` Live
+## Testing Incremental `IXFR` Live
 
 1. Inspect current zone serial and blocked domains:
    ```bash
@@ -48,7 +48,7 @@ LOOPS=10 ./deploy/docker-lab/traffic-gen.sh
      -H 'Content-Type: application/json' \
      -d '{"add":["baru-diblokir.test"],"remove":["slot-gacor.test"]}' | jq .
    ```
-3. Trigger Komdigi sync on `ns1` from the Web UI (**RPZ & Policies → Sync Komdigi Now**) or wait for the 30s poll interval, then query `baru-diblokir.test`:
+3. Trigger the sync on `ns1` from the Web UI (**RPZ & Blocklist → Sync now**) or wait for the 30s poll interval, then query `baru-diblokir.test`:
    ```bash
    docker compose -f deploy/docker-lab/docker-compose.yml exec -T ns2 \
      dig @172.28.0.11 baru-diblokir.test A

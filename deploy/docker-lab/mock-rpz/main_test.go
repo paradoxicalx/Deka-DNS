@@ -75,7 +75,7 @@ func doIXFR(t *testing.T, addr, zoneFQDN string, clientSerial uint32) []dns.RR {
 	t.Helper()
 	tr := &dns.Transfer{DialTimeout: 3 * time.Second, ReadTimeout: 3 * time.Second}
 	q := new(dns.Msg)
-	q.SetIxfr(zoneFQDN, clientSerial, "ns1.trustpositifkominfo.", "hostmaster.trustpositifkominfo.")
+	q.SetIxfr(zoneFQDN, clientSerial, "ns1.lab-blocklist.", "hostmaster.lab-blocklist.")
 
 	ch, err := tr.In(q, addr)
 	if err != nil {
@@ -105,8 +105,8 @@ func extractCNAMEOwners(rrs []dns.RR, zoneFQDN string) []string {
 	return out
 }
 
-func TestMockKomdigi_SOA_AXFR_Bump_IXFR_And_Fallback(t *testing.T) {
-	srv := newZoneServer("trustpositifkominfo", 2026120501, []string{
+func TestMockRPZ_SOA_AXFR_Bump_IXFR_And_Fallback(t *testing.T) {
+	srv := newZoneServer("lab-blocklist", 2026120501, []string{
 		"judi-online.test",
 		"slot-gacor.test",
 		"phishing.test",
@@ -117,7 +117,7 @@ func TestMockKomdigi_SOA_AXFR_Bump_IXFR_And_Fallback(t *testing.T) {
 	httpSrv := httptest.NewServer(srv.httpHandler())
 	defer httpSrv.Close()
 
-	zoneFQDN := "trustpositifkominfo."
+	zoneFQDN := "lab-blocklist."
 
 	// 1. SOA query over UDP returns current serial.
 	c := &dns.Client{Net: "udp", Timeout: 3 * time.Second}
@@ -291,13 +291,13 @@ func TestMockKomdigi_SOA_AXFR_Bump_IXFR_And_Fallback(t *testing.T) {
 	if err := json.NewDecoder(getResp.Body).Decode(&curStatus); err != nil {
 		t.Fatalf("decode /status: %v", err)
 	}
-	if curStatus.Zone != "trustpositifkominfo" || curStatus.Serial != 2026120503 || !slices.Equal(curStatus.Domains, wantFinal) {
+	if curStatus.Zone != "lab-blocklist" || curStatus.Serial != 2026120503 || !slices.Equal(curStatus.Domains, wantFinal) {
 		t.Fatalf("unexpected /status payload: %+v", curStatus)
 	}
 }
 
-func TestMockKomdigi_InteropWithKomdigiSyncer(t *testing.T) {
-	srv := newZoneServer("trustpositifkominfo", 2026120501, []string{
+func TestMockRPZ_InteropWithSyncer(t *testing.T) {
+	srv := newZoneServer("lab-blocklist", 2026120501, []string{
 		"judi-online.test",
 		"slot-gacor.test",
 	})
@@ -310,7 +310,7 @@ func TestMockKomdigi_InteropWithKomdigiSyncer(t *testing.T) {
 	syncer := rpz.NewSyncer(t.TempDir(), "lab-ns1", nil)
 	cfg := rpz.KomdigiConfig{
 		Enabled:             true,
-		Zone:                "trustpositifkominfo",
+		Zone:                "lab-blocklist",
 		PrimaryServers:      []string{dnsAddr},
 		PollIntervalSeconds: 60,
 		Mode:                rpz.ModeDirectPull,
@@ -353,7 +353,7 @@ func TestMockKomdigi_InteropWithKomdigiSyncer(t *testing.T) {
 		t.Fatalf("unexpected incremental sync result: %+v", res3)
 	}
 
-	doms, serial, err := syncer.LoadDomains("trustpositifkominfo")
+	doms, serial, err := syncer.LoadDomains("lab-blocklist")
 	if err != nil {
 		t.Fatalf("LoadDomains: %v", err)
 	}

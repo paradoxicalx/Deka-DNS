@@ -1,15 +1,15 @@
 name: deka-dns-lab
 
 services:
-  mock-komdigi:
+  mock-rpz:
     build:
       context: ../..
-      dockerfile: deploy/docker-lab/Dockerfile.komdigi
-    container_name: deka-lab-komdigi
-    hostname: mock-komdigi
+      dockerfile: deploy/docker-lab/Dockerfile.rpz
+    container_name: deka-lab-rpz
+    hostname: mock-rpz
     command:
       - "-zone"
-      - "trustpositifkominfo"
+      - "lab-blocklist"
       - "-listen-dns"
       - ":53"
       - "-listen-http"
@@ -22,7 +22,7 @@ services:
       deka_lab:
         ipv4_address: 172.28.0.10
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8080/healthz >/dev/null && dig +time=2 +tries=1 @127.0.0.1 trustpositifkominfo SOA >/dev/null"]
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8080/healthz >/dev/null && dig +time=2 +tries=1 @127.0.0.1 lab-blocklist SOA >/dev/null"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -40,7 +40,7 @@ services:
       DEKA_NODE_ROLE: rpz_puller
       DEKA_ADVERTISE_ADDR: 172.28.0.11:8443
       DEKA_IS_SEED: "true"
-      DEKA_MOCK_KOMDIGI_DNS: 172.28.0.10:53
+      DEKA_MOCK_RPZ_DNS: 172.28.0.10:53
       DEKA_LAB_ADMIN_USER: admin
       DEKA_LAB_ADMIN_PASS: deka-lab-admin
     ports:
@@ -52,7 +52,7 @@ services:
       - ns1_data:/var/lib/deka-dns
       - lab_shared:/lab-shared
     depends_on:
-      mock-komdigi:
+      mock-rpz:
         condition: service_healthy
     networks:
       deka_lab:

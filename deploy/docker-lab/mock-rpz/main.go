@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	defaultZone       = "trustpositifkominfo"
+	defaultZone       = "lab-blocklist"
 	defaultDNSListen  = ":53"
 	defaultHTTPListen = ":8080"
 	defaultSerial     = 2026120501
@@ -514,7 +514,7 @@ func main() {
 	}()
 
 	st := srv.status()
-	log.Printf("mock-komdigi serving zone=%s serial=%d domains=%d dns=%s http=%s",
+	log.Printf("mock-rpz serving zone=%s serial=%d domains=%d dns=%s http=%s",
 		st.Zone, st.Serial, st.DomainCount, listenDNS, listenHTTP)
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -522,7 +522,7 @@ func main() {
 
 	select {
 	case <-sigCtx.Done():
-		log.Printf("shutting down mock-komdigi")
+		log.Printf("shutting down mock-rpz")
 	case err := <-errCh:
 		log.Printf("server error: %v", err)
 		os.Exit(1)

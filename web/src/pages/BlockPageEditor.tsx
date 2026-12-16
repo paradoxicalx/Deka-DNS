@@ -1,13 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Eye,
-  RefreshCw,
-  Save,
-  ShieldCheck,
-  X,
-} from 'lucide-react';
+import { RefreshCw, Save } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang, type RouteId } from '../lib/i18n';
 import { findAndParsePolicy, isValidIPv4, isValidIPv6 } from '../lib/policyHelpers';
@@ -19,9 +11,15 @@ import type {
   ClusterPolicy,
   Peer,
 } from '../lib/types';
-import { HelpTip } from '../components/HelpTip';
 import { PendingSyncNotice } from '../components/PendingSyncNotice';
 import { StatusBadge } from '../components/StatusBadge';
+import { Button } from '../components/ui/Button';
+import { Field, TextArea, TextInput } from '../components/ui/Field';
+import { Notice } from '../components/ui/Notice';
+import { PageHeader } from '../components/ui/PageHeader';
+import { Panel } from '../components/ui/Panel';
+import { Segmented } from '../components/ui/Segmented';
+import { StatStrip } from '../components/ui/StatStrip';
 
 interface BlockPageEditorProps {
   lang: Lang;
@@ -243,68 +241,33 @@ export function BlockPageEditor({
     }
   };
 
-  const inputStyle = {
-    backgroundColor: 'var(--bg-inset)',
-    borderColor: 'var(--border)',
-    color: 'var(--text-primary)',
+  const saved: BlockPageConfig = {
+    ...DEFAULT_BLOCKPAGE_CONFIG,
+    ...findAndParsePolicy<Partial<BlockPageConfig>>(policies, 'blockpage_config', DEFAULT_BLOCKPAGE_CONFIG).value,
   };
-
-  const labelStyle = {
-    color: 'var(--text-secondary)',
+  const httpsLabel = (mode: BlockPageHTTPSMode) => {
+    const opt = HTTPS_MODE_OPTIONS.find((o) => o.value === mode);
+    return opt ? translate(lang, opt.labelKey).split(' (')[0] : mode;
   };
+  const notSet = translate(lang, 'blockpage.notSet');
 
   return (
-    <div className="space-y-6">
-      {/* Editorial Header */}
-      <section
-        className="flex flex-wrap items-start justify-between gap-4 rounded-[18px] border p-6"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        <div className="min-w-0 max-w-3xl space-y-1.5">
-          <div className="flex items-center gap-2.5">
-            <ShieldCheck className="h-5 w-5 shrink-0" style={{ color: 'var(--accent)' }} />
-            <h1 className="font-display m-0 text-[28px] sm:text-[34px] font-semibold tracking-[-0.022em] leading-[1.12]">
-              {translate(lang, 'blockpage.title')}
-            </h1>
-            <HelpTip lang={lang} text={translate(lang, 'blockpage.helpAntiLeak')} />
-          </div>
-          <p className="m-0 text-[14px] font-normal" style={{ color: 'var(--text-muted)' }}>
-            {translate(lang, 'blockpage.helpAntiLeak')}
-          </p>
-        </div>
+    <div className="space-y-5">
+      <PageHeader
+        description={translate(lang, 'blockpage.pageDesc')}
+        actions={
+          <>
+            {!canMutate && <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>}
+            <Button variant="secondary" icon={RefreshCw} loading={loading} onClick={() => void loadPolicies()}>
+              {translate(lang, 'shell.refresh')}
+            </Button>
+          </>
+        }
+      />
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {!canMutate && (
-            <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>
-          )}
-          <button
-            type="button"
-            onClick={() => void loadPolicies()}
-            className="apple-pressable inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[13px] font-normal hover:opacity-85 cursor-pointer"
-            style={{
-              backgroundColor: 'var(--bg-surface-2)',
-              borderColor: 'var(--border)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{translate(lang, 'shell.refresh')}</span>
-          </button>
-        </div>
-      </section>
+      <Notice tone="info">{translate(lang, 'blockpage.helpAntiLeak')}</Notice>
 
-      {!canMutate && (
-        <div
-          className="rounded-[18px] border px-6 py-4 text-[13px] font-normal"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border)',
-            color: 'var(--text-secondary)',
-          }}
-        >
-          {translate(lang, 'policy.viewerBanner')}
-        </div>
-      )}
+      {!canMutate && <Notice tone="info">{translate(lang, 'policy.viewerBanner')}</Notice>}
 
       <PendingSyncNotice
         lang={lang}
@@ -318,445 +281,207 @@ export function BlockPageEditor({
       />
 
       {loadError && (
-        <div
-          className="flex items-center gap-2.5 rounded-[18px] border px-6 py-4 text-[13px] font-normal font-mono-tabular"
-          style={{
-            backgroundColor: 'var(--danger-soft)',
-            borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
-            color: 'var(--danger)',
-          }}
-        >
-          <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span>{loadError}</span>
-        </div>
+        <Notice tone="danger">
+          <span className="font-mono-tabular">{loadError}</span>
+        </Notice>
       )}
 
       {feedback && (
-        <div
-          className="flex items-center justify-between gap-3 rounded-[18px] border px-6 py-4 text-[13px] font-normal font-mono-tabular"
-          style={{
-            backgroundColor: feedback.kind === 'ok' ? 'var(--ok-soft)' : 'var(--danger-soft)',
-            borderColor:
-              feedback.kind === 'ok'
-                ? 'color-mix(in srgb, var(--ok) 35%, transparent)'
-                : 'color-mix(in srgb, var(--danger) 35%, transparent)',
-            color: feedback.kind === 'ok' ? 'var(--ok)' : 'var(--danger)',
-          }}
+        <Notice
+          tone={feedback.kind === 'ok' ? 'ok' : 'danger'}
+          onDismiss={() => setFeedback(null)}
+          dismissLabel={translate(lang, 'common.close')}
         >
-          <div className="flex items-center gap-2.5">
-            {feedback.kind === 'ok' ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-            ) : (
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-            )}
-            <span>{feedback.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            aria-label={translate(lang, 'common.close')}
-            className="apple-pressable rounded-full p-1 cursor-pointer hover:opacity-80"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+          <span className="font-mono-tabular">{feedback.text}</span>
+        </Notice>
       )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Left: Config Form */}
-        <form
-          onSubmit={(e) => void handleSave(e)}
-          className="xl:col-span-6 overflow-hidden rounded-[18px] border"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          <div
-            className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
+      <StatStrip
+        items={[
+          {
+            label: translate(lang, 'blockpage.statState'),
+            value: translate(lang, saved.enabled ? 'blockpage.stateOn' : 'blockpage.stateOff'),
+            tone: saved.enabled ? 'ok' : 'warn',
+            sub: bpPolicy ? `blockpage_config v${bpPolicy.version}` : 'blockpage_config',
+          },
+          {
+            label: translate(lang, 'blockpage.statHttps'),
+            value: <span className="text-lead">{httpsLabel(saved.https_mode)}</span>,
+            sub: ':443',
+          },
+          {
+            label: translate(lang, 'blockpage.statIpv4'),
+            value: <span className="font-mono-tabular text-lead">{saved.default_block_ipv4 || notSet}</span>,
+            sub: translate(lang, 'blockpage.ipv4PerSubnet'),
+          },
+          {
+            label: translate(lang, 'blockpage.statIpv6'),
+            value: <span className="font-mono-tabular text-lead">{saved.default_block_ipv6 || notSet}</span>,
+            tone: saved.default_block_ipv6 ? 'default' : 'ok',
+            sub: saved.default_block_ipv6 ? undefined : translate(lang, 'blockpage.ipv6AntiLeak'),
+          },
+          {
+            label: translate(lang, 'blockpage.statTtl'),
+            value: saved.block_ttl && saved.block_ttl > 0 ? saved.block_ttl : 60,
+            unit: translate(lang, 'blockpage.seconds'),
+          },
+        ]}
+      />
+
+      <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
+        <form onSubmit={(e) => void handleSave(e)} className="xl:col-span-6">
+          <Panel
+            title={translate(lang, 'blockpage.configTitle')}
+            description={bpPolicy ? <span className="font-mono-tabular">v{bpPolicy.version}</span> : undefined}
+            actions={
+              canMutate ? (
+                <Button type="submit" size="sm" icon={Save} loading={saving}>
+                  {saving ? translate(lang, 'policy.saving') : translate(lang, 'policy.saveMarksPending')}
+                </Button>
+              ) : undefined
+            }
           >
-            <div className="flex items-center gap-2.5">
-              <h2 className="m-0 text-[17px] font-semibold tracking-[-0.015em]">
-                {translate(lang, 'blockpage.configTitle')}
-              </h2>
-              {bpPolicy && (
-                <span className="font-mono-tabular text-[13px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                  v{bpPolicy.version}
-                </span>
-              )}
-            </div>
-            {canMutate && (
-              <button
-                type="submit"
-                disabled={saving}
-                className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-              >
-                <Save className="h-3.5 w-3.5" />
-                <span>
-                  {saving
-                    ? translate(lang, 'policy.saving')
-                    : translate(lang, 'policy.saveMarksPending')}
-                </span>
-              </button>
-            )}
-          </div>
-
-          <div className="p-6 space-y-5">
-            <label className="flex items-center gap-2.5 text-[14px] font-normal cursor-pointer">
-              <input
-                type="checkbox"
-                disabled={!canMutate}
-                checked={cfg.enabled}
-                onChange={(e) => setCfg((p) => ({ ...p, enabled: e.target.checked }))}
-                className="h-4 w-4 accent-[#0066cc] cursor-pointer"
-              />
-              <span>{translate(lang, 'blockpage.enabled')}</span>
-            </label>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                  {translate(lang, 'blockpage.brandName')}
-                </label>
+            <div className="space-y-5">
+              <label className="inline-flex cursor-pointer items-center gap-2.5 text-body">
                 <input
-                  type="text"
+                  type="checkbox"
                   disabled={!canMutate}
-                  value={cfg.brand_name}
-                  onChange={(e) => setCfg((p) => ({ ...p, brand_name: e.target.value }))}
-                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px]"
-                  style={inputStyle}
+                  checked={cfg.enabled}
+                  onChange={(e) => setCfg((p) => ({ ...p, enabled: e.target.checked }))}
+                  className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
                 />
-              </div>
-
-              <div>
-                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                  {translate(lang, 'blockpage.logoUrl')}
-                </label>
-                <input
-                  type="text"
-                  disabled={!canMutate}
-                  value={cfg.logo_url}
-                  onChange={(e) => setCfg((p) => ({ ...p, logo_url: e.target.value }))}
-                  placeholder="https://isp.net.id/logo.png"
-                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                  style={inputStyle}
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                {translate(lang, 'blockpage.pageTitle')}
+                <span>{translate(lang, 'blockpage.enabled')}</span>
               </label>
-              <input
-                type="text"
-                disabled={!canMutate}
-                value={cfg.title}
-                onChange={(e) => setCfg((p) => ({ ...p, title: e.target.value }))}
-                className="w-full rounded-[11px] border px-3.5 py-2 text-[14px]"
-                style={inputStyle}
-              />
-            </div>
 
-            <div>
-              <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                {translate(lang, 'blockpage.message')}
-              </label>
-              <textarea
-                rows={2}
-                disabled={!canMutate}
-                value={cfg.message}
-                onChange={(e) => setCfg((p) => ({ ...p, message: e.target.value }))}
-                className="w-full rounded-[11px] border px-3.5 py-2 text-[14px]"
-                style={inputStyle}
-              />
-            </div>
-
-            <div>
-              <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                {translate(lang, 'blockpage.regulationText')}
-              </label>
-              <textarea
-                rows={2}
-                disabled={!canMutate}
-                value={cfg.regulation_text}
-                onChange={(e) => setCfg((p) => ({ ...p, regulation_text: e.target.value }))}
-                className="w-full rounded-[11px] border px-3.5 py-2 text-[14px]"
-                style={inputStyle}
-              />
-            </div>
-
-            <div
-              className="border-t pt-5 grid grid-cols-1 md:grid-cols-3 gap-4"
-              style={{ borderColor: 'var(--divider-soft)' }}
-            >
-              <div>
-                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                  {translate(lang, 'blockpage.whatsapp')}
-                </label>
-                <input
-                  type="text"
-                  disabled={!canMutate}
-                  value={cfg.helpdesk_whatsapp}
-                  onChange={(e) => setCfg((p) => ({ ...p, helpdesk_whatsapp: e.target.value }))}
-                  placeholder="+6281234567890"
-                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                  style={inputStyle}
-                />
-              </div>
-
-              <div>
-                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                  {translate(lang, 'blockpage.email')}
-                </label>
-                <input
-                  type="text"
-                  disabled={!canMutate}
-                  value={cfg.helpdesk_email}
-                  onChange={(e) => setCfg((p) => ({ ...p, helpdesk_email: e.target.value }))}
-                  placeholder="noc@isp.net.id"
-                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                  style={inputStyle}
-                />
-              </div>
-
-              <div>
-                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                  {translate(lang, 'blockpage.website')}
-                </label>
-                <input
-                  type="text"
-                  disabled={!canMutate}
-                  value={cfg.helpdesk_website}
-                  onChange={(e) => setCfg((p) => ({ ...p, helpdesk_website: e.target.value }))}
-                  placeholder="https://helpdesk.isp.net.id"
-                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                  style={inputStyle}
-                />
-              </div>
-            </div>
-
-            <div className="border-t pt-5 space-y-4" style={{ borderColor: 'var(--divider-soft)' }}>
-              <div>
-                <label className="block mb-2 text-[12px] font-semibold" style={labelStyle}>
-                  {translate(lang, 'blockpage.httpsMode')}
-                </label>
-                <div className="flex flex-wrap gap-2.5" role="radiogroup" aria-label={translate(lang, 'blockpage.httpsMode')}>
-                  {HTTPS_MODE_OPTIONS.map((opt) => {
-                    const selected = cfg.https_mode === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        disabled={!canMutate}
-                        onClick={() => setCfg((p) => ({ ...p, https_mode: opt.value }))}
-                        className="apple-pressable rounded-full px-4 py-2 text-[13px] font-normal font-mono-tabular disabled:opacity-50 cursor-pointer"
-                        style={{
-                          backgroundColor: 'var(--bg-surface-2)',
-                          color: 'var(--text-primary)',
-                          borderStyle: 'solid',
-                          borderWidth: selected ? '2px' : '1px',
-                          borderColor: selected ? 'var(--accent-focus)' : 'var(--border)',
-                        }}
-                      >
-                        {translate(lang, opt.labelKey)}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div>
-                  <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                    {translate(lang, 'blockpage.defaultIpv4')}
-                  </label>
-                  <input
-                    type="text"
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <Field label={translate(lang, 'blockpage.brandName')} htmlFor="bp-brand">
+                  <TextInput id="bp-brand" disabled={!canMutate} value={cfg.brand_name} onChange={(e) => setCfg((p) => ({ ...p, brand_name: e.target.value }))} />
+                </Field>
+                <Field label={translate(lang, 'blockpage.logoUrl')} htmlFor="bp-logo">
+                  <TextInput
+                    id="bp-logo"
                     disabled={!canMutate}
-                    value={ipv4Text}
-                    onChange={(e) => setIpv4Text(e.target.value)}
-                    placeholder="103.180.196.10"
-                    className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                    style={inputStyle}
+                    value={cfg.logo_url}
+                    onChange={(e) => setCfg((p) => ({ ...p, logo_url: e.target.value }))}
+                    placeholder="https://isp.net.id/logo.png"
                   />
+                </Field>
+              </div>
+
+              <Field label={translate(lang, 'blockpage.pageTitle')} htmlFor="bp-title">
+                <TextInput id="bp-title" disabled={!canMutate} value={cfg.title} onChange={(e) => setCfg((p) => ({ ...p, title: e.target.value }))} />
+              </Field>
+              <Field label={translate(lang, 'blockpage.message')} htmlFor="bp-message">
+                <TextArea id="bp-message" rows={2} disabled={!canMutate} value={cfg.message} onChange={(e) => setCfg((p) => ({ ...p, message: e.target.value }))} />
+              </Field>
+              <Field label={translate(lang, 'blockpage.regulationText')} htmlFor="bp-regulation">
+                <TextArea
+                  id="bp-regulation"
+                  rows={2}
+                  disabled={!canMutate}
+                  value={cfg.regulation_text}
+                  onChange={(e) => setCfg((p) => ({ ...p, regulation_text: e.target.value }))}
+                />
+              </Field>
+
+              <div className="grid grid-cols-1 gap-4 border-t pt-5 md:grid-cols-3" style={{ borderColor: 'var(--divider-soft)' }}>
+                <Field label={translate(lang, 'blockpage.whatsapp')} htmlFor="bp-wa">
+                  <TextInput id="bp-wa" disabled={!canMutate} value={cfg.helpdesk_whatsapp} onChange={(e) => setCfg((p) => ({ ...p, helpdesk_whatsapp: e.target.value }))} placeholder="+6281234567890" />
+                </Field>
+                <Field label={translate(lang, 'blockpage.email')} htmlFor="bp-email">
+                  <TextInput id="bp-email" disabled={!canMutate} value={cfg.helpdesk_email} onChange={(e) => setCfg((p) => ({ ...p, helpdesk_email: e.target.value }))} placeholder="noc@isp.net.id" />
+                </Field>
+                <Field label={translate(lang, 'blockpage.website')} htmlFor="bp-web">
+                  <TextInput id="bp-web" disabled={!canMutate} value={cfg.helpdesk_website} onChange={(e) => setCfg((p) => ({ ...p, helpdesk_website: e.target.value }))} placeholder="https://helpdesk.isp.net.id" />
+                </Field>
+              </div>
+
+              <div className="space-y-4 border-t pt-5" style={{ borderColor: 'var(--divider-soft)' }}>
+                <div className="space-y-1.5">
+                  <div className="text-label font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    {translate(lang, 'blockpage.httpsMode')}
+                  </div>
+                  <Segmented
+                    ariaLabel={translate(lang, 'blockpage.httpsMode')}
+                    options={HTTPS_MODE_OPTIONS.map((o) => ({ value: o.value, label: translate(lang, o.labelKey).split(' (')[0] }))}
+                    value={cfg.https_mode}
+                    onChange={(mode) => {
+                      if (canMutate) setCfg((p) => ({ ...p, https_mode: mode }));
+                    }}
+                  />
+                  <div className="text-caption" style={{ color: 'var(--text-muted)' }}>
+                    {translate(lang, HTTPS_MODE_OPTIONS.find((o) => o.value === cfg.https_mode)?.labelKey ?? 'blockpage.httpsFastClose')}
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                    {translate(lang, 'blockpage.defaultIpv6')}
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!canMutate}
-                    value={ipv6Text}
-                    onChange={(e) => setIpv6Text(e.target.value)}
-                    placeholder="(blank = anti-leak NODATA)"
-                    className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                    style={inputStyle}
-                  />
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                  <Field label={translate(lang, 'blockpage.defaultIpv4')} htmlFor="bp-v4">
+                    <TextInput id="bp-v4" disabled={!canMutate} value={ipv4Text} onChange={(e) => setIpv4Text(e.target.value)} placeholder="103.180.196.10" />
+                  </Field>
+                  <Field label={translate(lang, 'blockpage.defaultIpv6')} htmlFor="bp-v6">
+                    <TextInput id="bp-v6" disabled={!canMutate} value={ipv6Text} onChange={(e) => setIpv6Text(e.target.value)} placeholder="(blank = anti-leak NODATA)" />
+                  </Field>
+                  <Field label={translate(lang, 'blockpage.blockTtl')} htmlFor="bp-ttl">
+                    <TextInput id="bp-ttl" type="number" min={1} disabled={!canMutate} value={blockTtlText} onChange={(e) => setBlockTtlText(e.target.value)} />
+                  </Field>
                 </div>
+              </div>
 
-                <div>
-                  <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                    {translate(lang, 'blockpage.blockTtl')}
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    disabled={!canMutate}
-                    value={blockTtlText}
-                    onChange={(e) => setBlockTtlText(e.target.value)}
-                    className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                    style={inputStyle}
-                  />
-                </div>
+              <div className="space-y-4 border-t pt-5" style={{ borderColor: 'var(--divider-soft)' }}>
+                <Field label={translate(lang, 'blockpage.customCss')} htmlFor="bp-css">
+                  <TextArea id="bp-css" rows={4} disabled={!canMutate} value={cfg.custom_css} onChange={(e) => setCfg((p) => ({ ...p, custom_css: e.target.value }))} placeholder=".card { border-color: #0066cc; }" />
+                </Field>
+                <Field label={translate(lang, 'blockpage.customHtml')} htmlFor="bp-html" hint={translate(lang, 'blockpage.customHtmlHint')}>
+                  <TextArea id="bp-html" rows={5} disabled={!canMutate} value={cfg.custom_html} onChange={(e) => setCfg((p) => ({ ...p, custom_html: e.target.value }))} placeholder="<!DOCTYPE html>..." />
+                </Field>
               </div>
             </div>
-
-            <div className="border-t pt-5 space-y-4" style={{ borderColor: 'var(--divider-soft)' }}>
-              <div>
-                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                  {translate(lang, 'blockpage.customCss')}
-                </label>
-                <textarea
-                  rows={4}
-                  disabled={!canMutate}
-                  value={cfg.custom_css}
-                  onChange={(e) => setCfg((p) => ({ ...p, custom_css: e.target.value }))}
-                  placeholder=".card { border-color: #0066cc; }"
-                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                  style={inputStyle}
-                />
-              </div>
-
-              <div>
-                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                  {translate(lang, 'blockpage.customHtml')}
-                </label>
-                <textarea
-                  rows={5}
-                  disabled={!canMutate}
-                  value={cfg.custom_html}
-                  onChange={(e) => setCfg((p) => ({ ...p, custom_html: e.target.value }))}
-                  placeholder="<!DOCTYPE html>..."
-                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                  style={inputStyle}
-                />
-                <div className="mt-1.5 text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                  {translate(lang, 'blockpage.customHtmlHint')}
-                </div>
-              </div>
-            </div>
-          </div>
+          </Panel>
         </form>
 
-        {/* Right: Sandboxed Live Preview */}
-        <section
-          className="xl:col-span-6 overflow-hidden rounded-[18px] border flex flex-col"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          <div
-            className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
+        <div className="xl:col-span-6">
+          <Panel
+            title={translate(lang, 'blockpage.previewTitle')}
+            description={<StatusBadge variant="info">{translate(lang, 'blockpage.sandboxBadge')}</StatusBadge>}
+            actions={
+              canMutate ? (
+                <Button variant="secondary" size="sm" icon={RefreshCw} loading={previewLoading} onClick={() => void runPreview(cfg, sampleDomain, sampleClientIp)}>
+                  {translate(lang, 'blockpage.refreshPreview')}
+                </Button>
+              ) : undefined
+            }
           >
-            <div className="flex flex-wrap items-center gap-2.5">
-              <Eye className="h-4 w-4" style={{ color: 'var(--accent)' }} />
-              <h2 className="m-0 text-[17px] font-semibold tracking-[-0.015em]">
-                {translate(lang, 'blockpage.previewTitle')}
-              </h2>
-              <StatusBadge variant="info" className="text-[11px]">
-                {translate(lang, 'blockpage.sandboxBadge')}
-              </StatusBadge>
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field label={translate(lang, 'blockpage.sampleDomain')} htmlFor="bp-sample-domain">
+                  <TextInput id="bp-sample-domain" disabled={!canMutate} value={sampleDomain} onChange={(e) => setSampleDomain(e.target.value)} />
+                </Field>
+                <Field label={translate(lang, 'blockpage.sampleClientIp')} htmlFor="bp-sample-ip">
+                  <TextInput id="bp-sample-ip" disabled={!canMutate} value={sampleClientIp} onChange={(e) => setSampleClientIp(e.target.value)} />
+                </Field>
+              </div>
+
+              {previewError && (
+                <Notice tone="danger">
+                  <span className="font-mono-tabular">{previewError}</span>
+                </Notice>
+              )}
+
+              {!canMutate ? (
+                <div
+                  className="flex h-[420px] items-center justify-center rounded-ctl border p-6 text-center text-body"
+                  style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                >
+                  {translate(lang, 'blockpage.viewerPreviewHint')}
+                </div>
+              ) : (
+                <div className="overflow-hidden rounded-ctl border" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-inset)' }}>
+                  <iframe title="Block Page Sandboxed Preview" sandbox="" srcDoc={previewHtml} className="block h-[580px] w-full border-0" />
+                </div>
+              )}
             </div>
-            {canMutate && (
-              <button
-                type="button"
-                disabled={previewLoading}
-                onClick={() => void runPreview(cfg, sampleDomain, sampleClientIp)}
-                className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-[13px] font-normal hover:opacity-85 disabled:opacity-50 cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--bg-surface-2)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${previewLoading ? 'animate-spin' : ''}`} />
-                <span>{translate(lang, 'blockpage.refreshPreview')}</span>
-              </button>
-            )}
-          </div>
-
-          <div className="p-6 space-y-5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                  {translate(lang, 'blockpage.sampleDomain')}
-                </label>
-                <input
-                  type="text"
-                  disabled={!canMutate}
-                  value={sampleDomain}
-                  onChange={(e) => setSampleDomain(e.target.value)}
-                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                  style={inputStyle}
-                />
-              </div>
-              <div>
-                <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                  {translate(lang, 'blockpage.sampleClientIp')}
-                </label>
-                <input
-                  type="text"
-                  disabled={!canMutate}
-                  value={sampleClientIp}
-                  onChange={(e) => setSampleClientIp(e.target.value)}
-                  className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                  style={inputStyle}
-                />
-              </div>
-            </div>
-
-            {previewError && (
-              <div
-                className="rounded-[11px] border px-4 py-3 text-[13px] font-normal font-mono-tabular"
-                style={{
-                  backgroundColor: 'var(--danger-soft)',
-                  borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
-                  color: 'var(--danger)',
-                }}
-              >
-                {previewError}
-              </div>
-            )}
-
-            {!canMutate ? (
-              <div
-                className="flex h-[540px] items-center justify-center rounded-[11px] border p-6 text-center text-[14px] font-normal"
-                style={{
-                  backgroundColor: 'var(--bg-inset)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--text-muted)',
-                }}
-              >
-                {translate(lang, 'blockpage.viewerPreviewHint')}
-              </div>
-            ) : (
-              <div
-                className="overflow-hidden rounded-[11px] border"
-                style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-inset)' }}
-              >
-                <iframe
-                  title="Block Page Sandboxed Preview"
-                  sandbox=""
-                  srcDoc={previewHtml}
-                  className="w-full h-[580px] border-0 block"
-                />
-              </div>
-            )}
-          </div>
-        </section>
+          </Panel>
+        </div>
       </div>
     </div>
   );

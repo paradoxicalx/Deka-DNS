@@ -557,6 +557,18 @@ const enMessages = {
 
   // Block Page Editor
   'blockpage.title': 'Walled-Garden Block Page Editor',
+  'blockpage.pageDesc': 'The page shown to a customer whose browser is sent to this resolver for a blocked domain, plus how DNS answers for blocked names are built. Edit the text, contact channels and HTTPS handling here.',
+  'blockpage.statState': 'Block page',
+  'blockpage.stateOn': 'Active',
+  'blockpage.stateOff': 'Disabled',
+  'blockpage.statHttps': 'HTTPS handling',
+  'blockpage.statIpv4': 'Redirect IPv4',
+  'blockpage.statIpv6': 'Redirect IPv6',
+  'blockpage.statTtl': 'Block answer TTL',
+  'blockpage.notSet': 'Not set',
+  'blockpage.ipv6AntiLeak': 'AAAA, HTTPS and SVCB answered NODATA',
+  'blockpage.ipv4PerSubnet': 'Per-subnet override applies first',
+  'blockpage.seconds': 'seconds',
   'blockpage.configTitle': 'Block Page & Redirect Settings',
   'blockpage.helpAntiLeak':
     'When default_block_ipv4 is set and default_block_ipv6 is left blank, deka-edge returns clean NODATA for AAAA, HTTPS (65), and SVCB (64) on blocked domains so dual-stack browsers cannot bypass the block page.',
@@ -1356,6 +1368,18 @@ const idMessages = {
 
   // Block Page Editor
   'blockpage.title': 'Editor Block Page Walled-Garden',
+  'blockpage.pageDesc': 'Halaman yang dilihat pelanggan saat browser diarahkan ke resolver ini untuk domain yang diblokir, serta cara jawaban DNS untuk nama terblokir dibentuk. Atur teks, kanal kontak, dan penanganan HTTPS di sini.',
+  'blockpage.statState': 'Block page',
+  'blockpage.stateOn': 'Aktif',
+  'blockpage.stateOff': 'Nonaktif',
+  'blockpage.statHttps': 'Penanganan HTTPS',
+  'blockpage.statIpv4': 'IPv4 tujuan alihan',
+  'blockpage.statIpv6': 'IPv6 tujuan alihan',
+  'blockpage.statTtl': 'TTL jawaban blokir',
+  'blockpage.notSet': 'Belum diatur',
+  'blockpage.ipv6AntiLeak': 'AAAA, HTTPS, dan SVCB dijawab NODATA',
+  'blockpage.ipv4PerSubnet': 'Override per subnet diterapkan lebih dulu',
+  'blockpage.seconds': 'detik',
   'blockpage.configTitle': 'Pengaturan Block Page & Redirect',
   'blockpage.helpAntiLeak':
     'Saat default_block_ipv4 diisi dan default_block_ipv6 dikosongkan, deka-edge mengembalikan NODATA bersih untuk query AAAA, HTTPS (65), dan SVCB (64) pada domain terblokir agar browser dual-stack tidak lolos dari block page.',

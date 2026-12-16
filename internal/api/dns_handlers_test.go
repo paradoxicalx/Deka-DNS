@@ -332,8 +332,8 @@ func TestDNSClusterRoutesKomdigiSyncAndImperativeSyncE2E(t *testing.T) {
 	edgeMock2 := startMockEdgeDaemon(t)
 	edgeClient1 := edge.NewClient(edgeMock1.sockPath, time.Second)
 	edgeClient2 := edge.NewClient(edgeMock2.sockPath, time.Second)
-	komdigi1 := rpz.NewKomdigiSyncer(n1Dir, "ns1", st1)
-	komdigi2 := rpz.NewKomdigiSyncer(n2Dir, "ns2", st2)
+	komdigi1 := rpz.NewSyncer(n1Dir, "ns1", st1)
+	komdigi2 := rpz.NewSyncer(n2Dir, "ns2", st2)
 	ub1 := unbound.NewManager(filepath.Join(n1Dir, "unbound.conf"), "127.0.0.1:8953", "127.0.0.1:5353", st1, &mockUnboundRunner{}, func(context.Context, string) error { return nil })
 	ub2 := unbound.NewManager(filepath.Join(n2Dir, "unbound.conf"), "127.0.0.1:8953", "127.0.0.1:5353", st2, &mockUnboundRunner{}, func(context.Context, string) error { return nil })
 	bp1, err := blockpage.NewServer(blockpage.DefaultConfig())
@@ -360,7 +360,7 @@ func TestDNSClusterRoutesKomdigiSyncAndImperativeSyncE2E(t *testing.T) {
 	srv1.SetDNSServices(&DNSServices{
 		Edge:        edgeClient1,
 		EdgeDNSAddr: dnsAddr1,
-		Komdigi:     komdigi1,
+		RPZ:         komdigi1,
 		Unbound:     ub1,
 		BlockPage:   bp1,
 		Syncer:      coord1,
@@ -368,7 +368,7 @@ func TestDNSClusterRoutesKomdigiSyncAndImperativeSyncE2E(t *testing.T) {
 	srv2.SetDNSServices(&DNSServices{
 		Edge:        edgeClient2,
 		EdgeDNSAddr: dnsAddr2,
-		Komdigi:     komdigi2,
+		RPZ:         komdigi2,
 		Unbound:     ub2,
 		BlockPage:   bp2,
 		Syncer:      coord2,
@@ -813,8 +813,8 @@ func TestSyncAllPendingSlowSyncAndGossipPushFailure(t *testing.T) {
 
 	edgeClient1 := edge.NewClient(edgeMock1.sockPath, time.Second)
 	edgeClient2 := edge.NewClient(edgeMock2.sockPath, time.Second)
-	komdigi1 := rpz.NewKomdigiSyncer(n1Dir, "ns1", st1)
-	komdigi2 := rpz.NewKomdigiSyncer(n2Dir, "ns2", st2)
+	komdigi1 := rpz.NewSyncer(n1Dir, "ns1", st1)
+	komdigi2 := rpz.NewSyncer(n2Dir, "ns2", st2)
 	bp1, _ := blockpage.NewServer(blockpage.DefaultConfig())
 	bp2, _ := blockpage.NewServer(blockpage.DefaultConfig())
 	coord1 := syncer.NewCoordinator(n1Dir, st1, mgr1, b1, edgeClient1, komdigi1, bp1, shortPeerTimeout)
@@ -829,8 +829,8 @@ func TestSyncAllPendingSlowSyncAndGossipPushFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv1.SetDNSServices(&DNSServices{Edge: edgeClient1, EdgeDNSAddr: "127.0.0.1:53", Komdigi: komdigi1, BlockPage: bp1, Syncer: coord1})
-	srv2.SetDNSServices(&DNSServices{Edge: edgeClient2, EdgeDNSAddr: "127.0.0.1:53", Komdigi: komdigi2, BlockPage: bp2, Syncer: coord2})
+	srv1.SetDNSServices(&DNSServices{Edge: edgeClient1, EdgeDNSAddr: "127.0.0.1:53", RPZ: komdigi1, BlockPage: bp1, Syncer: coord1})
+	srv2.SetDNSServices(&DNSServices{Edge: edgeClient2, EdgeDNSAddr: "127.0.0.1:53", RPZ: komdigi2, BlockPage: bp2, Syncer: coord2})
 
 	var failGossip atomic.Bool
 	var ns2SyncNowCalls atomic.Int32

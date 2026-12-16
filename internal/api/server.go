@@ -144,11 +144,13 @@ func (s *Server) registerRoutes() {
 	s.localMux.Handle("GET /api/v1/local/ws/ping", requireViewer(http.HandlerFunc(s.handleLocalWSPing)))
 	s.localMux.Handle("GET /api/v1/local/edge/stats", requireViewer(http.HandlerFunc(s.handleLocalEdgeStats)))
 	s.localMux.Handle("GET /api/v1/local/komdigi/status", requireViewer(http.HandlerFunc(s.handleLocalKomdigiStatus)))
+	s.localMux.Handle("GET /api/v1/local/rpz/sources", requireViewer(http.HandlerFunc(s.handleLocalRPZSources)))
 	s.localMux.Handle("GET /api/v1/local/policy-diff", requireViewer(http.HandlerFunc(s.handleLocalPolicyDiff)))
 	s.localMux.Handle("GET /api/v1/local/unbound/snapshots", requireViewer(http.HandlerFunc(s.handleLocalUnboundSnapshots)))
 	s.localMux.Handle("POST /api/v1/local/dig", requireViewer(http.HandlerFunc(s.handleLocalDig)))
 
 	s.localMux.Handle("POST /api/v1/local/sync-now", requireOperator(http.HandlerFunc(s.handleLocalSyncNow)))
+	s.localMux.Handle("POST /api/v1/local/rpz/sync", requireOperator(http.HandlerFunc(s.handleLocalRPZSync)))
 	s.localMux.Handle("POST /api/v1/local/komdigi/sync", requireOperator(http.HandlerFunc(s.handleLocalKomdigiSync)))
 	s.localMux.Handle("POST /api/v1/local/edge/flush-cache", requireOperator(http.HandlerFunc(s.handleLocalEdgeFlushCache)))
 	s.localMux.Handle("POST /api/v1/local/unbound/apply", requireOperator(http.HandlerFunc(s.handleLocalUnboundApply)))

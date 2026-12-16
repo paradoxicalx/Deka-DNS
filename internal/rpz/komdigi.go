@@ -71,11 +71,11 @@ func checkZoneShrink(prevCount, newCount int, allow bool) error {
 	return nil
 }
 
-// SyncMode defines how a node acquires the Komdigi RPZ domain bundle.
+// SyncMode defines how a node acquires the RPZ domain bundle of a source.
 type SyncMode string
 
 const (
-	// ModeDirectPull pulls AXFR/IXFR directly from the configured Komdigi primary servers.
+	// ModeDirectPull pulls AXFR/IXFR directly from the source's configured servers.
 	ModeDirectPull SyncMode = "direct_pull"
 	// ModeClusterMirror pulls the verified .list.zst bundle from an approved rpz_puller peer over mTLS.
 	ModeClusterMirror SyncMode = "cluster_mirror"
@@ -105,7 +105,7 @@ func DefaultKomdigiConfig() KomdigiConfig {
 	}
 }
 
-// SyncResult describes the outcome of a Komdigi RPZ sync or mirror application.
+// SyncResult describes the outcome of syncing or mirroring one RPZ source.
 type SyncResult struct {
 	Serial       uint32 `json:"serial"`
 	DomainCount  int    `json:"domain_count"`
@@ -114,8 +114,9 @@ type SyncResult struct {
 	Changed      bool   `json:"changed"`
 }
 
-// KomdigiSyncer manages Komdigi RPZ AXFR/IXFR synchronization and atomic .list.zst storage.
-type KomdigiSyncer struct {
+// Syncer synchronizes RPZ sources over AXFR/IXFR and keeps each source's list in an atomic
+// .list.zst bundle, keyed by the source id.
+type Syncer struct {
 	// syncMu serializes whole sync operations (SyncOnce, ApplyMirroredBundle) so they never
 	// overlap, including across the long network transfer.
 	syncMu sync.Mutex
@@ -127,9 +128,9 @@ type KomdigiSyncer struct {
 	store      *store.Store
 }
 
-// NewKomdigiSyncer creates a new KomdigiSyncer rooted at dataDir.
-func NewKomdigiSyncer(dataDir, selfNodeID string, st *store.Store) *KomdigiSyncer {
-	return &KomdigiSyncer{
+// NewSyncer creates a new Syncer rooted at dataDir.
+func NewSyncer(dataDir, selfNodeID string, st *store.Store) *Syncer {
+	return &Syncer{
 		dataDir:    dataDir,
 		selfNodeID: selfNodeID,
 		store:      st,
@@ -239,7 +240,7 @@ func NormalizeRPZTrigger(ownerName, zoneName string) (string, bool) {
 
 // BundlePath returns the sanitized on-disk path for a zone's compressed RPZ domain bundle.
 // Returns an empty string if the zone name is empty or unsafe (e.g. contains path traversal).
-func (k *KomdigiSyncer) BundlePath(zone string) string {
+func (k *Syncer) BundlePath(zone string) string {
 	clean, err := sanitizeZoneName(zone)
 	if err != nil {
 		return ""
@@ -249,13 +250,13 @@ func (k *KomdigiSyncer) BundlePath(zone string) string {
 
 // LoadDomains loads the sorted RPZ domain list and SOA serial from <DataDir>/rpz/<zone>.list.zst.
 // If the bundle file does not exist on disk yet, it returns (nil, 0, nil).
-func (k *KomdigiSyncer) LoadDomains(zone string) ([]string, uint32, error) {
+func (k *Syncer) LoadDomains(zone string) ([]string, uint32, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.loadDomainsLocked(zone)
 }
 
-func (k *KomdigiSyncer) loadDomainsLocked(zone string) ([]string, uint32, error) {
+func (k *Syncer) loadDomainsLocked(zone string) ([]string, uint32, error) {
 	clean, err := sanitizeZoneName(zone)
 	if err != nil {
 		return nil, 0, err
@@ -285,7 +286,7 @@ func (k *KomdigiSyncer) loadDomainsLocked(zone string) ([]string, uint32, error)
 
 // SyncOnce executes one synchronization cycle for the single-source configuration used by earlier
 // versions. The source id is the zone name, so the stored bundle and state are reused unchanged.
-func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncResult, error) {
+func (k *Syncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncResult, error) {
 	zoneRaw := cfg.Zone
 	if strings.TrimSpace(zoneRaw) == "" {
 		zoneRaw = DefaultKomdigiZone
@@ -312,7 +313,7 @@ func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncRe
 // SyncSource executes one synchronization cycle (SOA check + IXFR/AXFR + atomic write) for one
 // source. The bundle file and the sync state are keyed by src.ID, while src.Zone is only the DNS
 // zone that is transferred, so several sources may publish the same zone name.
-func (k *KomdigiSyncer) SyncSource(ctx context.Context, src Source) (SyncResult, error) {
+func (k *Syncer) SyncSource(ctx context.Context, src Source) (SyncResult, error) {
 	if err := ctx.Err(); err != nil {
 		return SyncResult{}, err
 	}
@@ -471,7 +472,7 @@ func (k *KomdigiSyncer) SyncSource(ctx context.Context, src Source) (SyncResult,
 
 // ApplyMirroredBundle verifies the SHA-256 digest and zstd/domain integrity of a mirrored
 // .list.zst stream before atomically replacing <DataDir>/rpz/<zone>.list.zst.
-func (k *KomdigiSyncer) ApplyMirroredBundle(
+func (k *Syncer) ApplyMirroredBundle(
 	ctx context.Context,
 	zone string,
 	serial uint32,
@@ -603,7 +604,7 @@ func (k *KomdigiSyncer) ApplyMirroredBundle(
 
 // RecordSyncError persists syncErr to komdigi_sync_state.last_error for zone while
 // preserving existing SOA serial, domain count, and bundle metadata.
-func (k *KomdigiSyncer) RecordSyncError(ctx context.Context, zone string, syncErr error) {
+func (k *Syncer) RecordSyncError(ctx context.Context, zone string, syncErr error) {
 	if k == nil || k.store == nil || syncErr == nil {
 		return
 	}
@@ -628,7 +629,7 @@ func (k *KomdigiSyncer) RecordSyncError(ctx context.Context, zone string, syncEr
 	k.recordError(ctx, cleanZone, prev, syncErr)
 }
 
-func (k *KomdigiSyncer) persistNoopState(
+func (k *Syncer) persistNoopState(
 	ctx context.Context,
 	zone, bundlePath string,
 	prevState store.KomdigiSyncState,
@@ -661,7 +662,7 @@ func (k *KomdigiSyncer) persistNoopState(
 	}, nil
 }
 
-func (k *KomdigiSyncer) recordError(ctx context.Context, zone string, prev store.KomdigiSyncState, syncErr error) {
+func (k *Syncer) recordError(ctx context.Context, zone string, prev store.KomdigiSyncState, syncErr error) {
 	if k.store == nil || syncErr == nil {
 		return
 	}
@@ -1071,7 +1072,7 @@ func readAndValidateBundle(r io.Reader) ([]string, uint32, bool, error) {
 // BundleSerial returns the serial stored in a source's bundle header without decoding the
 // domains, so staleness checks stay cheap for very large lists. A missing bundle gives (0, nil);
 // a bundle without a header serial falls back to the recorded sync state.
-func (k *KomdigiSyncer) BundleSerial(id string) (uint32, error) {
+func (k *Syncer) BundleSerial(id string) (uint32, error) {
 	clean, err := sanitizeZoneName(id)
 	if err != nil {
 		return 0, err

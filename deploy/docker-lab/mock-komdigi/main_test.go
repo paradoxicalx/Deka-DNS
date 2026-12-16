@@ -307,7 +307,7 @@ func TestMockKomdigi_InteropWithKomdigiSyncer(t *testing.T) {
 	httpSrv := httptest.NewServer(srv.httpHandler())
 	defer httpSrv.Close()
 
-	syncer := rpz.NewKomdigiSyncer(t.TempDir(), "lab-ns1", nil)
+	syncer := rpz.NewSyncer(t.TempDir(), "lab-ns1", nil)
 	cfg := rpz.KomdigiConfig{
 		Enabled:             true,
 		Zone:                "trustpositifkominfo",

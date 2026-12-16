@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"runtime"
 	"sort"
 	"strconv"
@@ -43,7 +44,7 @@ const (
 type DNSServices struct {
 	Edge        *edge.Client
 	EdgeDNSAddr string
-	Komdigi     *rpz.KomdigiSyncer
+	RPZ         *rpz.Syncer
 	Unbound     *unbound.Manager
 	BlockPage   *blockpage.Server
 	Syncer      *syncer.Coordinator
@@ -82,8 +83,8 @@ func (s *Server) handleInternalRPZBundle(w http.ResponseWriter, r *http.Request)
 	}
 
 	svc := s.getDNSServices()
-	if svc == nil || svc.Komdigi == nil {
-		writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Komdigi RPZ service is not configured")
+	if svc == nil || svc.RPZ == nil {
+		writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "RPZ service is not configured")
 		return
 	}
 
@@ -91,7 +92,7 @@ func (s *Server) handleInternalRPZBundle(w http.ResponseWriter, r *http.Request)
 	if zone == "" {
 		zone = rpz.DefaultKomdigiZone
 	}
-	bundlePath := svc.Komdigi.BundlePath(zone)
+	bundlePath := svc.RPZ.BundlePath(zone)
 	if bundlePath == "" {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "invalid RPZ zone name")
 		return
@@ -204,8 +205,8 @@ func (s *Server) handleLocalEdgeFlushCache(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleLocalKomdigiStatus(w http.ResponseWriter, r *http.Request) {
 	svc := s.getDNSServices()
-	if svc == nil || svc.Komdigi == nil {
-		writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Komdigi RPZ service is not configured")
+	if svc == nil || svc.RPZ == nil {
+		writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "RPZ service is not configured")
 		return
 	}
 
@@ -221,7 +222,7 @@ func (s *Server) handleLocalKomdigiStatus(w http.ResponseWriter, r *http.Request
 	if zone == "" {
 		zone = rpz.DefaultKomdigiZone
 	}
-	if svc.Komdigi.BundlePath(zone) == "" {
+	if svc.RPZ.BundlePath(zone) == "" {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "invalid RPZ zone name")
 		return
 	}
@@ -252,6 +253,124 @@ func (s *Server) handleLocalKomdigiSync(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+// rpzSourceStatus is one configured RPZ source together with this node's sync state for it.
+type rpzSourceStatus struct {
+	Source rpz.Source `json:"source"`
+	// Applied reports whether this node already runs the source exactly as configured. A source
+	// that was added or edited after the last Sync Now is neither synced nor blocking yet.
+	Applied bool                    `json:"applied"`
+	State   *store.KomdigiSyncState `json:"state"`
+}
+
+func (s *Server) handleLocalRPZSources(w http.ResponseWriter, r *http.Request) {
+	svc := s.getDNSServices()
+	if svc == nil || svc.Syncer == nil {
+		writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "policy sync coordinator is not configured")
+		return
+	}
+	configured, err := svc.Syncer.LoadRPZSources(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "POLICY_ERROR", err.Error())
+		return
+	}
+	active, err := svc.Syncer.ActiveRPZSources(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "POLICY_ERROR", err.Error())
+		return
+	}
+	activeByID := make(map[string]rpz.Source, len(active))
+	for _, src := range active {
+		activeByID[src.ID] = src
+	}
+
+	out := make([]rpzSourceStatus, 0, len(configured))
+	pending := false
+	for _, src := range configured {
+		entry := rpzSourceStatus{Source: src}
+		if running, ok := activeByID[src.ID]; ok && reflect.DeepEqual(running, src) {
+			entry.Applied = true
+		} else {
+			pending = true
+		}
+		delete(activeByID, src.ID)
+		st, stErr := s.store.GetKomdigiSyncState(r.Context(), src.ID)
+		switch {
+		case stErr == nil:
+			entry.State = &st
+		case !errors.Is(stErr, store.ErrNotFound):
+			writeError(w, http.StatusInternalServerError, "STORE_ERROR", stErr.Error())
+			return
+		}
+		out = append(out, entry)
+	}
+	// A source this node still runs but the cluster no longer lists is waiting to be removed.
+	if len(activeByID) > 0 {
+		pending = true
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sources": out, "pending_apply": pending})
+}
+
+type rpzSyncRequest struct {
+	// ID limits the sync to one source; empty means every enabled source.
+	ID string `json:"id"`
+}
+
+type rpzSyncResult struct {
+	SourceID     string `json:"source_id"`
+	Serial       uint32 `json:"serial"`
+	DomainCount  int    `json:"domain_count"`
+	Changed      bool   `json:"changed"`
+	TransferMode string `json:"transfer_mode,omitempty"`
+	Error        string `json:"error,omitempty"`
+}
+
+func (s *Server) handleLocalRPZSync(w http.ResponseWriter, r *http.Request) {
+	svc := s.getDNSServices()
+	if svc == nil || svc.Syncer == nil {
+		writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "policy sync coordinator is not configured")
+		return
+	}
+	var req rpzSyncRequest
+	if r.Body != nil {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_JSON", "could not read request body")
+			return
+		}
+		if len(bytes.TrimSpace(body)) > 0 {
+			if err := json.Unmarshal(body, &req); err != nil {
+				writeError(w, http.StatusBadRequest, "INVALID_JSON", "request body must be a JSON object")
+				return
+			}
+		}
+	}
+	claims, _ := auth.ClaimsFromContext(r.Context())
+	results, err := svc.Syncer.PullRPZSources(r.Context(), claims.Username, syncer.SourceSelector{ID: strings.TrimSpace(req.ID)})
+	switch {
+	case errors.Is(err, syncer.ErrUnknownSource):
+		writeError(w, http.StatusNotFound, "SOURCE_NOT_FOUND", err.Error())
+		return
+	case errors.Is(err, syncer.ErrSourceDisabled):
+		writeError(w, http.StatusConflict, "SOURCE_DISABLED", err.Error())
+		return
+	case err != nil:
+		writeError(w, http.StatusBadGateway, "RPZ_APPLY_FAILED", err.Error())
+		return
+	}
+	out := make([]rpzSyncResult, 0, len(results))
+	for _, res := range results {
+		item := rpzSyncResult{
+			SourceID: res.SourceID, Serial: res.Result.Serial, DomainCount: res.Result.DomainCount,
+			Changed: res.Result.Changed, TransferMode: res.Result.TransferMode,
+		}
+		if res.Err != nil {
+			item.Error = res.Err.Error()
+		}
+		out = append(out, item)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": out})
 }
 
 func (s *Server) handleLocalPolicyDiff(w http.ResponseWriter, r *http.Request) {
@@ -557,10 +676,10 @@ func (s *Server) handleClusterSyncAllPending(w http.ResponseWriter, r *http.Requ
 	claims, _ := auth.ClaimsFromContext(ctx)
 
 	var (
-		gossipOnce        sync.Once
-		gossipPayload     []byte
-		gossipBuildErr    error
-		getGossipPayload  = func() ([]byte, error) {
+		gossipOnce       sync.Once
+		gossipPayload    []byte
+		gossipBuildErr   error
+		getGossipPayload = func() ([]byte, error) {
 			gossipOnce.Do(func() {
 				lamport, lErr := s.store.NextLamport(ctx)
 				if lErr != nil {

@@ -21,7 +21,7 @@ func TestApplyLocalNowKeepsLastKnownGoodSnapshot(t *testing.T) {
 	dataDir, st, bundle, mgr := newTestNode(t, "ns1", config.RoleRPZPuller)
 	mockIPC := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
-	komdigi := rpz.NewKomdigiSyncer(dataDir, "ns1", st)
+	komdigi := rpz.NewSyncer(dataDir, "ns1", st)
 
 	bundleBytes, bundleSHA := buildTestRPZBundle(t, 2026120501, []string{"judi.test"})
 	if _, err := komdigi.ApplyMirroredBundle(ctx, rpz.DefaultKomdigiZone, 2026120501, bundleSHA, "ns1", bytes.NewReader(bundleBytes)); err != nil {

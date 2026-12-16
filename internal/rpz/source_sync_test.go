@@ -25,7 +25,7 @@ func openSourceTestStore(t *testing.T) (string, *store.Store) {
 func TestSyncSourceKeepsSameZoneFromTwoServersApart(t *testing.T) {
 	ctx := context.Background()
 	dataDir, st := openSourceTestStore(t)
-	syncer := NewKomdigiSyncer(dataDir, "ns1", st)
+	syncer := NewSyncer(dataDir, "ns1", st)
 
 	srvA := startMockRPZServer(t)
 	srvB := startMockRPZServer(t)
@@ -80,7 +80,7 @@ func TestSyncSourceKeepsSameZoneFromTwoServersApart(t *testing.T) {
 func TestSyncOnceStillKeysByZoneForTheLegacyWrapper(t *testing.T) {
 	ctx := context.Background()
 	dataDir, st := openSourceTestStore(t)
-	syncer := NewKomdigiSyncer(dataDir, "ns1", st)
+	syncer := NewSyncer(dataDir, "ns1", st)
 	srv := startMockRPZServer(t)
 	srv.setState(7, "axfr", []string{"old.test.trustpositifkominfo."}, 0, nil, nil)
 
@@ -99,7 +99,7 @@ func TestSyncOnceStillKeysByZoneForTheLegacyWrapper(t *testing.T) {
 
 func TestSyncSourceRejectsAnInvalidSource(t *testing.T) {
 	dataDir, st := openSourceTestStore(t)
-	syncer := NewKomdigiSyncer(dataDir, "ns1", st)
+	syncer := NewSyncer(dataDir, "ns1", st)
 	bad := Source{ID: "../escape", Zone: "x.example", Servers: []string{"127.0.0.1:1"}, PollIntervalSeconds: 300, Mode: ModeDirectPull, Enabled: true}
 	if _, err := syncer.SyncSource(context.Background(), bad); err == nil {
 		t.Fatal("a source with an unsafe id must be rejected before touching the disk")

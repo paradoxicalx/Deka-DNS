@@ -531,7 +531,7 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 	}
 
 	edgeClient := edge.NewClient(cfg.EdgeSocketPath, cfg.PeerTimeout)
-	komdigiSyncer := rpz.NewKomdigiSyncer(cfg.DataDir, nodeID, st)
+	komdigiSyncer := rpz.NewSyncer(cfg.DataDir, nodeID, st)
 	unboundMgr := unbound.NewManager(cfg.UnboundConfPath, cfg.UnboundControlAddr, cfg.UnboundAddr, st, nil, nil)
 	bpCfg := loadInitialBlockPageConfig(ctx, st)
 	bpSrv, err := blockpage.NewServer(bpCfg)
@@ -546,7 +546,7 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 	srv.SetDNSServices(&api.DNSServices{
 		Edge:        edgeClient,
 		EdgeDNSAddr: cfg.EdgeDNSAddr,
-		Komdigi:     komdigiSyncer,
+		RPZ:         komdigiSyncer,
 		Unbound:     unboundMgr,
 		BlockPage:   bpSrv,
 		Syncer:      coord,

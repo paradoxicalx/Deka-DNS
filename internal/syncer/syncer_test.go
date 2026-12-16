@@ -203,7 +203,7 @@ func TestApplyLocalNowPendingSyncToInSync(t *testing.T) {
 
 	mockIPC := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
-	komdigi := rpz.NewKomdigiSyncer(dataDir, "ns1", st)
+	komdigi := rpz.NewSyncer(dataDir, "ns1", st)
 
 	bundleBytes, bundleSHA := buildTestRPZBundle(t, 2026120501, []string{"judi.test", "phish.test"})
 	if _, err := komdigi.ApplyMirroredBundle(ctx, rpz.DefaultKomdigiZone, 2026120501, bundleSHA, "ns1", bytes.NewReader(bundleBytes)); err != nil {
@@ -333,7 +333,7 @@ func TestApplyLocalNowFailedReloadPreservesPendingSync(t *testing.T) {
 
 	mockIPC := startMockEdgeIPC(t, "snapshot verify failed")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
-	komdigi := rpz.NewKomdigiSyncer(dataDir, "ns2", st)
+	komdigi := rpz.NewSyncer(dataDir, "ns2", st)
 
 	bp, err := blockpage.NewServer(blockpage.DefaultConfig())
 	if err != nil {
@@ -444,7 +444,7 @@ func TestPullKomdigiOrMirrorClusterMirror(t *testing.T) {
 
 	mockIPC := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
-	komdigi := rpz.NewKomdigiSyncer(mirrorDir, "ns2", st)
+	komdigi := rpz.NewSyncer(mirrorDir, "ns2", st)
 	putLegacyKomdigi(t, st, rpz.KomdigiConfig{Enabled: true, Zone: rpz.DefaultKomdigiZone, Mode: rpz.ModeClusterMirror})
 	coord := NewCoordinator(mirrorDir, st, mgr, mirrorBundle, edgeClient, komdigi, nil, 2*time.Second)
 
@@ -570,7 +570,7 @@ func TestPullKomdigiOrMirrorDirectPull(t *testing.T) {
 
 	mockIPC := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
-	komdigi := rpz.NewKomdigiSyncer(dataDir, "ns1", st)
+	komdigi := rpz.NewSyncer(dataDir, "ns1", st)
 	coord := NewCoordinator(dataDir, st, mgr, bundle, edgeClient, komdigi, nil, 2*time.Second)
 
 	res, err := coord.PullKomdigiOrMirror(ctx, "admin")
@@ -591,7 +591,7 @@ func TestApplyLocalNowConcurrentAndCorruptPolicy(t *testing.T) {
 
 	mockIPC := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
-	komdigi := rpz.NewKomdigiSyncer(dataDir, "ns1", st)
+	komdigi := rpz.NewSyncer(dataDir, "ns1", st)
 
 	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
 		Key:            KeyWhitelist,
@@ -669,7 +669,7 @@ func TestApplyLocalNowAllCanonicalKeysAndInvalidBlockPage(t *testing.T) {
 
 	mockIPC := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
-	komdigi := rpz.NewKomdigiSyncer(dataDir, "ns1", st)
+	komdigi := rpz.NewSyncer(dataDir, "ns1", st)
 	bp, err := blockpage.NewServer(blockpage.DefaultConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -790,7 +790,7 @@ func TestPullKomdigiOrMirrorPreservesPendingSyncOnResolver(t *testing.T) {
 
 	mockIPC := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
-	komdigi := rpz.NewKomdigiSyncer(resolverDir, "ns3", st)
+	komdigi := rpz.NewSyncer(resolverDir, "ns3", st)
 	coord := NewCoordinator(resolverDir, st, mgr, resBundle, edgeClient, komdigi, nil, 2*time.Second)
 
 	res, err := coord.PullKomdigiOrMirror(ctx, "poller")
@@ -908,7 +908,7 @@ func TestPullKomdigiOrMirrorDoesNotApplyPendingPoliciesToEdge(t *testing.T) {
 
 	mockIPC := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
-	komdigi := rpz.NewKomdigiSyncer(mirrorDir, "ns2", st)
+	komdigi := rpz.NewSyncer(mirrorDir, "ns2", st)
 	putLegacyKomdigi(t, st, rpz.KomdigiConfig{Enabled: true, Zone: rpz.DefaultKomdigiZone, Mode: rpz.ModeClusterMirror})
 	coord := NewCoordinator(mirrorDir, st, mgr, mirrorBundle, edgeClient, komdigi, nil, 2*time.Second)
 
@@ -1020,7 +1020,7 @@ func TestPullKomdigiOrMirrorRetriesAfterTransientEdgeReloadFailure(t *testing.T)
 
 	mockIPC := startMockEdgeIPC(t, "edge temporarily restarting")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
-	komdigi := rpz.NewKomdigiSyncer(mirrorDir, "ns2", st)
+	komdigi := rpz.NewSyncer(mirrorDir, "ns2", st)
 	putLegacyKomdigi(t, st, rpz.KomdigiConfig{Enabled: true, Zone: rpz.DefaultKomdigiZone, Mode: rpz.ModeClusterMirror})
 	coord := NewCoordinator(mirrorDir, st, mgr, mirrorBundle, edgeClient, komdigi, nil, 2*time.Second)
 
@@ -1052,7 +1052,7 @@ func TestApplyLocalNowNormalizesEmptyDefaultBlockIPs(t *testing.T) {
 
 	mockIPC := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
-	komdigi := rpz.NewKomdigiSyncer(dataDir, "ns1", st)
+	komdigi := rpz.NewSyncer(dataDir, "ns1", st)
 
 	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
 		Key:            KeyBlockPageConfig,
@@ -1085,7 +1085,7 @@ func TestApplyLocalNowPreservesAndRemovesSnapshotOnReloadFailure(t *testing.T) {
 	dataDir, st, bundle, mgr := newTestNode(t, "ns1", config.RoleResolver)
 	mockIPC := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
-	komdigi := rpz.NewKomdigiSyncer(dataDir, "ns1", st)
+	komdigi := rpz.NewSyncer(dataDir, "ns1", st)
 	coord := NewCoordinator(dataDir, st, mgr, bundle, edgeClient, komdigi, nil, 2*time.Second)
 
 	if err := st.UpsertClusterPolicy(ctx, store.ClusterPolicy{
@@ -1133,7 +1133,7 @@ func TestApplyLocalNowPreservesAndRemovesSnapshotOnReloadFailure(t *testing.T) {
 	dataDir2, st2, bundle2, mgr2 := newTestNode(t, "ns2", config.RoleResolver)
 	mockIPC2 := startMockEdgeIPC(t, "rejected by edge")
 	edgeClient2 := edge.NewClient(mockIPC2.sockPath, 2*time.Second)
-	komdigi2 := rpz.NewKomdigiSyncer(dataDir2, "ns2", st2)
+	komdigi2 := rpz.NewSyncer(dataDir2, "ns2", st2)
 	coord2 := NewCoordinator(dataDir2, st2, mgr2, bundle2, edgeClient2, komdigi2, nil, 2*time.Second)
 
 	if err := st2.UpsertClusterPolicy(ctx, store.ClusterPolicy{
@@ -1160,7 +1160,7 @@ func TestApplyLocalNowPartialBlockPageConfigPreservesDefaults(t *testing.T) {
 
 	mockIPC := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
-	komdigi := rpz.NewKomdigiSyncer(dataDir, "ns1", st)
+	komdigi := rpz.NewSyncer(dataDir, "ns1", st)
 	bp, err := blockpage.NewServer(blockpage.DefaultConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -1217,7 +1217,7 @@ func TestPullKomdigiOrMirrorRecordsLastErrorOnFailure(t *testing.T) {
 
 	mockIPC := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
-	komdigi := rpz.NewKomdigiSyncer(mirrorDir, "ns2", st)
+	komdigi := rpz.NewSyncer(mirrorDir, "ns2", st)
 	putLegacyKomdigi(t, st, rpz.KomdigiConfig{Enabled: true, Zone: rpz.DefaultKomdigiZone, Mode: rpz.ModeClusterMirror})
 	coord := NewCoordinator(mirrorDir, st, mgr, mirrorBundle, edgeClient, komdigi, nil, 500*time.Millisecond)
 
@@ -1240,7 +1240,7 @@ func TestApplyLocalNowTelemetryAndAlertsCanonicalKeys(t *testing.T) {
 
 	mockIPC := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
-	komdigi := rpz.NewKomdigiSyncer(dataDir, "ns1", st)
+	komdigi := rpz.NewSyncer(dataDir, "ns1", st)
 
 	sampler := telemetry.NewSampler(telemetry.DefaultConfig())
 	coord := NewCoordinator(dataDir, st, mgr, bundle, edgeClient, komdigi, nil, 2*time.Second)
@@ -1423,4 +1423,3 @@ func TestApplyLocalNowTelemetryAndAlertsCanonicalKeys(t *testing.T) {
 		}
 	}
 }
-

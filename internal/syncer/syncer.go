@@ -88,7 +88,7 @@ type Coordinator struct {
 	mgr         *cluster.Manager
 	bundle      *pki.Bundle
 	edgeClient  *edge.Client
-	komdigi     *rpz.KomdigiSyncer
+	rpzSyncer   *rpz.Syncer
 	bp          *blockpage.Server
 	peerTimeout time.Duration
 
@@ -119,7 +119,7 @@ func NewCoordinator(
 	mgr *cluster.Manager,
 	bundle *pki.Bundle,
 	edgeClient *edge.Client,
-	komdigi *rpz.KomdigiSyncer,
+	rpzSyncer *rpz.Syncer,
 	bp *blockpage.Server,
 	peerTimeout time.Duration,
 ) *Coordinator {
@@ -132,7 +132,7 @@ func NewCoordinator(
 		mgr:         mgr,
 		bundle:      bundle,
 		edgeClient:  edgeClient,
-		komdigi:     komdigi,
+		rpzSyncer:   rpzSyncer,
 		bp:          bp,
 		peerTimeout: peerTimeout,
 	}
@@ -300,7 +300,7 @@ func (c *Coordinator) PullRPZSources(ctx context.Context, actor string, sel Sour
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if c == nil || c.store == nil || c.mgr == nil || c.komdigi == nil {
+	if c == nil || c.store == nil || c.mgr == nil || c.rpzSyncer == nil {
 		return nil, errors.New("syncer: coordinator or rpz syncer is not initialized")
 	}
 	if err := ctx.Err(); err != nil {
@@ -375,11 +375,11 @@ func (c *Coordinator) pullOneSource(ctx context.Context, src rpz.Source) (rpz.Sy
 	if useMirror {
 		res, err := c.pullFromRPZPuller(ctx, src.ID)
 		if err != nil {
-			c.komdigi.RecordSyncError(ctx, src.ID, err)
+			c.rpzSyncer.RecordSyncError(ctx, src.ID, err)
 		}
 		return res, err
 	}
-	return c.komdigi.SyncSource(ctx, src)
+	return c.rpzSyncer.SyncSource(ctx, src)
 }
 
 func (c *Coordinator) selectSources(sources []rpz.Source, sel SourceSelector) ([]rpz.Source, error) {
@@ -605,7 +605,7 @@ func (c *Coordinator) compileAndReloadEdgeLocked(
 // that cannot be read fails the whole compile: silently dropping one list would unblock its
 // domains, so the edge keeps the snapshot it already runs instead.
 func (c *Coordinator) loadMergedRPZ(sources []rpz.Source) ([]string, uint32, error) {
-	if c.komdigi == nil {
+	if c.rpzSyncer == nil {
 		return nil, 0, nil
 	}
 	var (
@@ -616,7 +616,7 @@ func (c *Coordinator) loadMergedRPZ(sources []rpz.Source) ([]string, uint32, err
 		if !src.Enabled {
 			continue
 		}
-		domains, serial, err := c.komdigi.LoadDomains(src.ID)
+		domains, serial, err := c.rpzSyncer.LoadDomains(src.ID)
 		if err != nil {
 			return nil, 0, fmt.Errorf("syncer: load RPZ source %q: %w", src.ID, err)
 		}
@@ -634,7 +634,7 @@ func (c *Coordinator) expectedRPZSerial(sources []rpz.Source) uint32 {
 		if !src.Enabled {
 			continue
 		}
-		serial, _ := c.komdigi.BundleSerial(src.ID)
+		serial, _ := c.rpzSyncer.BundleSerial(src.ID)
 		serials = append(serials, rpz.SourceSerial{ID: src.ID, Serial: serial})
 	}
 	return rpz.CombinedSerial(serials)
@@ -975,7 +975,7 @@ func (c *Coordinator) pullFromSinglePuller(ctx context.Context, puller store.Pee
 		serial = uint32(parsed)
 	}
 
-	return c.komdigi.ApplyMirroredBundle(ctx, zone, serial, expectedSHA, puller.NodeID, resp.Body)
+	return c.rpzSyncer.ApplyMirroredBundle(ctx, zone, serial, expectedSHA, puller.NodeID, resp.Body)
 }
 
 func (c *Coordinator) readAppliedPolicyVersion(ctx context.Context) (int64, error) {

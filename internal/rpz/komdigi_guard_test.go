@@ -14,7 +14,7 @@ import (
 	"github.com/deka-dns/deka-dns/internal/store"
 )
 
-func guardSyncer(t *testing.T) (*KomdigiSyncer, *store.Store, string) {
+func guardSyncer(t *testing.T) (*Syncer, *store.Store, string) {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "deka-dns.db"))
@@ -22,7 +22,7 @@ func guardSyncer(t *testing.T) (*KomdigiSyncer, *store.Store, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	return NewKomdigiSyncer(dir, "ns1", st), st, dir
+	return NewSyncer(dir, "ns1", st), st, dir
 }
 
 func zoneDomains(prefix string, n int) []string {

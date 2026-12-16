@@ -150,7 +150,7 @@ func newRPZFixture(t *testing.T) rpzFixture {
 	dataDir, st, bundle, mgr := newTestNode(t, "ns1", config.RoleRPZPuller)
 	ipc := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(ipc.sockPath, 2*time.Second)
-	syncer := rpz.NewKomdigiSyncer(dataDir, "ns1", st)
+	syncer := rpz.NewSyncer(dataDir, "ns1", st)
 	return rpzFixture{
 		coord: NewCoordinator(dataDir, st, mgr, bundle, edgeClient, syncer, nil, 2*time.Second),
 		st:    st,

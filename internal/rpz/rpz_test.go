@@ -43,7 +43,7 @@ func TestKomdigiDefaultsAndBundlePathSafety(t *testing.T) {
 	}
 
 	dataDir := t.TempDir()
-	syncer := NewKomdigiSyncer(dataDir, "node-1", nil)
+	syncer := NewSyncer(dataDir, "node-1", nil)
 
 	wantPath := filepath.Join(dataDir, "rpz", "trustpositifkominfo.list.zst")
 	if got := syncer.BundlePath("trustpositifkominfo."); got != wantPath {
@@ -383,7 +383,7 @@ func TestKomdigiSyncAXFRIXFRFallbackAndFailure(t *testing.T) {
 	defer st.Close()
 
 	srv := startMockRPZServer(t)
-	syncer := NewKomdigiSyncer(dataDir, "ns1", st)
+	syncer := NewSyncer(dataDir, "ns1", st)
 
 	// Find an unreachable local port to also verify primary server failover.
 	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
@@ -526,7 +526,7 @@ func TestApplyMirroredBundle(t *testing.T) {
 	}
 	defer st.Close()
 
-	syncer := NewKomdigiSyncer(dataDir, "ns2", st)
+	syncer := NewSyncer(dataDir, "ns2", st)
 
 	// Build a valid compressed bundle.
 	var raw bytes.Buffer
@@ -663,7 +663,7 @@ func TestKomdigiSyncIXFRMalformed3RRAnd2RRGuards(t *testing.T) {
 	defer st.Close()
 
 	srv := startMockRPZServer(t)
-	syncer := NewKomdigiSyncer(dataDir, "ns1", st)
+	syncer := NewSyncer(dataDir, "ns1", st)
 	cfg := KomdigiConfig{
 		Enabled:             true,
 		Zone:                DefaultKomdigiZone,
@@ -873,7 +873,7 @@ func TestKomdigiSyncerConcurrentSyncOnce(t *testing.T) {
 		"judi2.test.trustpositifkominfo.",
 	}, 0, nil, nil)
 
-	syncer := NewKomdigiSyncer(dataDir, "ns1", st)
+	syncer := NewSyncer(dataDir, "ns1", st)
 	cfg := KomdigiConfig{
 		Enabled:             true,
 		Zone:                DefaultKomdigiZone,
@@ -942,7 +942,7 @@ func TestKomdigiSyncerDiskSerialPrecedenceOverStaleDB(t *testing.T) {
 	defer st.Close()
 
 	srv := startMockRPZServer(t)
-	syncer := NewKomdigiSyncer(dataDir, "ns1", st)
+	syncer := NewSyncer(dataDir, "ns1", st)
 	cfg := KomdigiConfig{
 		Enabled:             true,
 		Zone:                DefaultKomdigiZone,
@@ -1037,7 +1037,7 @@ func TestKomdigiSyncerTimeoutPersistsLastError(t *testing.T) {
 	srv := startMockRPZServer(t)
 	srv.setState(100, "axfr", []string{"judi1.test.trustpositifkominfo."}, 0, nil, nil)
 
-	syncer := NewKomdigiSyncer(dataDir, "ns1", st)
+	syncer := NewSyncer(dataDir, "ns1", st)
 	cfg := KomdigiConfig{
 		Enabled:             true,
 		Zone:                DefaultKomdigiZone,

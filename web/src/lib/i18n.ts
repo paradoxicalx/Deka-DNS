@@ -511,6 +511,14 @@ const enMessages = {
 
   // Reverse DNS (PTR)
   'reverse.title': 'Reverse DNS (PTR) & BIND9 Migration',
+  'reverse.pageDesc': 'Public reverse DNS (PTR) for the address space you announce. These zones answer any source IP with the authoritative flag set, so the rest of the internet can resolve your PTR records. Everything else on this resolver stays closed.',
+  'reverse.statZones': 'Reverse zones',
+  'reverse.statV4': 'IPv4 zones',
+  'reverse.statV6': 'IPv6 zones',
+  'reverse.statOverrides': 'PTR overrides',
+  'reverse.statTemplates': 'zones with an auto-PTR template',
+  'reverse.emptyZones': 'No reverse zones yet',
+  'reverse.emptyZonesHint': 'Add a zone from a CIDR block, or import one from a BIND9 file. Until a zone is synced, PTR queries for your space are not answered authoritatively.',
   'reverse.authNoticeTitle': 'Public Authoritative Reverse DNS (AA=1)',
   'reverse.authNoticeDesc':
     'Configured in-addr.arpa. and ip6.arpa. zones answer PTR, SOA, and NS+Glue queries with AA=1 from any external source IP while keeping recursive queries closed.',
@@ -1333,6 +1341,14 @@ const idMessages = {
 
   // Reverse DNS (PTR)
   'reverse.title': 'Reverse DNS (PTR) & Migrasi BIND9',
+  'reverse.pageDesc': 'Reverse DNS (PTR) publik untuk ruang alamat yang Anda umumkan. Zona ini menjawab dari IP sumber mana pun dengan flag authoritative, sehingga seluruh internet bisa me-resolve record PTR Anda. Selain itu, resolver ini tetap tertutup.',
+  'reverse.statZones': 'Zona reverse',
+  'reverse.statV4': 'Zona IPv4',
+  'reverse.statV6': 'Zona IPv6',
+  'reverse.statOverrides': 'Override PTR',
+  'reverse.statTemplates': 'zona dengan template auto-PTR',
+  'reverse.emptyZones': 'Belum ada zona reverse',
+  'reverse.emptyZonesHint': 'Tambahkan zona dari blok CIDR, atau impor dari file BIND9. Sebelum zona disinkronkan, query PTR untuk ruang alamat Anda tidak dijawab secara authoritative.',
   'reverse.authNoticeTitle': 'Public Authoritative Reverse DNS (AA=1)',
   'reverse.authNoticeDesc':
     'Zone in-addr.arpa. dan ip6.arpa. yang terdaftar menjawab query PTR, SOA, dan NS+Glue dengan AA=1 dari IP eksternal mana pun sambil menjaga query rekursif tetap tertutup.',

@@ -1,17 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  FileUp,
-  Globe,
-  Plus,
-  RefreshCw,
-  Save,
-  ShieldCheck,
-  Trash2,
-  Upload,
-  X,
-} from 'lucide-react';
+import { CheckCircle2, FileUp, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang, type RouteId } from '../lib/i18n';
 import {
@@ -35,9 +23,18 @@ import type {
   Peer,
   ReverseZoneSpec,
 } from '../lib/types';
-import { HelpTip } from '../components/HelpTip';
 import { PendingSyncNotice } from '../components/PendingSyncNotice';
 import { StatusBadge } from '../components/StatusBadge';
+import { Button } from '../components/ui/Button';
+import { DataTable, type Column } from '../components/ui/DataTable';
+import { Field, TextArea, TextInput } from '../components/ui/Field';
+import { IconButton } from '../components/ui/IconButton';
+import { Modal } from '../components/ui/Modal';
+import { Notice } from '../components/ui/Notice';
+import { PageHeader } from '../components/ui/PageHeader';
+import { Panel } from '../components/ui/Panel';
+import { Segmented } from '../components/ui/Segmented';
+import { StatStrip } from '../components/ui/StatStrip';
 
 interface ReverseDNSProps {
   lang: Lang;
@@ -507,88 +504,114 @@ export function ReverseDNS({
     });
   };
 
-  const inputStyle = {
-    backgroundColor: 'var(--bg-inset)',
-    borderColor: 'var(--border)',
-    color: 'var(--text-primary)',
+  const zoneFamily = (name: string): 'v4' | 'v6' | 'other' => {
+    const n = name.trim().toLowerCase();
+    if (n.endsWith('in-addr.arpa') || n.endsWith('in-addr.arpa.')) return 'v4';
+    if (n.endsWith('ip6.arpa') || n.endsWith('ip6.arpa.')) return 'v6';
+    return 'other';
   };
+  const v4Zones = zones.filter((z) => zoneFamily(z.zone) === 'v4').length;
+  const v6Zones = zones.filter((z) => zoneFamily(z.zone) === 'v6').length;
+  const overrideTotal = zones.reduce((n, z) => n + Object.keys(z.overrides ?? {}).length, 0);
+  const templateZones = zones.filter((z) => Boolean(z.auto_ptr_template)).length;
+  const closeLabel = translate(lang, 'common.close');
+  const closeZoneForm = () => setFormOpen(false);
 
-  const labelStyle = {
-    color: 'var(--text-secondary)',
-  };
+  const zoneColumns: Column<ReverseZoneSpec>[] = [
+    {
+      key: 'zone',
+      header: 'Zone',
+      mono: true,
+      wrap: true,
+      render: (z) => (
+        <div className="space-y-1">
+          <div className="font-semibold">{z.zone}</div>
+          <StatusBadge variant="ok">AA=1</StatusBadge>
+        </div>
+      ),
+    },
+    {
+      key: 'ttl',
+      header: 'TTL / Serial',
+      mono: true,
+      render: (z) => (
+        <div>
+          <div>TTL {z.ttl}s</div>
+          <div className="text-caption" style={{ color: 'var(--text-muted)' }}>
+            #{z.soa.serial}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'soa',
+      header: 'SOA MNAME / NS',
+      mono: true,
+      wrap: true,
+      render: (z) => (
+        <div>
+          <div>{z.soa.mname}</div>
+          <div className="text-caption" style={{ color: 'var(--text-muted)' }}>
+            NS: {(z.ns_records ?? []).join(', ') || '-'}
+          </div>
+        </div>
+      ),
+    },
+    { key: 'tpl', header: 'Auto-PTR Template', mono: true, wrap: true, render: (z) => z.auto_ptr_template || '-' },
+    { key: 'ov', header: 'Overrides', align: 'right', render: (z) => `${Object.keys(z.overrides ?? {}).length} PTR` },
+    ...(canMutate
+      ? [
+          {
+            key: 'actions',
+            header: translate(lang, 'common.actions'),
+            align: 'right' as const,
+            render: (z: ReverseZoneSpec) => {
+              const idx = zones.indexOf(z);
+              return (
+                <div className="inline-flex items-center gap-2">
+                  <Button variant="quiet" size="sm" onClick={() => openEditZoneForm(idx)}>
+                    {translate(lang, 'subnets.editBtn')}
+                  </Button>
+                  <IconButton
+                    icon={Trash2}
+                    label={`${translate(lang, 'common.delete')} ${z.zone}`}
+                    onClick={() => {
+                      if (editingIndex === idx) {
+                        setFormOpen(false);
+                        resetForm();
+                      } else if (editingIndex !== null && idx < editingIndex) {
+                        setEditingIndex(editingIndex - 1);
+                      }
+                      setZones((prev) => prev.filter((_, i) => i !== idx));
+                    }}
+                  />
+                </div>
+              );
+            },
+          },
+        ]
+      : []),
+  ];
 
   return (
-    <div className="space-y-6">
-      {/* Editorial Header */}
-      <section
-        className="flex flex-wrap items-start justify-between gap-4 rounded-[18px] border p-6"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        <div className="min-w-0 max-w-3xl space-y-1.5">
-          <div className="flex items-center gap-2.5">
-            <Globe className="h-5 w-5 shrink-0" style={{ color: 'var(--accent)' }} />
-            <h1 className="font-display m-0 text-[28px] sm:text-[34px] font-semibold tracking-[-0.022em] leading-[1.12]">
-              {translate(lang, 'reverse.title')}
-            </h1>
-            <HelpTip lang={lang} text={translate(lang, 'reverse.helpAuthPtr')} />
-          </div>
-          <p className="m-0 text-[14px] font-normal" style={{ color: 'var(--text-muted)' }}>
-            {translate(lang, 'reverse.authNoticeDesc')}
-          </p>
-        </div>
+    <div className="space-y-5">
+      <PageHeader
+        description={translate(lang, 'reverse.pageDesc')}
+        actions={
+          <>
+            {!canMutate && <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>}
+            <Button variant="secondary" icon={RefreshCw} loading={loading} onClick={() => void loadPolicies()}>
+              {translate(lang, 'shell.refresh')}
+            </Button>
+          </>
+        }
+      />
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {!canMutate && (
-            <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>
-          )}
-          <button
-            type="button"
-            onClick={() => void loadPolicies()}
-            className="apple-pressable inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[13px] font-normal hover:opacity-85 cursor-pointer"
-            style={{
-              backgroundColor: 'var(--bg-surface-2)',
-              borderColor: 'var(--border)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{translate(lang, 'shell.refresh')}</span>
-          </button>
-        </div>
-      </section>
+      <Notice tone="ok" title={translate(lang, 'reverse.authNoticeTitle')}>
+        {translate(lang, 'reverse.helpAuthPtr')}
+      </Notice>
 
-      {/* Authoritative AA=1 Notice */}
-      <div
-        className="flex items-start gap-3 rounded-[18px] border px-6 py-4"
-        style={{
-          backgroundColor: 'var(--ok-soft)',
-          borderColor: 'color-mix(in srgb, var(--ok) 30%, transparent)',
-          color: 'var(--text-primary)',
-        }}
-      >
-        <ShieldCheck className="h-5 w-5 shrink-0 mt-0.5" style={{ color: 'var(--ok)' }} />
-        <div className="space-y-0.5">
-          <div className="text-[14px] font-semibold" style={{ color: 'var(--ok)' }}>
-            {translate(lang, 'reverse.authNoticeTitle')}
-          </div>
-          <div className="text-[13px] font-normal" style={{ color: 'var(--text-secondary)' }}>
-            {translate(lang, 'reverse.helpAuthPtr')}
-          </div>
-        </div>
-      </div>
-
-      {!canMutate && (
-        <div
-          className="rounded-[18px] border px-6 py-4 text-[13px] font-normal"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border)',
-            color: 'var(--text-secondary)',
-          }}
-        >
-          {translate(lang, 'policy.viewerBanner')}
-        </div>
-      )}
+      {!canMutate && <Notice tone="info">{translate(lang, 'policy.viewerBanner')}</Notice>}
 
       <PendingSyncNotice
         lang={lang}
@@ -602,185 +625,109 @@ export function ReverseDNS({
       />
 
       {loadError && (
-        <div
-          className="flex items-center gap-2.5 rounded-[18px] border px-6 py-4 text-[13px] font-normal font-mono-tabular"
-          style={{
-            backgroundColor: 'var(--danger-soft)',
-            borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
-            color: 'var(--danger)',
-          }}
-        >
-          <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span>{loadError}</span>
-        </div>
+        <Notice tone="danger">
+          <span className="font-mono-tabular">{loadError}</span>
+        </Notice>
       )}
 
       {feedback && (
-        <div
-          className="flex items-center justify-between gap-3 rounded-[18px] border px-6 py-4 text-[13px] font-normal font-mono-tabular"
-          style={{
-            backgroundColor: feedback.kind === 'ok' ? 'var(--ok-soft)' : 'var(--danger-soft)',
-            borderColor:
-              feedback.kind === 'ok'
-                ? 'color-mix(in srgb, var(--ok) 35%, transparent)'
-                : 'color-mix(in srgb, var(--danger) 35%, transparent)',
-            color: feedback.kind === 'ok' ? 'var(--ok)' : 'var(--danger)',
-          }}
-        >
-          <div className="flex items-center gap-2.5">
-            {feedback.kind === 'ok' ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-            ) : (
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-            )}
-            <span>{feedback.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            aria-label={translate(lang, 'common.close')}
-            className="apple-pressable rounded-full p-1 cursor-pointer hover:opacity-80"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+        <Notice tone={feedback.kind === 'ok' ? 'ok' : 'danger'} onDismiss={() => setFeedback(null)} dismissLabel={closeLabel}>
+          <span className="font-mono-tabular">{feedback.text}</span>
+        </Notice>
       )}
 
-      {/* Zones Card */}
-      <section
-        className="overflow-hidden rounded-[18px] border"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
-        >
-          <div className="flex items-center gap-2.5">
-            <h2 className="m-0 text-[17px] font-semibold tracking-[-0.015em]">
-              {translate(lang, 'reverse.zonesTitle')} ({zones.length})
-            </h2>
-            {rzPolicy && (
-              <span className="font-mono-tabular text-[13px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                v{rzPolicy.version}
-              </span>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            {canMutate && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBindError(null);
-                    setBindOpen(true);
-                  }}
-                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-[13px] font-normal hover:opacity-85 cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--bg-surface-2)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  <FileUp className="h-3.5 w-3.5" />
-                  <span>{translate(lang, 'reverse.importBindBtn')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={openNewZoneForm}
-                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-[13px] font-normal hover:opacity-85 cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--bg-surface)',
-                    borderColor: 'var(--accent)',
-                    color: 'var(--accent)',
-                  }}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>{translate(lang, 'reverse.addZoneBtn')}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void handleSaveAllZones()}
-                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  <span>
-                    {saving
-                      ? translate(lang, 'policy.saving')
-                      : translate(lang, 'policy.saveMarksPending')}
-                  </span>
-                </button>
-              </>
-            )}
-          </div>
-        </div>
+      <StatStrip
+        items={[
+          {
+            label: translate(lang, 'reverse.statZones'),
+            value: zones.length.toLocaleString(),
+            tone: zones.length === 0 ? 'warn' : 'default',
+            sub: rzPolicy ? `reverse_zones v${rzPolicy.version}` : 'reverse_zones',
+          },
+          { label: translate(lang, 'reverse.statV4'), value: v4Zones.toLocaleString() },
+          { label: translate(lang, 'reverse.statV6'), value: v6Zones.toLocaleString() },
+          {
+            label: translate(lang, 'reverse.statOverrides'),
+            value: overrideTotal.toLocaleString(),
+            sub: `${templateZones}/${zones.length} ${translate(lang, 'reverse.statTemplates')}`,
+          },
+        ]}
+      />
 
-        <div className="p-6 space-y-6">
-          {formOpen && canMutate && (
-            <form
-              onSubmit={handleApplyZoneForm}
-              className="rounded-[18px] border p-6 space-y-5"
-              style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
-            >
-              <div
-                className="flex flex-wrap items-center justify-between gap-3 border-b pb-4"
-                style={{ borderColor: 'var(--divider-soft)' }}
+      <Panel
+        flush
+        title={`${translate(lang, 'reverse.zonesTitle')} (${zones.length})`}
+        actions={
+          canMutate ? (
+            <>
+              <Button
+                variant="quiet"
+                size="sm"
+                icon={FileUp}
+                onClick={() => {
+                  setBindError(null);
+                  setBindOpen(true);
+                }}
               >
-                {editingIndex === null ? (
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setInputMode('cidr')}
-                      className="apple-pressable rounded-full px-4 py-2 text-[13px] font-normal cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        color: 'var(--text-primary)',
-                        borderStyle: 'solid',
-                        borderWidth: inputMode === 'cidr' ? '2px' : '1px',
-                        borderColor: inputMode === 'cidr' ? 'var(--accent-focus)' : 'var(--border)',
-                      }}
-                    >
-                      {translate(lang, 'reverse.zoneModeCidr')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setInputMode('direct')}
-                      className="apple-pressable rounded-full px-4 py-2 text-[13px] font-normal cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        color: 'var(--text-primary)',
-                        borderStyle: 'solid',
-                        borderWidth: inputMode === 'direct' ? '2px' : '1px',
-                        borderColor: inputMode === 'direct' ? 'var(--accent-focus)' : 'var(--border)',
-                      }}
-                    >
-                      {translate(lang, 'reverse.zoneModeDirect')}
-                    </button>
-                  </div>
-                ) : (
-                  <span className="text-[15px] font-semibold font-mono-tabular">
-                    {translate(lang, 'subnets.editBtn')}: {zoneName}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setFormOpen(false)}
-                  aria-label={translate(lang, 'common.close')}
-                  className="apple-pressable rounded-full p-1.5 cursor-pointer hover:opacity-80"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
+                {translate(lang, 'reverse.importBindBtn')}
+              </Button>
+              <Button variant="secondary" size="sm" icon={Plus} onClick={openNewZoneForm}>
+                {translate(lang, 'reverse.addZoneBtn')}
+              </Button>
+              <Button size="sm" icon={Save} loading={saving} onClick={() => void handleSaveAllZones()}>
+                {saving ? translate(lang, 'policy.saving') : translate(lang, 'policy.saveMarksPending')}
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
+        <DataTable
+          caption={translate(lang, 'reverse.zonesTitle')}
+          columns={zoneColumns}
+          rows={zones}
+          rowKey={(z) => z.zone}
+          loading={loading && zones.length === 0}
+          loadingLabel={translate(lang, 'common.loading')}
+          empty={{ title: translate(lang, 'reverse.emptyZones'), hint: translate(lang, 'reverse.emptyZonesHint') }}
+        />
+      </Panel>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {formOpen && canMutate && (
+        <Modal
+          size="lg"
+          title={editingIndex === null ? translate(lang, 'reverse.addZoneBtn') : `${translate(lang, 'subnets.editBtn')}: ${zoneName}`}
+          closeLabel={closeLabel}
+          onClose={closeZoneForm}
+          footer={
+            <>
+              <Button variant="quiet" onClick={closeZoneForm}>
+                {translate(lang, 'common.cancel')}
+              </Button>
+              <Button type="submit" form="zone-form" icon={CheckCircle2}>
+                {translate(lang, 'common.save')}
+              </Button>
+            </>
+          }
+        >
+          <form id="zone-form" onSubmit={handleApplyZoneForm} className="space-y-5">
+            {editingIndex === null && (
+              <Segmented
+                ariaLabel={translate(lang, 'reverse.addZoneBtn')}
+                options={[
+                  { value: 'cidr', label: translate(lang, 'reverse.zoneModeCidr') },
+                  { value: 'direct', label: translate(lang, 'reverse.zoneModeDirect') },
+                ]}
+                value={inputMode}
+                onChange={setInputMode}
+              />
+            )}
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              <div className="md:col-span-2">
                 {editingIndex === null && inputMode === 'cidr' ? (
-                  <div className="md:col-span-2">
-                    <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                      {translate(lang, 'reverse.cidrInput')}
-                    </label>
-                    <input
+                  <Field label={translate(lang, 'reverse.cidrInput')} htmlFor="rz-cidr">
+                    <TextInput
+                      id="rz-cidr"
                       type="text"
                       value={cidrInput}
                       onChange={(e) => {
@@ -789,16 +736,12 @@ export function ReverseDNS({
                         syncAutoPtrDefaultForTarget(val.includes(':'));
                       }}
                       placeholder="103.180.196.0/22 or 2001:db8:1::/48"
-                      className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                      style={inputStyle}
                     />
-                  </div>
+                  </Field>
                 ) : (
-                  <div className="md:col-span-2">
-                    <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                      {translate(lang, 'reverse.zoneName')}
-                    </label>
-                    <input
+                  <Field label={translate(lang, 'reverse.zoneName')} htmlFor="rz-name">
+                    <TextInput
+                      id="rz-name"
                       type="text"
                       value={zoneName}
                       onChange={(e) => {
@@ -811,597 +754,197 @@ export function ReverseDNS({
                         }
                       }}
                       placeholder="196.180.103.in-addr.arpa."
-                      className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                      style={inputStyle}
                     />
-                  </div>
+                  </Field>
                 )}
-
-                <div>
-                  <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                    {translate(lang, 'reverse.ttl')}
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={ttl}
-                    onChange={(e) => setTtl(e.target.value)}
-                    className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                    style={inputStyle}
-                  />
-                </div>
               </div>
+              <Field label={translate(lang, 'reverse.ttl')} htmlFor="rz-ttl">
+                <TextInput id="rz-ttl" type="number" min={1} value={ttl} onChange={(e) => setTtl(e.target.value)} />
+              </Field>
+            </div>
 
-              {/* SOA fields */}
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                <div className="md:col-span-2">
-                  <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                    {translate(lang, 'reverse.soaMname')}
-                  </label>
-                  <input
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <Field label={translate(lang, 'reverse.soaMname')} htmlFor="rz-mname">
+                <TextInput id="rz-mname" type="text" value={soaMname} onChange={(e) => setSoaMname(e.target.value)} />
+              </Field>
+              <Field label={translate(lang, 'reverse.soaRname')} htmlFor="rz-rname">
+                <TextInput id="rz-rname" type="text" value={soaRname} onChange={(e) => setSoaRname(e.target.value)} />
+              </Field>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
+              <Field label={translate(lang, 'reverse.soaSerial')} htmlFor="rz-serial">
+                <TextInput id="rz-serial" type="number" value={soaSerial} onChange={(e) => setSoaSerial(e.target.value)} />
+              </Field>
+              <Field label={translate(lang, 'reverse.soaRefresh')} htmlFor="rz-refresh">
+                <TextInput id="rz-refresh" type="number" value={soaRefresh} onChange={(e) => setSoaRefresh(e.target.value)} />
+              </Field>
+              <Field label={translate(lang, 'reverse.soaRetry')} htmlFor="rz-retry">
+                <TextInput id="rz-retry" type="number" value={soaRetry} onChange={(e) => setSoaRetry(e.target.value)} />
+              </Field>
+              <Field label={translate(lang, 'reverse.soaExpire')} htmlFor="rz-expire">
+                <TextInput id="rz-expire" type="number" value={soaExpire} onChange={(e) => setSoaExpire(e.target.value)} />
+              </Field>
+              <Field label={translate(lang, 'reverse.soaMinimum')} htmlFor="rz-min">
+                <TextInput id="rz-min" type="number" value={soaMinimum} onChange={(e) => setSoaMinimum(e.target.value)} />
+              </Field>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <Field label={translate(lang, 'reverse.nsRecords')} htmlFor="rz-ns">
+                <TextArea id="rz-ns" rows={2} value={nsText} onChange={(e) => setNsText(e.target.value)} />
+              </Field>
+              <Field label={translate(lang, 'reverse.autoPtrTemplate')} htmlFor="rz-tpl" hint={translate(lang, 'reverse.autoPtrHint')}>
+                <TextInput id="rz-tpl" type="text" value={autoPtrTemplate} onChange={(e) => setAutoPtrTemplate(e.target.value)} placeholder="{a}-{b}-{c}-{d}.as149369.deka.net.id." />
+              </Field>
+            </div>
+
+            <div className="space-y-3 border-t pt-4" style={{ borderColor: 'var(--divider-soft)' }}>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-label font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  {translate(lang, 'reverse.glueTitle')}
+                </span>
+                <Button variant="quiet" size="sm" icon={Plus} onClick={() => setGlueDrafts((prev) => [...prev, { name: '', ipv4Text: '', ipv6Text: '' }])}>
+                  {translate(lang, 'reverse.addGlue')}
+                </Button>
+              </div>
+              {glueDrafts.map((g, gi) => (
+                <div key={gi} className="grid grid-cols-1 items-center gap-3 md:grid-cols-[1fr_1fr_1fr_auto]">
+                  <TextInput
                     type="text"
-                    value={soaMname}
-                    onChange={(e) => setSoaMname(e.target.value)}
-                    className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                    style={inputStyle}
+                    aria-label={translate(lang, 'reverse.glueName')}
+                    value={g.name}
+                    onChange={(e) => setGlueDrafts((prev) => prev.map((row, idx) => (idx === gi ? { ...row, name: e.target.value } : row)))}
+                    placeholder={translate(lang, 'reverse.glueName')}
                   />
-                </div>
-                <div className="md:col-span-2">
-                  <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                    {translate(lang, 'reverse.soaRname')}
-                  </label>
-                  <input
+                  <TextInput
                     type="text"
-                    value={soaRname}
-                    onChange={(e) => setSoaRname(e.target.value)}
-                    className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                    style={inputStyle}
+                    aria-label={translate(lang, 'reverse.glueIpv4')}
+                    value={g.ipv4Text}
+                    onChange={(e) => setGlueDrafts((prev) => prev.map((row, idx) => (idx === gi ? { ...row, ipv4Text: e.target.value } : row)))}
+                    placeholder={translate(lang, 'reverse.glueIpv4')}
                   />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-                <div>
-                  <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                    {translate(lang, 'reverse.soaSerial')}
-                  </label>
-                  <input
-                    type="number"
-                    value={soaSerial}
-                    onChange={(e) => setSoaSerial(e.target.value)}
-                    className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                    style={inputStyle}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                    {translate(lang, 'reverse.soaRefresh')}
-                  </label>
-                  <input
-                    type="number"
-                    value={soaRefresh}
-                    onChange={(e) => setSoaRefresh(e.target.value)}
-                    className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                    style={inputStyle}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                    {translate(lang, 'reverse.soaRetry')}
-                  </label>
-                  <input
-                    type="number"
-                    value={soaRetry}
-                    onChange={(e) => setSoaRetry(e.target.value)}
-                    className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                    style={inputStyle}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                    {translate(lang, 'reverse.soaExpire')}
-                  </label>
-                  <input
-                    type="number"
-                    value={soaExpire}
-                    onChange={(e) => setSoaExpire(e.target.value)}
-                    className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                    style={inputStyle}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                    {translate(lang, 'reverse.soaMinimum')}
-                  </label>
-                  <input
-                    type="number"
-                    value={soaMinimum}
-                    onChange={(e) => setSoaMinimum(e.target.value)}
-                    className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                    style={inputStyle}
-                  />
-                </div>
-              </div>
-
-              {/* NS & Auto-PTR */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                    {translate(lang, 'reverse.nsRecords')}
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={nsText}
-                    onChange={(e) => setNsText(e.target.value)}
-                    className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                    style={inputStyle}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1.5 text-[12px] font-semibold" style={labelStyle}>
-                    {translate(lang, 'reverse.autoPtrTemplate')}
-                  </label>
-                  <input
+                  <TextInput
                     type="text"
-                    value={autoPtrTemplate}
-                    onChange={(e) => setAutoPtrTemplate(e.target.value)}
-                    placeholder="{a}-{b}-{c}-{d}.as149369.deka.net.id."
-                    className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                    style={inputStyle}
+                    aria-label={translate(lang, 'reverse.glueIpv6')}
+                    value={g.ipv6Text}
+                    onChange={(e) => setGlueDrafts((prev) => prev.map((row, idx) => (idx === gi ? { ...row, ipv6Text: e.target.value } : row)))}
+                    placeholder={translate(lang, 'reverse.glueIpv6')}
                   />
-                  <div className="mt-1.5 text-[12px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                    {translate(lang, 'reverse.autoPtrHint')}
-                  </div>
+                  <IconButton icon={Trash2} label={translate(lang, 'common.delete')} onClick={() => setGlueDrafts((prev) => prev.filter((_, idx) => idx !== gi))} />
                 </div>
-              </div>
+              ))}
+            </div>
 
-              {/* Glue Records */}
-              <div className="border-t pt-5 space-y-3" style={{ borderColor: 'var(--divider-soft)' }}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-semibold" style={labelStyle}>
-                    {translate(lang, 'reverse.glueTitle')}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setGlueDrafts((prev) => [...prev, { name: '', ipv4Text: '', ipv6Text: '' }])}
-                    className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12px] font-normal cursor-pointer hover:opacity-85"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--accent)',
-                    }}
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>{translate(lang, 'reverse.addGlue')}</span>
-                  </button>
+            <div className="space-y-3 border-t pt-4" style={{ borderColor: 'var(--divider-soft)' }}>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-label font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  {translate(lang, 'reverse.overridesTitle')} ({overrideDrafts.length})
+                </span>
+                <Button variant="quiet" size="sm" icon={Plus} onClick={() => setOverrideDrafts((prev) => [...prev, { ip: '', target: '' }])}>
+                  {translate(lang, 'reverse.addOverride')}
+                </Button>
+              </div>
+              {overrideDrafts.map((ov, oi) => (
+                <div key={oi} className="grid grid-cols-1 items-center gap-3 md:grid-cols-[1fr_2fr_auto]">
+                  <TextInput
+                    type="text"
+                    aria-label={translate(lang, 'reverse.overrideIp')}
+                    value={ov.ip}
+                    onChange={(e) => setOverrideDrafts((prev) => prev.map((row, idx) => (idx === oi ? { ...row, ip: e.target.value } : row)))}
+                    placeholder={translate(lang, 'reverse.overrideIp')}
+                  />
+                  <TextInput
+                    type="text"
+                    aria-label={translate(lang, 'reverse.overrideTarget')}
+                    value={ov.target}
+                    onChange={(e) => setOverrideDrafts((prev) => prev.map((row, idx) => (idx === oi ? { ...row, target: e.target.value } : row)))}
+                    placeholder={translate(lang, 'reverse.overrideTarget')}
+                  />
+                  <IconButton icon={Trash2} label={translate(lang, 'common.delete')} onClick={() => setOverrideDrafts((prev) => prev.filter((_, idx) => idx !== oi))} />
                 </div>
-                {glueDrafts.map((g, gi) => (
-                  <div key={gi} className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
-                    <input
-                      type="text"
-                      value={g.name}
-                      onChange={(e) =>
-                        setGlueDrafts((prev) =>
-                          prev.map((row, idx) => (idx === gi ? { ...row, name: e.target.value } : row)),
-                        )
-                      }
-                      placeholder={translate(lang, 'reverse.glueName')}
-                      className="md:col-span-4 rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                      style={inputStyle}
-                    />
-                    <input
-                      type="text"
-                      value={g.ipv4Text}
-                      onChange={(e) =>
-                        setGlueDrafts((prev) =>
-                          prev.map((row, idx) => (idx === gi ? { ...row, ipv4Text: e.target.value } : row)),
-                        )
-                      }
-                      placeholder={translate(lang, 'reverse.glueIpv4')}
-                      className="md:col-span-3 rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                      style={inputStyle}
-                    />
-                    <input
-                      type="text"
-                      value={g.ipv6Text}
-                      onChange={(e) =>
-                        setGlueDrafts((prev) =>
-                          prev.map((row, idx) => (idx === gi ? { ...row, ipv6Text: e.target.value } : row)),
-                        )
-                      }
-                      placeholder={translate(lang, 'reverse.glueIpv6')}
-                      className="md:col-span-4 rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                      style={inputStyle}
-                    />
-                    <div className="md:col-span-1 flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => setGlueDrafts((prev) => prev.filter((_, idx) => idx !== gi))}
-                        aria-label={translate(lang, 'common.delete')}
-                        className="apple-pressable inline-flex items-center justify-center rounded-full border p-2 cursor-pointer hover:opacity-85"
-                        style={{
-                          backgroundColor: 'var(--bg-surface)',
-                          borderColor: 'var(--border)',
-                          color: 'var(--danger)',
-                        }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
+              ))}
+            </div>
+          </form>
+        </Modal>
+      )}
 
-              {/* Per-IP PTR Overrides */}
-              <div className="border-t pt-5 space-y-3" style={{ borderColor: 'var(--divider-soft)' }}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-semibold" style={labelStyle}>
-                    {translate(lang, 'reverse.overridesTitle')} ({overrideDrafts.length})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setOverrideDrafts((prev) => [...prev, { ip: '', target: '' }])}
-                    className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12px] font-normal cursor-pointer hover:opacity-85"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--accent)',
-                    }}
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>{translate(lang, 'reverse.addOverride')}</span>
-                  </button>
-                </div>
-                {overrideDrafts.map((ov, oi) => (
-                  <div key={oi} className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
-                    <input
-                      type="text"
-                      value={ov.ip}
-                      onChange={(e) =>
-                        setOverrideDrafts((prev) =>
-                          prev.map((row, idx) => (idx === oi ? { ...row, ip: e.target.value } : row)),
-                        )
-                      }
-                      placeholder={translate(lang, 'reverse.overrideIp')}
-                      className="md:col-span-4 rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                      style={inputStyle}
-                    />
-                    <input
-                      type="text"
-                      value={ov.target}
-                      onChange={(e) =>
-                        setOverrideDrafts((prev) =>
-                          prev.map((row, idx) => (idx === oi ? { ...row, target: e.target.value } : row)),
-                        )
-                      }
-                      placeholder={translate(lang, 'reverse.overrideTarget')}
-                      className="md:col-span-7 rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                      style={inputStyle}
-                    />
-                    <div className="md:col-span-1 flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => setOverrideDrafts((prev) => prev.filter((_, idx) => idx !== oi))}
-                        aria-label={translate(lang, 'common.delete')}
-                        className="apple-pressable inline-flex items-center justify-center rounded-full border p-2 cursor-pointer hover:opacity-85"
-                        style={{
-                          backgroundColor: 'var(--bg-surface)',
-                          borderColor: 'var(--border)',
-                          color: 'var(--danger)',
-                        }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
+      {bindOpen && (
+        <Modal size="lg" title={translate(lang, 'reverse.bindModalTitle')} closeLabel={closeLabel} onClose={() => setBindOpen(false)}>
+          <p className="m-0 text-body" style={{ color: 'var(--text-secondary)' }}>
+            {translate(lang, 'reverse.bindHelp')}
+          </p>
 
-              <div
-                className="flex justify-end gap-2.5 border-t pt-5"
-                style={{ borderColor: 'var(--divider-soft)' }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setFormOpen(false)}
-                  className="apple-pressable rounded-full border px-5 py-2 text-[14px] font-normal cursor-pointer hover:opacity-85"
-                  style={{
-                    backgroundColor: 'var(--bg-surface)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text-secondary)',
-                  }}
-                >
-                  {translate(lang, 'common.cancel')}
-                </button>
-                <button
-                  type="submit"
-                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[14px] font-normal cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  <span>{translate(lang, 'common.save')}</span>
-                </button>
-              </div>
-            </form>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="apple-pressable inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1.5 rounded-chip border border-[var(--border)] bg-[var(--bg-surface-2)] px-3.5 text-label text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]">
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              <span>{translate(lang, 'komdigi.bulkUploadFile')}</span>
+              <input type="file" accept=".txt,.zone,.db,.rev,.bind" onChange={(e) => void handleBindFileUpload(e)} className="hidden" />
+            </label>
+            <div className="min-w-48 flex-1">
+              <TextInput
+                type="text"
+                aria-label={translate(lang, 'reverse.bindOriginHint')}
+                value={bindOriginHint}
+                onChange={(e) => setBindOriginHint(e.target.value)}
+                placeholder={translate(lang, 'reverse.bindOriginHint')}
+              />
+            </div>
+          </div>
+
+          <TextArea
+            rows={8}
+            aria-label={translate(lang, 'reverse.bindPlaceholder')}
+            value={bindContent}
+            onChange={(e) => setBindContent(e.target.value)}
+            placeholder={translate(lang, 'reverse.bindPlaceholder')}
+          />
+
+          <div className="flex justify-end">
+            <Button loading={bindParsing} onClick={() => void handleParseBind()}>
+              {bindParsing ? translate(lang, 'reverse.bindParsing') : translate(lang, 'reverse.bindParseBtn')}
+            </Button>
+          </div>
+
+          {bindError && (
+            <Notice tone="danger">
+              <span className="font-mono-tabular">{bindError}</span>
+            </Notice>
           )}
 
-          {/* Zones Table */}
-          <div className="overflow-x-auto rounded-[18px] border" style={{ borderColor: 'var(--border)' }}>
-            <table className="w-full border-collapse text-left text-[13px]">
-              <thead>
-                <tr
-                  className="border-b text-[11px] uppercase tracking-[0.04em]"
-                  style={{
-                    backgroundColor: 'var(--bg-surface-2)',
-                    borderColor: 'var(--divider-soft)',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  <th className="px-4 py-3 font-semibold">Zone</th>
-                  <th className="px-4 py-3 font-semibold">TTL / Serial</th>
-                  <th className="px-4 py-3 font-semibold">SOA MNAME / NS</th>
-                  <th className="px-4 py-3 font-semibold">Auto-PTR Template</th>
-                  <th className="px-4 py-3 font-semibold">Overrides</th>
-                  {canMutate && <th className="px-4 py-3 text-right font-semibold">{translate(lang, 'common.actions')}</th>}
-                </tr>
-              </thead>
-              <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
-                {zones.length === 0 ? (
-                  <tr>
-                    <td colSpan={canMutate ? 6 : 5} className="px-4 py-8 text-center text-[13px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                      {translate(lang, 'common.noData')}
-                    </td>
-                  </tr>
-                ) : (
-                  zones.map((z, idx) => (
-                    <tr key={z.zone} style={{ borderColor: 'var(--divider-soft)' }}>
-                      <td className="px-4 py-3.5 font-semibold">
-                        <div>{z.zone}</div>
-                        <StatusBadge variant="ok" className="mt-1.5 text-[10px]">
-                          AA=1
-                        </StatusBadge>
-                      </td>
-                      <td className="px-4 py-3.5 text-[12px] font-normal">
-                        <div>TTL {z.ttl}s</div>
-                        <div style={{ color: 'var(--text-muted)' }}>#{z.soa.serial}</div>
-                      </td>
-                      <td className="px-4 py-3.5 text-[12px] font-normal">
-                        <div>{z.soa.mname}</div>
-                        <div style={{ color: 'var(--text-muted)' }}>
-                          NS: {(z.ns_records ?? []).join(', ') || '-'}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3.5 text-[12px] font-normal">{z.auto_ptr_template || '-'}</td>
-                      <td className="px-4 py-3.5 text-[12px] font-normal">
-                        {Object.keys(z.overrides ?? {}).length} PTR(s)
-                      </td>
-                      {canMutate && (
-                        <td className="px-4 py-3.5 text-right space-x-2 whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => openEditZoneForm(idx)}
-                            className="apple-pressable rounded-full border px-3.5 py-1 text-[12px] font-normal cursor-pointer hover:opacity-85"
-                            style={{
-                              backgroundColor: 'var(--bg-surface)',
-                              borderColor: 'var(--border)',
-                              color: 'var(--accent)',
-                            }}
-                          >
-                            {translate(lang, 'subnets.editBtn')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (editingIndex === idx) {
-                                setFormOpen(false);
-                                resetForm();
-                              } else if (editingIndex !== null && idx < editingIndex) {
-                                setEditingIndex(editingIndex - 1);
-                              }
-                              setZones((prev) => prev.filter((_, i) => i !== idx));
-                            }}
-                            aria-label={translate(lang, 'common.delete')}
-                            className="apple-pressable rounded-full border p-1.5 cursor-pointer hover:opacity-85"
-                            style={{
-                              backgroundColor: 'var(--bg-surface)',
-                              borderColor: 'var(--border)',
-                              color: 'var(--danger)',
-                            }}
-                          >
-                            <Trash2 className="h-3.5 w-3.5 inline" />
-                          </button>
-                        </td>
-                      )}
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      {/* BIND9 Reverse Zone Importer Modal */}
-      {bindOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
-          onClick={() => setBindOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-label={translate(lang, 'reverse.bindModalTitle')}
-            className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-[18px] border"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div
-              className="flex items-center justify-between border-b px-6 py-4"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--divider-soft)' }}
-            >
-              <div className="flex items-center gap-2.5">
-                <FileUp className="h-4 w-4" style={{ color: 'var(--accent)' }} />
-                <span className="text-[17px] font-semibold tracking-[-0.015em]">
-                  {translate(lang, 'reverse.bindModalTitle')}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setBindOpen(false)}
-                aria-label={translate(lang, 'common.close')}
-                className="apple-pressable rounded-full p-1.5 hover:opacity-80 cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-6 space-y-5 text-[14px]">
-              <p className="m-0 text-[13px] font-normal" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'reverse.bindHelp')}
-              </p>
-
-              <div className="flex flex-wrap items-center gap-3">
-                <label
-                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-[13px] font-normal cursor-pointer hover:opacity-85"
-                  style={{
-                    backgroundColor: 'var(--bg-surface-2)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>{translate(lang, 'komdigi.bulkUploadFile')}</span>
-                  <input
-                    type="file"
-                    accept=".zone,.db,.txt"
-                    onChange={(e) => void handleBindFileUpload(e)}
-                    className="hidden"
-                  />
-                </label>
-
-                <input
-                  type="text"
-                  value={bindOriginHint}
-                  onChange={(e) => setBindOriginHint(e.target.value)}
-                  placeholder={translate(lang, 'reverse.bindOriginHint')}
-                  className="flex-1 min-w-48 rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                  style={inputStyle}
-                />
-              </div>
-
-              <textarea
-                rows={8}
-                value={bindContent}
-                onChange={(e) => setBindContent(e.target.value)}
-                placeholder={translate(lang, 'reverse.bindPlaceholder')}
-                className="w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular"
-                style={inputStyle}
+          {bindResult && (
+            <div className="space-y-4">
+              <StatStrip
+                items={[
+                  { label: 'Zone', value: <span className="font-mono-tabular text-lead">{bindResult.zone.zone}</span> },
+                  { label: translate(lang, 'reverse.bindImportedPtrs'), value: bindResult.imported_ptr_count.toLocaleString(), tone: 'ok' },
+                  { label: translate(lang, 'reverse.bindOverrides'), value: bindResult.override_count.toLocaleString() },
+                ]}
               />
-
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  disabled={bindParsing}
-                  onClick={() => void handleParseBind()}
-                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-                >
-                  <span>
-                    {bindParsing
-                      ? translate(lang, 'reverse.bindParsing')
-                      : translate(lang, 'reverse.bindParseBtn')}
-                  </span>
-                </button>
+              <dl className="m-0 space-y-1.5 font-mono-tabular text-label">
+                <div className="flex gap-2">
+                  <dt style={{ color: 'var(--text-muted)' }}>{translate(lang, 'reverse.bindDetectedTemplate')}:</dt>
+                  <dd className="m-0 break-all">{bindResult.detected_template || '-'}</dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt style={{ color: 'var(--text-muted)' }}>SOA:</dt>
+                  <dd className="m-0 break-all">
+                    {bindResult.zone.soa.mname} / {bindResult.zone.soa.rname} (#{bindResult.zone.soa.serial})
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt style={{ color: 'var(--text-muted)' }}>NS:</dt>
+                  <dd className="m-0 break-all">{(bindResult.zone.ns_records ?? []).join(', ') || '-'}</dd>
+                </div>
+              </dl>
+              <div className="flex justify-end border-t pt-4" style={{ borderColor: 'var(--divider-soft)' }}>
+                <Button icon={CheckCircle2} onClick={handleApplyBindResult}>
+                  {translate(lang, 'reverse.bindApplyBtn')}
+                </Button>
               </div>
-
-              {bindError && (
-                <div
-                  className="rounded-[11px] border px-4 py-3 text-[13px] font-normal font-mono-tabular"
-                  style={{
-                    backgroundColor: 'var(--danger-soft)',
-                    borderColor: 'color-mix(in srgb, var(--danger) 35%, transparent)',
-                    color: 'var(--danger)',
-                  }}
-                >
-                  {bindError}
-                </div>
-              )}
-
-              {bindResult && (
-                <div
-                  className="rounded-[18px] border p-5 space-y-4"
-                  style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--border)' }}
-                >
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono-tabular">
-                    <div
-                      className="rounded-[11px] border p-3.5"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-                    >
-                      <div className="text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                        Zone
-                      </div>
-                      <div className="mt-1 text-[14px] font-semibold">{bindResult.zone.zone}</div>
-                    </div>
-                    <div
-                      className="rounded-[11px] border p-3.5"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-                    >
-                      <div className="text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                        {translate(lang, 'reverse.bindImportedPtrs')}
-                      </div>
-                      <div className="mt-1 text-[14px] font-semibold" style={{ color: 'var(--ok)' }}>
-                        {bindResult.imported_ptr_count}
-                      </div>
-                    </div>
-                    <div
-                      className="rounded-[11px] border p-3.5"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-                    >
-                      <div className="text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                        {translate(lang, 'reverse.bindOverrides')}
-                      </div>
-                      <div className="mt-1 text-[14px] font-semibold">{bindResult.override_count}</div>
-                    </div>
-                  </div>
-
-                  <div className="text-[13px] font-normal font-mono-tabular space-y-1.5">
-                    <div>
-                      <span style={{ color: 'var(--text-muted)' }}>
-                        {translate(lang, 'reverse.bindDetectedTemplate')}:{' '}
-                      </span>
-                      <span>{bindResult.detected_template || '-'}</span>
-                    </div>
-                    <div>
-                      <span style={{ color: 'var(--text-muted)' }}>SOA: </span>
-                      <span>
-                        {bindResult.zone.soa.mname} / {bindResult.zone.soa.rname} (#{bindResult.zone.soa.serial})
-                      </span>
-                    </div>
-                    <div>
-                      <span style={{ color: 'var(--text-muted)' }}>NS: </span>
-                      <span>{(bindResult.zone.ns_records ?? []).join(', ') || '-'}</span>
-                    </div>
-                  </div>
-
-                  <div
-                    className="flex justify-end border-t pt-4"
-                    style={{ borderColor: 'var(--divider-soft)' }}
-                  >
-                    <button
-                      type="button"
-                      onClick={handleApplyBindResult}
-                      className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[14px] font-normal cursor-pointer"
-                      style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-                    >
-                      <CheckCircle2 className="h-4 w-4" />
-                      <span>{translate(lang, 'reverse.bindApplyBtn')}</span>
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
-          </div>
-        </div>
+          )}
+        </Modal>
       )}
     </div>
   );

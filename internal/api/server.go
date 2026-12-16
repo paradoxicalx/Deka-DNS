@@ -361,7 +361,18 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// internalErrorMessage is what clients see for a 500. The real cause is logged on the node.
+const internalErrorMessage = "internal error; see the node log for details"
+
+// writeError sends a JSON error. A 500 usually carries a raw database or OS error (driver text,
+// table names, file paths), so its detail goes to the log and the client gets the stable code plus
+// a generic message. Client mistakes (4xx) and deliberate operator diagnostics (502, 503) keep
+// their message.
 func writeError(w http.ResponseWriter, status int, code, msg string) {
+	if status == http.StatusInternalServerError {
+		log.Printf("api: %s: %s", code, msg)
+		msg = internalErrorMessage
+	}
 	writeJSON(w, status, apiError{Code: code, Error: msg})
 }
 

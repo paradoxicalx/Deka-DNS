@@ -149,6 +149,8 @@ func (m *Manager) applyRenderedLocked(ctx context.Context, configText, actor, no
 		return store.UnboundSnapshot{}, fmt.Errorf("unbound: create config dir %q: %w", confDir, err)
 	}
 
+	configText = withoutDuplicateTrustAnchor(configText, confDir, m.confPath)
+
 	prevBytes, readErr := os.ReadFile(m.confPath)
 	hadPrev := readErr == nil
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
@@ -340,4 +342,82 @@ func newSnapshotID() string {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
 	return fmt.Sprintf("ub-%020d-%s", time.Now().UnixNano(), hex.EncodeToString(b[:]))
+}
+
+const maxSiblingConfBytes = 1 << 20
+
+// withoutDuplicateTrustAnchor drops our auto-trust-anchor-file line when another *.conf drop-in in
+// the same directory already declares the same file. The unbound package on Debian and Ubuntu ships
+// such a drop-in; with both loaded, Unbound reports "trust anchor presented twice" as soon as it
+// has rewritten root.key, and then refuses to start again. unbound-checkconf on the staged file
+// alone cannot see the other drop-in, so the duplicate has to be avoided here. Without another
+// declaration the line stays, because DNSSEC validation needs the anchor.
+func withoutDuplicateTrustAnchor(configText, confDir, ownPath string) string {
+	declared := siblingTrustAnchors(confDir, ownPath)
+	if len(declared) == 0 {
+		return configText
+	}
+	lines := strings.Split(configText, "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		if path, ok := trustAnchorDirective(line); ok {
+			if _, dup := declared[path]; dup {
+				continue
+			}
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
+}
+
+// siblingTrustAnchors returns the auto-trust-anchor-file paths declared by the other *.conf files
+// in dir. Unreadable or oversized files are skipped: this only avoids a duplicate, it never blocks.
+func siblingTrustAnchors(dir, ownPath string) map[string]struct{} {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	own := filepath.Clean(ownPath)
+	out := make(map[string]struct{})
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
+			continue
+		}
+		full := filepath.Join(dir, e.Name())
+		if filepath.Clean(full) == own {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || info.Size() > maxSiblingConfBytes {
+			continue
+		}
+		b, err := os.ReadFile(full)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if path, ok := trustAnchorDirective(line); ok {
+				out[path] = struct{}{}
+			}
+		}
+	}
+	return out
+}
+
+// trustAnchorDirective parses an uncommented `auto-trust-anchor-file: "<path>"` line.
+func trustAnchorDirective(line string) (string, bool) {
+	t := strings.TrimSpace(line)
+	const key = "auto-trust-anchor-file:"
+	if !strings.HasPrefix(t, key) {
+		return "", false
+	}
+	v := strings.TrimSpace(strings.TrimPrefix(t, key))
+	if i := strings.Index(v, "#"); i >= 0 {
+		v = strings.TrimSpace(v[:i])
+	}
+	v = strings.Trim(v, `"'`)
+	if v == "" {
+		return "", false
+	}
+	return filepath.Clean(v), true
 }

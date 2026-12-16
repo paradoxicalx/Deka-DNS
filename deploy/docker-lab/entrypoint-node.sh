@@ -63,6 +63,13 @@ remote-control:
 EOF
 fi
 
+# The stock unbound package already declares auto-trust-anchor-file in its own drop-in. Declaring it a
+# second time makes Unbound report "trust anchor presented twice" once it has rewritten root.key, and
+# the node then cannot restart. Run on every start so volumes created before this check heal too.
+if grep -qs '^[[:space:]]*auto-trust-anchor-file:' /etc/unbound/unbound.conf.d/root-auto-trust-anchor-file.conf; then
+  sed -i '/^[[:space:]]*auto-trust-anchor-file:/d' /etc/unbound/unbound.conf.d/deka-dns.conf
+fi
+
 cat > /etc/deka-dns/config.yaml <<EOF
 data_dir: /var/lib/deka-dns
 listen_addr: :8443

@@ -204,8 +204,9 @@ install -m 0644 "${TMP_DIR}/deka-edge.service" /etc/systemd/system/deka-edge.ser
 install -m 0644 "${TMP_DIR}/deka-dns.service" /etc/systemd/system/deka-dns.service
 
 systemctl daemon-reload
-systemctl enable --now deka-edge deka-dns
+systemctl enable deka-edge deka-dns
 systemctl restart deka-edge deka-dns
+sleep 2
 
 echo "=== [6/7] Applying kernel UDP tuning ==="
 cat <<'EOF' > /etc/sysctl.d/99-deka-dns.conf

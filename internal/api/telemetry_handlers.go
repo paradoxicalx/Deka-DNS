@@ -530,6 +530,9 @@ func (s *Server) handleLocalTelemetryExport(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
 		return
 	}
+	if !allowRawQueryScope(w, r, scope) {
+		return
+	}
 	filter, err := parseTelemetryQueryFilter(q, defaultExportLimit, maxExportLimit)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
@@ -574,6 +577,9 @@ func (s *Server) handleClusterTelemetryExport(w http.ResponseWriter, r *http.Req
 	format, scope, err := parseExportFormatAndScope(q)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		return
+	}
+	if !allowRawQueryScope(w, r, scope) {
 		return
 	}
 	filter, err := parseTelemetryQueryFilter(q, defaultExportLimit, maxExportLimit)
@@ -2066,4 +2072,19 @@ func normalizeQuickActionDomain(raw string) (string, bool) {
 		}
 	}
 	return d, true
+}
+
+// allowRawQueryScope lets an export through unless it asks for per-query rows (scope "queries",
+// which is also the default) and the caller is below operator. The domains scope is an aggregate
+// without client addresses, so viewers may export it. The route itself only requires viewer.
+func allowRawQueryScope(w http.ResponseWriter, r *http.Request, scope string) bool {
+	if scope != "queries" {
+		return true
+	}
+	claims, ok := auth.ClaimsFromContext(r.Context())
+	if !ok || !claims.Role.Allows(auth.RoleOperator) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return false
+	}
+	return true
 }

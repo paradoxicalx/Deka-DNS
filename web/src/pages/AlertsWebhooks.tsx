@@ -455,6 +455,14 @@ export function AlertsWebhooks({
   const unackedFiring = events.filter((ev) => ev.status.toLowerCase() === 'firing' && !isAlertAcked(ev)).length;
   const webhooksOn = webhooks.filter((w) => w.enabled).length;
 
+  const nodeName = (id: string): string => {
+    if (!id) return '-';
+    const peer = peers.find((p) => p.node_id === id);
+    return peer?.name || `${id.slice(0, 8)}…`;
+  };
+  const humanize = (text: string): string =>
+    text.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, (id) => nodeName(id));
+
   const num = (v: string) => Number(v) || 0;
   const setNum = (key: keyof AlertRulesConfig) => (e: { target: { value: string } }) =>
     setRules((prev) => ({ ...prev, [key]: num(e.target.value) }));
@@ -475,8 +483,13 @@ export function AlertsWebhooks({
       },
     },
     { key: 'rule', header: translate(lang, 'alerts.colRule'), mono: true, render: (ev) => <span className="font-semibold">{ev.rule_type}</span> },
-    { key: 'node', header: translate(lang, 'alerts.colNode'), mono: true, render: (ev) => ev.source_node_id || ev.node_id || '-' },
-    { key: 'msg', header: translate(lang, 'alerts.colMessage'), wrap: true, render: (ev) => ev.message },
+    {
+      key: 'node',
+      header: translate(lang, 'alerts.colNode'),
+      mono: true,
+      render: (ev) => <span title={ev.source_node_id || ev.node_id || undefined}>{nodeName(ev.source_node_id || ev.node_id)}</span>,
+    },
+    { key: 'msg', header: translate(lang, 'alerts.colMessage'), wrap: true, render: (ev) => <span className="inline-block min-w-[18rem]">{humanize(ev.message)}</span> },
     { key: 'ts', header: translate(lang, 'alerts.colTriggered'), mono: true, render: (ev) => formatTs(ev.triggered_at) },
     {
       key: 'ack',

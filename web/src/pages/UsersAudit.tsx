@@ -1,22 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  KeyRound,
-  Plus,
-  RefreshCw,
-  ScrollText,
-  Search,
-  ShieldAlert,
-  Trash2,
-  Users,
-  X,
-} from 'lucide-react';
+import { KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { translate, type Lang } from '../lib/i18n';
 import type { AuditLog, AuthMeResponse, Role, User } from '../lib/types';
-import { HelpTip } from '../components/HelpTip';
 import { StatusBadge } from '../components/StatusBadge';
+import { Button } from '../components/ui/Button';
+import { DataTable, type Column } from '../components/ui/DataTable';
+import { Field, Select, TextInput } from '../components/ui/Field';
+import { Modal } from '../components/ui/Modal';
+import { Notice } from '../components/ui/Notice';
+import { PageHeader } from '../components/ui/PageHeader';
+import { Panel } from '../components/ui/Panel';
+import { StatStrip } from '../components/ui/StatStrip';
 
 interface UsersAuditProps {
   lang: Lang;
@@ -293,748 +288,381 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
     });
   }, [auditLogs, auditRoleFilter, auditSearch]);
 
-  const inputClass =
-    'w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none transition-colors';
-  const inputStyle = {
-    backgroundColor: 'var(--bg-inset)',
-    borderColor: 'var(--border)',
-    color: 'var(--text-primary)',
-  };
+  const closeLabel = translate(lang, 'common.close');
+  const adminCount = users.filter((u) => u.role === 'admin' && !u.disabled).length;
+  const disabledCount = users.filter((u) => u.disabled).length;
+  const actorCount = new Set(auditLogs.map((r) => r.actor)).size;
+  const latestAudit = auditLogs.reduce((max, r) => (r.ts > max ? r.ts : max), 0);
 
-  return (
-    <div className="space-y-6">
-      {/* Editorial Header on Canvas */}
-      <header className="flex flex-wrap items-end justify-between gap-4 pt-1">
-        <div className="min-w-0 space-y-1.5">
-          <div className="flex items-center gap-2.5">
-            <Users className="h-5 w-5 shrink-0" style={{ color: 'var(--accent)' }} />
-            <h1 className="font-display m-0 text-[28px] sm:text-[34px] font-semibold tracking-[-0.022em] leading-[1.12]">
-              {translate(lang, 'users.title')}
-            </h1>
-            <HelpTip lang={lang} text={translate(lang, 'users.help')} />
+  const userColumns: Column<User>[] = [
+    {
+      key: 'username',
+      header: translate(lang, 'users.colUsername'),
+      render: (u) => (
+        <span className="inline-flex items-center gap-2">
+          <span className="font-semibold">{u.username}</span>
+          {u.id === user.user_id && <StatusBadge variant="info">{translate(lang, 'users.youBadge')}</StatusBadge>}
+        </span>
+      ),
+    },
+    {
+      key: 'role',
+      header: translate(lang, 'users.colRole'),
+      render: (u) => (
+        <div className="w-[130px]">
+          <Select
+            aria-label={`Role for ${u.username}`}
+            disabled={mutatingUserId === u.id}
+            value={u.role}
+            onChange={(e) => void handleChangeRole(u, e.target.value as Role)}
+          >
+            <option value="admin">admin</option>
+            <option value="operator">operator</option>
+            <option value="viewer">viewer</option>
+          </Select>
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      header: translate(lang, 'users.colStatus'),
+      render: (u) => (
+        <StatusBadge variant={u.disabled ? 'danger' : 'ok'} dot>
+          {translate(lang, u.disabled ? 'users.disabled' : 'users.active')}
+        </StatusBadge>
+      ),
+    },
+    { key: 'lamport', header: translate(lang, 'users.colLamport'), mono: true, align: 'right', render: (u) => u.updated_lamport },
+    { key: 'by', header: translate(lang, 'users.colUpdatedBy'), mono: true, render: (u) => u.updated_by || '-' },
+    {
+      key: 'actions',
+      header: translate(lang, 'common.actions'),
+      align: 'right',
+      render: (u) => {
+        const busy = mutatingUserId === u.id;
+        return (
+          <div className="inline-flex flex-wrap items-center justify-end gap-2">
+            <Button variant="quiet" size="sm" disabled={busy} onClick={() => void handleToggleDisabled(u)}>
+              {translate(lang, u.disabled ? 'users.enable' : 'users.disable')}
+            </Button>
+            <Button
+              variant="quiet"
+              size="sm"
+              icon={KeyRound}
+              disabled={busy}
+              onClick={() => {
+                setResetTarget(u);
+                setResetPassword('');
+                setResetConfirmPassword('');
+                setResetError(null);
+              }}
+            >
+              {translate(lang, 'users.resetPassword')}
+            </Button>
+            <Button variant="quiet" size="sm" icon={Trash2} disabled={busy} onClick={() => setDeleteTarget(u)}>
+              {translate(lang, 'common.delete')}
+            </Button>
           </div>
-          <p className="m-0 max-w-2xl text-[14px] leading-[1.47]" style={{ color: 'var(--text-muted)' }}>
-            {lang === 'id'
-              ? 'Manajemen akses pengguna berbasis peran (RBAC), reset kata sandi, dan catatan audit klaster.'
-              : 'Role-based user access control, credential management, and immutable cluster audit logs.'}
-          </p>
-        </div>
+        );
+      },
+    },
+  ];
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <StatusBadge variant={isAdmin ? 'info' : 'neutral'}>
-            {user.username} ({user.role})
-          </StatusBadge>
-        </div>
-      </header>
-
-      {/* Section 1: Users & RBAC */}
-      <section
-        className="overflow-hidden rounded-[18px] border"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
-          style={{ borderColor: 'var(--divider-soft)' }}
-        >
-          <div className="flex items-center gap-2.5">
-            <Users className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
-            <span className="text-[17px] font-semibold tracking-[-0.02em]">
-              {translate(lang, 'users.sectionTitle')}
-            </span>
-            {isAdmin && (
-              <span
-                className="rounded-full px-2.5 py-0.5 text-[11.5px] font-mono-tabular leading-none"
-                style={{ backgroundColor: 'var(--bg-surface-2)', color: 'var(--text-muted)' }}
+  const auditColumns: Column<AuditLog>[] = [
+    { key: 'time', header: translate(lang, 'audit.colTime'), mono: true, render: (row) => formatTs(row.ts) },
+    {
+      key: 'actor',
+      header: translate(lang, 'audit.colActor'),
+      render: (row) => (
+        <span className="inline-flex items-center gap-2">
+          <span className="font-semibold">{row.actor}</span>
+          <StatusBadge variant="neutral">{row.actor_role}</StatusBadge>
+        </span>
+      ),
+    },
+    { key: 'action', header: translate(lang, 'audit.colAction'), render: (row) => <StatusBadge variant="info">{row.action}</StatusBadge> },
+    { key: 'target', header: translate(lang, 'audit.colTarget'), mono: true, wrap: true, render: (row) => row.target || '-' },
+    { key: 'node', header: translate(lang, 'audit.colNode'), mono: true, render: (row) => row.node_id || row.origin_node_id || '-' },
+    {
+      key: 'details',
+      header: translate(lang, 'audit.colDetails'),
+      wrap: true,
+      render: (row) => {
+        const expanded = expandedAuditId === row.id;
+        return (
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              aria-expanded={expanded}
+              onClick={() => setExpandedAuditId(expanded ? null : row.id)}
+              className="apple-pressable cursor-pointer border-0 bg-transparent p-0 text-left font-mono-tabular text-caption"
+              style={{ color: 'var(--text-secondary)' }}
+              title={translate(lang, expanded ? 'audit.collapse' : 'audit.expand')}
+            >
+              {expanded ? translate(lang, 'audit.collapse') : formatDetailPreview(row.detail_json)}
+            </button>
+            {expanded && (
+              <pre
+                className="m-0 max-w-md overflow-x-auto rounded-ctl border p-3 font-mono-tabular text-caption"
+                style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
               >
-                {users.length}
-              </span>
+                {prettyJson(row.detail_json)}
+              </pre>
             )}
           </div>
+        );
+      },
+    },
+  ];
 
-          {isAdmin && (
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                disabled={usersLoading}
-                onClick={() => void loadUsers()}
-                className="apple-pressable inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[14px] font-normal hover:opacity-85 disabled:opacity-50 cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                <RefreshCw className={`h-4 w-4 ${usersLoading ? 'animate-spin' : ''}`} style={{ color: 'var(--accent)' }} />
-                <span>{translate(lang, 'shell.refresh')}</span>
-              </button>
-              <button
-                type="button"
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        description={translate(lang, 'users.pageDesc')}
+        actions={<StatusBadge variant={isAdmin ? 'info' : 'neutral'}>{user.username} ({user.role})</StatusBadge>}
+      />
+
+      <StatStrip
+        items={
+          isAdmin
+            ? [
+                { label: translate(lang, 'users.statTotal'), value: users.length.toLocaleString() },
+                {
+                  label: translate(lang, 'users.statAdmins'),
+                  value: adminCount.toLocaleString(),
+                  tone: adminCount === 0 ? 'danger' : 'default',
+                },
+                {
+                  label: translate(lang, 'users.statDisabled'),
+                  value: disabledCount.toLocaleString(),
+                  tone: disabledCount > 0 ? 'warn' : 'default',
+                },
+                {
+                  label: translate(lang, 'audit.statLoaded'),
+                  value: auditLogs.length.toLocaleString(),
+                  sub: `${filteredAuditLogs.length.toLocaleString()} ${translate(lang, 'audit.statShown')} · ${actorCount} ${translate(lang, 'audit.statActors').toLowerCase()}`,
+                },
+              ]
+            : [
+                {
+                  label: translate(lang, 'audit.statLoaded'),
+                  value: auditLogs.length.toLocaleString(),
+                  sub: `${filteredAuditLogs.length.toLocaleString()} ${translate(lang, 'audit.statShown')}`,
+                },
+                { label: translate(lang, 'audit.statActors'), value: actorCount.toLocaleString() },
+                {
+                  label: translate(lang, 'audit.statLatest'),
+                  value: <span className="text-lead">{latestAudit ? formatTs(latestAudit) : '-'}</span>,
+                },
+              ]
+        }
+      />
+
+      <Panel
+        flush
+        title={translate(lang, 'users.sectionTitle')}
+        description={isAdmin ? translate(lang, 'users.rolesNote') : undefined}
+        actions={
+          isAdmin ? (
+            <>
+              <Button variant="secondary" size="sm" icon={RefreshCw} loading={usersLoading} onClick={() => void loadUsers()}>
+                {translate(lang, 'shell.refresh')}
+              </Button>
+              <Button
+                size="sm"
+                icon={Plus}
                 onClick={() => {
                   setAddError(null);
                   setAddModalOpen(true);
                 }}
-                className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal cursor-pointer"
-                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
               >
-                <Plus className="h-4 w-4" />
-                <span>{translate(lang, 'users.addUserBtn')}</span>
-              </button>
-            </div>
-          )}
-        </div>
-
+                {translate(lang, 'users.addUserBtn')}
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
         {!isAdmin ? (
-          <div className="flex items-start gap-3 p-6 text-[14px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
-            <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" style={{ color: 'var(--warn)' }} />
-            <span>{translate(lang, 'users.adminOnlyNotice')}</span>
+          <div className="px-5 py-4">
+            <Notice tone="warn">{translate(lang, 'users.adminOnlyNotice')}</Notice>
           </div>
         ) : (
-          <div className="space-y-6 p-6">
+          <>
             {userFeedback && (
-              <div
-                className="flex items-center justify-between gap-3 rounded-[18px] border px-5 py-3.5 text-[14px] font-mono-tabular"
-                style={{
-                  backgroundColor: userFeedback.kind === 'ok' ? 'var(--ok-soft)' : 'var(--danger-soft)',
-                  borderColor:
-                    userFeedback.kind === 'ok'
-                      ? 'color-mix(in srgb, var(--ok) 30%, transparent)'
-                      : 'color-mix(in srgb, var(--danger) 30%, transparent)',
-                  color: userFeedback.kind === 'ok' ? 'var(--ok)' : 'var(--danger)',
-                }}
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  {userFeedback.kind === 'ok' ? (
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  ) : (
-                    <AlertTriangle className="h-4 w-4 shrink-0" />
-                  )}
-                  <span className="break-words">{userFeedback.text}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setUserFeedback(null)}
-                  className="apple-pressable shrink-0 rounded-full p-1 cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+              <div className="border-b px-5 py-4" style={{ borderColor: 'var(--divider-soft)' }}>
+                <Notice tone={userFeedback.kind === 'ok' ? 'ok' : 'danger'} onDismiss={() => setUserFeedback(null)} dismissLabel={closeLabel}>
+                  <span className="font-mono-tabular">{userFeedback.text}</span>
+                </Notice>
               </div>
             )}
-
-            <div
-              className="overflow-x-auto rounded-[18px] border"
-              style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
-            >
-              <table className="w-full border-collapse text-left text-[13px]">
-                <thead>
-                  <tr
-                    className="border-b text-[11.5px] uppercase tracking-[0.04em]"
-                    style={{
-                      backgroundColor: 'var(--bg-surface-2)',
-                      borderColor: 'var(--divider-soft)',
-                      color: 'var(--text-muted)',
-                    }}
-                  >
-                    <th className="px-4 py-3 font-semibold">{translate(lang, 'users.colUsername')}</th>
-                    <th className="px-4 py-3 font-semibold">{translate(lang, 'users.colRole')}</th>
-                    <th className="px-4 py-3 font-semibold">{translate(lang, 'users.colStatus')}</th>
-                    <th className="px-4 py-3 font-semibold">{translate(lang, 'users.colLamport')}</th>
-                    <th className="px-4 py-3 font-semibold">{translate(lang, 'users.colUpdatedBy')}</th>
-                    <th className="px-4 py-3 font-semibold text-right">{translate(lang, 'common.actions')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
-                  {users.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="px-4 py-8 text-center text-[14px]" style={{ color: 'var(--text-muted)' }}>
-                        {usersLoading ? translate(lang, 'common.loading') : translate(lang, 'common.noData')}
-                      </td>
-                    </tr>
-                  ) : (
-                    users.map((u) => {
-                      const isSelf = u.id === user.user_id;
-                      const busy = mutatingUserId === u.id;
-                      return (
-                        <tr key={u.id} style={{ borderColor: 'var(--divider-soft)' }}>
-                          <td className="px-4 py-3 font-semibold">
-                            <span>{u.username}</span>
-                            {isSelf && (
-                              <StatusBadge variant="info" className="ml-2 text-[10px]">
-                                {translate(lang, 'users.youBadge')}
-                              </StatusBadge>
-                            )}
-                          </td>
-                          <td className="px-4 py-3">
-                            <select
-                              aria-label={`Role for ${u.username}`}
-                              disabled={busy}
-                              value={u.role}
-                              onChange={(e) => void handleChangeRole(u, e.target.value as Role)}
-                              className="rounded-[11px] border px-3 py-1.5 text-[13px] font-mono-tabular outline-none disabled:opacity-50"
-                              style={inputStyle}
-                            >
-                              <option value="admin">admin</option>
-                              <option value="operator">operator</option>
-                              <option value="viewer">viewer</option>
-                            </select>
-                          </td>
-                          <td className="px-4 py-3">
-                            <StatusBadge variant={u.disabled ? 'danger' : 'ok'} dot>
-                              {translate(lang, u.disabled ? 'users.disabled' : 'users.active')}
-                            </StatusBadge>
-                          </td>
-                          <td className="px-4 py-3" style={{ color: 'var(--text-secondary)' }}>
-                            {u.updated_lamport}
-                          </td>
-                          <td className="px-4 py-3" style={{ color: 'var(--text-secondary)' }}>
-                            {u.updated_by || '-'}
-                          </td>
-                          <td className="px-4 py-3 text-right">
-                            <div className="inline-flex flex-wrap items-center justify-end gap-2">
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => void handleToggleDisabled(u)}
-                                className="apple-pressable rounded-[11px] border px-3 py-1.5 text-[12px] font-normal hover:opacity-85 disabled:opacity-50 cursor-pointer"
-                                style={{
-                                  backgroundColor: u.disabled ? 'var(--ok-soft)' : 'var(--warn-soft)',
-                                  borderColor: u.disabled
-                                    ? 'color-mix(in srgb, var(--ok) 30%, transparent)'
-                                    : 'color-mix(in srgb, var(--warn) 30%, transparent)',
-                                  color: u.disabled ? 'var(--ok)' : 'var(--warn)',
-                                }}
-                              >
-                                {translate(lang, u.disabled ? 'users.enable' : 'users.disable')}
-                              </button>
-
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => {
-                                  setResetTarget(u);
-                                  setResetPassword('');
-                                  setResetConfirmPassword('');
-                                  setResetError(null);
-                                }}
-                                className="apple-pressable inline-flex items-center gap-1.5 rounded-[11px] border px-3 py-1.5 text-[12px] font-normal hover:opacity-85 disabled:opacity-50 cursor-pointer"
-                                style={{
-                                  backgroundColor: 'var(--bg-surface-2)',
-                                  borderColor: 'var(--divider-soft)',
-                                  color: 'var(--text-secondary)',
-                                }}
-                              >
-                                <KeyRound className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-                                <span>{translate(lang, 'users.resetPassword')}</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => setDeleteTarget(u)}
-                                className="apple-pressable inline-flex items-center gap-1.5 rounded-[11px] border px-3 py-1.5 text-[12px] font-normal hover:opacity-85 disabled:opacity-50 cursor-pointer"
-                                style={{
-                                  backgroundColor: 'var(--danger-soft)',
-                                  borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
-                                  color: 'var(--danger)',
-                                }}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                                <span>{translate(lang, 'common.delete')}</span>
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+            <DataTable
+              caption={translate(lang, 'users.sectionTitle')}
+              columns={userColumns}
+              rows={users}
+              rowKey={(u) => u.id}
+              loading={usersLoading && users.length === 0}
+              loadingLabel={translate(lang, 'common.loading')}
+              empty={{ title: translate(lang, 'common.noData') }}
+            />
+          </>
         )}
-      </section>
+      </Panel>
 
-      {/* Section 2: Cluster Audit Logs */}
-      <section
-        className="overflow-hidden rounded-[18px] border"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
-          style={{ borderColor: 'var(--divider-soft)' }}
-        >
-          <div className="flex items-center gap-2.5">
-            <ScrollText className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
-            <span className="text-[17px] font-semibold tracking-[-0.02em]">
-              {translate(lang, 'audit.sectionTitle')}
-            </span>
-            <span
-              className="rounded-full px-2.5 py-0.5 text-[11.5px] font-mono-tabular leading-none"
-              style={{ backgroundColor: 'var(--bg-surface-2)', color: 'var(--text-muted)' }}
-            >
-              {filteredAuditLogs.length}
-            </span>
+      <Panel flush title={translate(lang, 'audit.sectionTitle')} actions={
+        <Button variant="secondary" size="sm" icon={RefreshCw} loading={auditLoading} onClick={() => void loadAuditLogs(auditLimit)}>
+          {translate(lang, 'shell.refresh')}
+        </Button>
+      }>
+        <div className="flex flex-wrap items-center gap-3 border-b px-5 py-4" style={{ borderColor: 'var(--divider-soft)' }}>
+          <div className="min-w-56 flex-1">
+            <TextInput
+              type="text"
+              aria-label={translate(lang, 'audit.searchPlaceholder')}
+              value={auditSearch}
+              onChange={(e) => setAuditSearch(e.target.value)}
+              placeholder={translate(lang, 'audit.searchPlaceholder')}
+            />
           </div>
-
-          <button
-            type="button"
-            disabled={auditLoading}
-            onClick={() => void loadAuditLogs(auditLimit)}
-            className="apple-pressable inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[14px] font-normal hover:opacity-85 disabled:opacity-50 cursor-pointer"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <RefreshCw className={`h-4 w-4 ${auditLoading ? 'animate-spin' : ''}`} style={{ color: 'var(--accent)' }} />
-            <span>{translate(lang, 'shell.refresh')}</span>
-          </button>
-        </div>
-
-        <div className="space-y-6 p-6">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="relative flex-1 min-w-56">
-              <Search
-                className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2"
-                style={{ color: 'var(--text-muted)' }}
-              />
-              <input
-                type="text"
-                value={auditSearch}
-                onChange={(e) => setAuditSearch(e.target.value)}
-                placeholder={translate(lang, 'audit.searchPlaceholder')}
-                className="h-11 w-full rounded-full border pl-10 pr-4 text-[14px] font-mono-tabular outline-none"
-                style={inputStyle}
-              />
-            </div>
-
-            <select
-              aria-label="Filter actor role"
-              value={auditRoleFilter}
-              onChange={(e) => setAuditRoleFilter(e.target.value)}
-              className="rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none"
-              style={inputStyle}
-            >
+          <div className="w-40">
+            <Select aria-label="Filter actor role" value={auditRoleFilter} onChange={(e) => setAuditRoleFilter(e.target.value)}>
               <option value="all">{translate(lang, 'audit.filterRoleAll')}</option>
               <option value="admin">admin</option>
               <option value="operator">operator</option>
               <option value="viewer">viewer</option>
               <option value="system">system</option>
-            </select>
-
-            <div className="flex items-center gap-2 text-[13px]" style={{ color: 'var(--text-secondary)' }}>
-              <span>{translate(lang, 'audit.limitLabel')}:</span>
-              <select
-                aria-label="Audit row limit"
-                value={auditLimit}
-                onChange={(e) => setAuditLimit(Number(e.target.value))}
-                className="rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none"
-                style={inputStyle}
-              >
-                <option value={50}>50</option>
-                <option value={100}>100</option>
-                <option value={250}>250</option>
-                <option value={500}>500</option>
-                <option value={1000}>1000</option>
-              </select>
-            </div>
+            </Select>
           </div>
-
-          {auditError && (
-            <div
-              className="flex items-center gap-2.5 rounded-[18px] border px-5 py-3.5 text-[14px] font-mono-tabular"
-              style={{
-                backgroundColor: 'var(--danger-soft)',
-                borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
-                color: 'var(--danger)',
-              }}
-            >
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-              <span>{auditError}</span>
+          <div className="flex items-center gap-2 text-label" style={{ color: 'var(--text-secondary)' }}>
+            <span>{translate(lang, 'audit.limitLabel')}</span>
+            <div className="w-24">
+              <Select aria-label="Audit row limit" value={auditLimit} onChange={(e) => setAuditLimit(Number(e.target.value))}>
+                {[50, 100, 250, 500, 1000].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </Select>
             </div>
-          )}
-
-          <div
-            className="overflow-x-auto rounded-[18px] border"
-            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
-          >
-            <table className="w-full border-collapse text-left text-[13px]">
-              <thead>
-                <tr
-                  className="border-b text-[11.5px] uppercase tracking-[0.04em]"
-                  style={{
-                    backgroundColor: 'var(--bg-surface-2)',
-                    borderColor: 'var(--divider-soft)',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  <th className="px-4 py-3 font-semibold">{translate(lang, 'audit.colTime')}</th>
-                  <th className="px-4 py-3 font-semibold">{translate(lang, 'audit.colActor')}</th>
-                  <th className="px-4 py-3 font-semibold">{translate(lang, 'audit.colAction')}</th>
-                  <th className="px-4 py-3 font-semibold">{translate(lang, 'audit.colTarget')}</th>
-                  <th className="px-4 py-3 font-semibold">{translate(lang, 'audit.colNode')}</th>
-                  <th className="px-4 py-3 font-semibold">{translate(lang, 'audit.colDetails')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
-                {filteredAuditLogs.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-[14px]" style={{ color: 'var(--text-muted)' }}>
-                      {auditLoading ? translate(lang, 'common.loading') : translate(lang, 'common.noData')}
-                    </td>
-                  </tr>
-                ) : (
-                  filteredAuditLogs.map((row) => {
-                    const expanded = expandedAuditId === row.id;
-                    return (
-                      <tr
-                        key={row.id}
-                        onClick={() => setExpandedAuditId(expanded ? null : row.id)}
-                        className="cursor-pointer align-top transition-colors hover:opacity-90"
-                        style={{ borderColor: 'var(--divider-soft)' }}
-                      >
-                        <td className="px-4 py-3 whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
-                          {formatTs(row.ts)}
-                        </td>
-                        <td className="px-4 py-3 whitespace-nowrap">
-                          <span className="font-semibold">{row.actor}</span>{' '}
-                          <StatusBadge variant="neutral" className="text-[10px]">
-                            {row.actor_role}
-                          </StatusBadge>
-                        </td>
-                        <td className="px-4 py-3 whitespace-nowrap">
-                          <StatusBadge variant="info">{row.action}</StatusBadge>
-                        </td>
-                        <td className="px-4 py-3 break-all">{row.target || '-'}</td>
-                        <td className="px-4 py-3 whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
-                          {row.node_id || row.origin_node_id || '-'}
-                        </td>
-                        <td className="px-4 py-3 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-                          {expanded ? (
-                            <pre
-                              className="m-0 max-w-md overflow-x-auto rounded-[11px] border p-3 text-[12px]"
-                              style={{
-                                backgroundColor: 'var(--bg-inset)',
-                                borderColor: 'var(--border)',
-                                color: 'var(--text-primary)',
-                              }}
-                            >
-                              {prettyJson(row.detail_json)}
-                            </pre>
-                          ) : (
-                            <span>{formatDetailPreview(row.detail_json)}</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
           </div>
         </div>
-      </section>
 
-      {/* Add User Modal */}
+        {auditError && (
+          <div className="border-b px-5 py-4" style={{ borderColor: 'var(--divider-soft)' }}>
+            <Notice tone="danger">
+              <span className="font-mono-tabular">{auditError}</span>
+            </Notice>
+          </div>
+        )}
+
+        <DataTable
+          caption={translate(lang, 'audit.sectionTitle')}
+          columns={auditColumns}
+          rows={filteredAuditLogs}
+          rowKey={(row) => row.id}
+          loading={auditLoading && auditLogs.length === 0}
+          loadingLabel={translate(lang, 'common.loading')}
+          empty={{ title: translate(lang, 'common.noData') }}
+        />
+      </Panel>
+
       {addModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
-          <form
-            onSubmit={(e) => void handleCreateUser(e)}
-            className="w-full max-w-md overflow-hidden rounded-[18px] border"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
-          >
-            <div
-              className="flex items-center justify-between border-b px-6 py-4"
-              style={{ borderColor: 'var(--divider-soft)' }}
-            >
-              <span className="text-[17px] font-semibold tracking-[-0.02em]">
-                {translate(lang, 'users.addModalTitle')}
-              </span>
-              <button
-                type="button"
-                onClick={closeAddModal}
-                className="apple-pressable rounded-full p-1.5 hover:opacity-80 cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-4 p-6">
-              {addError && (
-                <div
-                  className="rounded-[11px] border px-3.5 py-2.5 text-[13px] font-mono-tabular"
-                  style={{
-                    backgroundColor: 'var(--danger-soft)',
-                    borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
-                    color: 'var(--danger)',
-                  }}
-                >
-                  {addError}
-                </div>
-              )}
-
-              <div>
-                <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'auth.username')}
-                </label>
-                <input
-                  type="text"
-                  autoFocus
-                  value={newUsername}
-                  onChange={(e) => setNewUsername(e.target.value)}
-                  placeholder="noc-operator"
-                  className={inputClass}
-                  style={inputStyle}
-                />
-              </div>
-
-              <div>
-                <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'users.colRole')}
-                </label>
-                <select
-                  value={newRole}
-                  onChange={(e) => setNewRole(e.target.value as Role)}
-                  className={inputClass}
-                  style={inputStyle}
-                >
-                  <option value="admin">admin</option>
-                  <option value="operator">operator</option>
-                  <option value="viewer">viewer</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'auth.password')} (min 8)
-                </label>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  className={inputClass}
-                  style={inputStyle}
-                />
-              </div>
-
-              <div>
-                <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'auth.confirmPassword')}
-                </label>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  value={newConfirmPassword}
-                  onChange={(e) => setNewConfirmPassword(e.target.value)}
-                  className={inputClass}
-                  style={inputStyle}
-                />
-              </div>
-            </div>
-
-            <div
-              className="flex items-center justify-end gap-2.5 border-t px-6 py-4"
-              style={{ borderColor: 'var(--divider-soft)' }}
-            >
-              <button
-                type="button"
-                onClick={closeAddModal}
-                className="apple-pressable rounded-full border px-5 py-2 text-[14px] font-normal hover:opacity-85 cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
+        <Modal
+          size="sm"
+          title={translate(lang, 'users.addModalTitle')}
+          closeLabel={closeLabel}
+          onClose={closeAddModal}
+          footer={
+            <>
+              <Button variant="quiet" onClick={closeAddModal}>
                 {translate(lang, 'common.cancel')}
-              </button>
-              <button
-                type="submit"
-                disabled={addSubmitting}
-                className="apple-pressable rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-              >
+              </Button>
+              <Button type="submit" form="add-user-form" loading={addSubmitting}>
                 {addSubmitting ? translate(lang, 'auth.submitting') : translate(lang, 'users.addUserBtn')}
-              </button>
-            </div>
+              </Button>
+            </>
+          }
+        >
+          <form id="add-user-form" onSubmit={(e) => void handleCreateUser(e)} className="space-y-4">
+            {addError && (
+              <Notice tone="danger">
+                <span className="font-mono-tabular">{addError}</span>
+              </Notice>
+            )}
+            <Field label={translate(lang, 'auth.username')} htmlFor="nu-name">
+              <TextInput id="nu-name" type="text" autoComplete="off" value={newUsername} onChange={(e) => setNewUsername(e.target.value)} placeholder="noc-operator" />
+            </Field>
+            <Field label={translate(lang, 'users.colRole')} htmlFor="nu-role">
+              <Select id="nu-role" value={newRole} onChange={(e) => setNewRole(e.target.value as Role)}>
+                <option value="admin">admin</option>
+                <option value="operator">operator</option>
+                <option value="viewer">viewer</option>
+              </Select>
+            </Field>
+            <Field label={`${translate(lang, 'auth.password')} (min 10)`} htmlFor="nu-pass">
+              <TextInput id="nu-pass" type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+            </Field>
+            <Field label={translate(lang, 'auth.confirmPassword')} htmlFor="nu-pass2">
+              <TextInput id="nu-pass2" type="password" autoComplete="new-password" value={newConfirmPassword} onChange={(e) => setNewConfirmPassword(e.target.value)} />
+            </Field>
           </form>
-        </div>
+        </Modal>
       )}
 
-      {/* Reset Password Modal */}
       {resetTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
-          <form
-            onSubmit={(e) => void handleResetPassword(e)}
-            className="w-full max-w-md overflow-hidden rounded-[18px] border"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
-          >
-            <div
-              className="flex items-center justify-between border-b px-6 py-4"
-              style={{ borderColor: 'var(--divider-soft)' }}
-            >
-              <span className="text-[17px] font-semibold tracking-[-0.02em]">
-                {translate(lang, 'users.resetModalTitle')}: {resetTarget.username}
-              </span>
-              <button
-                type="button"
-                onClick={closeResetModal}
-                className="apple-pressable rounded-full p-1.5 hover:opacity-80 cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-4 p-6">
-              {resetError && (
-                <div
-                  className="rounded-[11px] border px-3.5 py-2.5 text-[13px] font-mono-tabular"
-                  style={{
-                    backgroundColor: 'var(--danger-soft)',
-                    borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
-                    color: 'var(--danger)',
-                  }}
-                >
-                  {resetError}
-                </div>
-              )}
-
-              <div>
-                <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'auth.password')} (min 8)
-                </label>
-                <input
-                  type="password"
-                  autoFocus
-                  autoComplete="new-password"
-                  value={resetPassword}
-                  onChange={(e) => setResetPassword(e.target.value)}
-                  className={inputClass}
-                  style={inputStyle}
-                />
-              </div>
-
-              <div>
-                <label className="mb-1.5 block text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'auth.confirmPassword')}
-                </label>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  value={resetConfirmPassword}
-                  onChange={(e) => setResetConfirmPassword(e.target.value)}
-                  className={inputClass}
-                  style={inputStyle}
-                />
-              </div>
-            </div>
-
-            <div
-              className="flex items-center justify-end gap-2.5 border-t px-6 py-4"
-              style={{ borderColor: 'var(--divider-soft)' }}
-            >
-              <button
-                type="button"
-                onClick={closeResetModal}
-                className="apple-pressable rounded-full border px-5 py-2 text-[14px] font-normal hover:opacity-85 cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
+        <Modal
+          size="sm"
+          title={`${translate(lang, 'users.resetModalTitle')}: ${resetTarget.username}`}
+          closeLabel={closeLabel}
+          onClose={closeResetModal}
+          footer={
+            <>
+              <Button variant="quiet" onClick={closeResetModal}>
                 {translate(lang, 'common.cancel')}
-              </button>
-              <button
-                type="submit"
-                disabled={resetSubmitting}
-                className="apple-pressable rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-              >
+              </Button>
+              <Button type="submit" form="reset-pass-form" loading={resetSubmitting}>
                 {resetSubmitting ? translate(lang, 'auth.submitting') : translate(lang, 'users.resetPassword')}
-              </button>
-            </div>
+              </Button>
+            </>
+          }
+        >
+          <form id="reset-pass-form" onSubmit={(e) => void handleResetPassword(e)} className="space-y-4">
+            {resetError && (
+              <Notice tone="danger">
+                <span className="font-mono-tabular">{resetError}</span>
+              </Notice>
+            )}
+            <Field label={`${translate(lang, 'auth.password')} (min 10)`} htmlFor="rp-pass">
+              <TextInput id="rp-pass" type="password" autoComplete="new-password" value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} />
+            </Field>
+            <Field label={translate(lang, 'auth.confirmPassword')} htmlFor="rp-pass2">
+              <TextInput id="rp-pass2" type="password" autoComplete="new-password" value={resetConfirmPassword} onChange={(e) => setResetConfirmPassword(e.target.value)} />
+            </Field>
           </form>
-        </div>
+        </Modal>
       )}
 
-      {/* Delete User Confirm Modal */}
       {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
-          <div
-            className="w-full max-w-md overflow-hidden rounded-[18px] border"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
-          >
-            <div
-              className="flex items-center justify-between border-b px-6 py-4"
-              style={{ borderColor: 'var(--divider-soft)' }}
-            >
-              <span className="text-[17px] font-semibold tracking-[-0.02em]">
-                {translate(lang, 'users.deleteConfirmTitle')}
-              </span>
-              <button
-                type="button"
-                onClick={() => setDeleteTarget(null)}
-                className="apple-pressable rounded-full p-1.5 hover:opacity-80 cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-4 p-6 text-[14px] leading-[1.47]">
-              <p className="m-0" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'users.deleteConfirmDesc')}{' '}
-                <strong className="font-mono-tabular font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {deleteTarget.username} ({deleteTarget.role})
-                </strong>
-              </p>
-
-              {deleteTarget.id === user.user_id && (
-                <div
-                  className="rounded-[11px] border px-3.5 py-2.5 text-[13px] font-normal"
-                  style={{
-                    backgroundColor: 'var(--warn-soft)',
-                    borderColor: 'color-mix(in srgb, var(--warn) 30%, transparent)',
-                    color: 'var(--warn)',
-                  }}
-                >
-                  {translate(lang, 'users.selfDeleteWarn')}
-                </div>
-              )}
-            </div>
-
-            <div
-              className="flex items-center justify-end gap-2.5 border-t px-6 py-4"
-              style={{ borderColor: 'var(--divider-soft)' }}
-            >
-              <button
-                type="button"
-                onClick={() => setDeleteTarget(null)}
-                className="apple-pressable rounded-full border px-5 py-2 text-[14px] font-normal hover:opacity-85 cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
+        <Modal
+          size="sm"
+          title={translate(lang, 'users.deleteConfirmTitle')}
+          closeLabel={closeLabel}
+          onClose={() => setDeleteTarget(null)}
+          footer={
+            <>
+              <Button variant="quiet" onClick={() => setDeleteTarget(null)}>
                 {translate(lang, 'common.cancel')}
-              </button>
-              <button
-                type="button"
-                disabled={deleteSubmitting}
-                onClick={() => void handleConfirmDelete()}
-                className="apple-pressable rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-                style={{ backgroundColor: 'var(--danger)', color: '#ffffff' }}
-              >
+              </Button>
+              <Button variant="danger" icon={Trash2} loading={deleteSubmitting} onClick={() => void handleConfirmDelete()}>
                 {deleteSubmitting ? translate(lang, 'auth.submitting') : translate(lang, 'common.delete')}
-              </button>
-            </div>
-          </div>
-        </div>
+              </Button>
+            </>
+          }
+        >
+          <p className="m-0 text-body" style={{ color: 'var(--text-secondary)' }}>
+            {translate(lang, 'users.deleteConfirmDesc')} <span className="font-mono-tabular font-semibold" style={{ color: 'var(--text-primary)' }}>{deleteTarget.username}</span>
+          </p>
+          {deleteTarget.id === user.user_id && <Notice tone="warn">{translate(lang, 'users.selfDeleteWarn')}</Notice>}
+        </Modal>
       )}
     </div>
   );

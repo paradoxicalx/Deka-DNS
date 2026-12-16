@@ -712,6 +712,17 @@ const enMessages = {
 
   // Users & Audit Log
   'users.title': 'Users & Cluster Audit Log',
+  'users.pageDesc': 'Who can sign in to this cluster and what each role may do, plus the record of every change made through the control plane. Accounts and the audit log replicate to every node.',
+  'users.rolesNote': 'admin: everything, including users and node removal. operator: policy changes, Sync Now, and raw query logs. viewer: read-only dashboards and aggregates.',
+  'users.statTotal': 'Accounts',
+  'users.statAdmins': 'Administrators',
+  'users.statDisabled': 'Disabled accounts',
+  'audit.statLoaded': 'Audit events loaded',
+  'audit.statLatest': 'Latest event',
+  'audit.statActors': 'Distinct actors',
+  'audit.statShown': 'shown after filters',
+  'audit.expand': 'Show details',
+  'audit.collapse': 'Hide details',
   'users.help':
     'Manage cluster RBAC accounts (replicated via Lamport LWW gossip) and inspect immutable cluster audit logs.',
   'users.sectionTitle': 'Cluster Users & RBAC',
@@ -1523,6 +1534,17 @@ const idMessages = {
 
   // Users & Audit Log
   'users.title': 'Pengguna & Log Audit Cluster',
+  'users.pageDesc': 'Siapa yang boleh masuk ke cluster ini dan apa yang boleh dilakukan tiap peran, ditambah catatan setiap perubahan lewat control plane. Akun dan log audit direplikasi ke semua node.',
+  'users.rolesNote': 'admin: semuanya, termasuk pengguna dan penghapusan node. operator: ubah policy, Sync Now, dan log query mentah. viewer: dashboard dan agregat, hanya baca.',
+  'users.statTotal': 'Akun',
+  'users.statAdmins': 'Administrator',
+  'users.statDisabled': 'Akun nonaktif',
+  'audit.statLoaded': 'Event audit termuat',
+  'audit.statLatest': 'Event terbaru',
+  'audit.statActors': 'Aktor berbeda',
+  'audit.statShown': 'tampil setelah filter',
+  'audit.expand': 'Lihat detail',
+  'audit.collapse': 'Tutup detail',
   'users.help':
     'Kelola akun RBAC cluster (direplikasi via gossip Lamport LWW) dan periksa log audit cluster yang permanen.',
   'users.sectionTitle': 'Pengguna & RBAC Cluster',

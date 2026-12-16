@@ -217,6 +217,9 @@ export function AccessedDomains({
   onNavigate,
   onRefreshCluster,
 }: AccessedDomainsProps) {
+  // Per-query rows carry subscriber IPs, so the server serves them (and the live stream) to
+  // operators and admins only. Viewers keep the aggregated views.
+  const canViewRaw = user.role !== 'viewer';
   const [scopeNode, setScopeNode] = useState<string>('cluster');
   const [range, setRange] = useState<RangePreset>('1h');
   const [tab, setTab] = useState<ExplorerTab>('grouped');
@@ -313,8 +316,9 @@ export function AccessedDomains({
               offset: domainsOffset,
             });
 
-      const qPromise =
-        scopeNode === 'cluster'
+      const qPromise = !canViewRaw
+        ? null
+        : scopeNode === 'cluster'
           ? api.clusterTelemetryQueries({
               from,
               to,
@@ -358,10 +362,15 @@ export function AccessedDomains({
         for (const u of domRes.unreachable) unreachableMap.set(u.node_id, u);
       }
 
-      setQueries(qRes.queries);
-      setQueriesTotal(qRes.total);
-      if ('unreachable' in qRes && Array.isArray(qRes.unreachable)) {
-        for (const u of qRes.unreachable) unreachableMap.set(u.node_id, u);
+      if (qRes) {
+        setQueries(qRes.queries);
+        setQueriesTotal(qRes.total);
+        if ('unreachable' in qRes && Array.isArray(qRes.unreachable)) {
+          for (const u of qRes.unreachable) unreachableMap.set(u.node_id, u);
+        }
+      } else {
+        setQueries([]);
+        setQueriesTotal(0);
       }
 
       setUnreachable(Array.from(unreachableMap.values()));
@@ -372,6 +381,7 @@ export function AccessedDomains({
     }
   }, [
     appliedFilters,
+    canViewRaw,
     customFrom,
     customTo,
     domainsOffset,
@@ -584,7 +594,7 @@ export function AccessedDomains({
     setAppliedFilters(next);
     setDomainsOffset(0);
     setQueriesOffset(0);
-    if (range === 'realtime') {
+    if (range === 'realtime' || !canViewRaw) {
       return;
     }
     setTab('raw');
@@ -782,7 +792,9 @@ export function AccessedDomains({
               ['30d', 'explorer.range30d'],
               ['custom', 'explorer.rangeCustom'],
             ] as const
-          ).map(([key, labelKey]) => {
+          )
+            .filter(([key]) => canViewRaw || key !== 'realtime')
+            .map(([key, labelKey]) => {
             const active = range === key;
             return (
               <button
@@ -1356,7 +1368,9 @@ export function AccessedDomains({
               ['raw', 'explorer.tabRaw'],
               ['live', 'explorer.tabLive'],
             ] as const
-          ).map(([tKey, labelKey]) => {
+          )
+            .filter(([tKey]) => canViewRaw || tKey === 'grouped')
+            .map(([tKey, labelKey]) => {
             const active = tab === tKey;
             return (
               <button

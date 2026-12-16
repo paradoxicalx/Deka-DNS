@@ -1,15 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Network,
-  Plus,
-  RefreshCw,
-  Save,
-  ShieldCheck,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang, type RouteId } from '../lib/i18n';
 import {
@@ -34,6 +24,14 @@ import type {
 import { HelpTip } from '../components/HelpTip';
 import { PendingSyncNotice } from '../components/PendingSyncNotice';
 import { StatusBadge } from '../components/StatusBadge';
+import { Button } from '../components/ui/Button';
+import { DataTable, type Column } from '../components/ui/DataTable';
+import { Field, Select, TextInput } from '../components/ui/Field';
+import { IconButton } from '../components/ui/IconButton';
+import { Notice } from '../components/ui/Notice';
+import { PageHeader } from '../components/ui/PageHeader';
+import { Panel } from '../components/ui/Panel';
+import { StatStrip } from '../components/ui/StatStrip';
 
 type ActionKind = 'block_page_redirect' | 'nx_domain' | 'no_data' | 'cname';
 
@@ -326,85 +324,136 @@ export function ClientSubnets({
     await savePolicy('rrl', payload);
   };
 
-  const inputClass =
-    'w-full rounded-[11px] border px-3.5 py-2 text-[14px] font-mono-tabular outline-none transition-colors';
-  const inputStyle = {
-    backgroundColor: 'var(--bg-inset)',
-    borderColor: 'var(--border)',
-    color: 'var(--text-primary)',
-  };
+  const recursionAllowed = subnets.filter((sn) => sn.allow_recursion).length;
+  const filteringActive = subnets.filter((sn) => sn.filtering_enabled).length;
+  const subnetMeta = policyMeta('subnet_policies');
+
+  const checkbox = (label: string, checked: boolean, onChange: (v: boolean) => void, disabled = false) => (
+    <label className="inline-flex cursor-pointer items-center gap-2.5 text-body">
+      <input
+        type="checkbox"
+        disabled={disabled}
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
+      />
+      <span>{label}</span>
+    </label>
+  );
+
+  const subnetColumns: Column<SubnetPolicySpec>[] = [
+    { key: 'cidr', header: translate(lang, 'subnets.colCidr'), mono: true, render: (sn) => <span className="font-semibold">{sn.cidr}</span> },
+    {
+      key: 'group',
+      header: translate(lang, 'subnets.colGroup'),
+      render: (sn) => (
+        <div>
+          <div>{sn.group_name}</div>
+          <div className="font-mono-tabular text-caption" style={{ color: 'var(--text-muted)' }}>
+            #{sn.policy_profile}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'recursion',
+      header: translate(lang, 'subnets.colRecursion'),
+      render: (sn) => (
+        <StatusBadge variant={sn.allow_recursion ? 'ok' : 'danger'} dot>
+          {translate(lang, sn.allow_recursion ? 'subnets.allowed' : 'subnets.refused')}
+        </StatusBadge>
+      ),
+    },
+    {
+      key: 'filtering',
+      header: translate(lang, 'subnets.colFiltering'),
+      render: (sn) => (
+        <StatusBadge variant={sn.filtering_enabled ? 'info' : 'warn'}>
+          {translate(lang, sn.filtering_enabled ? 'subnets.active' : 'subnets.bypassed')}
+        </StatusBadge>
+      ),
+    },
+    {
+      key: 'action',
+      header: translate(lang, 'subnets.colAction'),
+      render: (sn) => (
+        <div>
+          <div className="font-mono-tabular text-label">{formatBlockAction(sn.block_action, 'block_page_redirect')}</div>
+          {(sn.block_ipv4 || sn.block_ipv6) && (
+            <div className="font-mono-tabular text-caption" style={{ color: 'var(--text-muted)' }}>
+              {[sn.block_ipv4, sn.block_ipv6].filter(Boolean).join(' / ')}
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'whitelist',
+      header: translate(lang, 'subnets.colWhitelist'),
+      align: 'right',
+      render: (sn) => (sn.whitelist_domains?.length ? `${sn.whitelist_domains.length} domain(s)` : '-'),
+    },
+    ...(canMutate
+      ? [
+          {
+            key: 'actions',
+            header: translate(lang, 'common.actions'),
+            align: 'right' as const,
+            render: (sn: SubnetPolicySpec) => {
+              const idx = subnets.indexOf(sn);
+              return (
+                <div className="inline-flex items-center gap-2">
+                  <Button variant="quiet" size="sm" onClick={() => handleEditSubnet(idx)}>
+                    {translate(lang, 'subnets.editBtn')}
+                  </Button>
+                  <IconButton
+                    icon={Trash2}
+                    label={`${translate(lang, 'common.delete')} ${sn.cidr}`}
+                    onClick={() => {
+                      if (editingIndex === idx) {
+                        resetForm();
+                      } else if (editingIndex !== null && idx < editingIndex) {
+                        setEditingIndex(editingIndex - 1);
+                      }
+                      setSubnets((prev) => prev.filter((_, i) => i !== idx));
+                    }}
+                  />
+                </div>
+              );
+            },
+          },
+        ]
+      : []),
+  ];
+
+  const rrlFields: Array<{ id: string; label: string; value: string; set: (v: string) => void; min: number; max?: number }> = [
+    { id: 'rrl-ip', label: translate(lang, 'subnets.rrlPerIpQps'), value: rrlPerIpText, set: setRrlPerIpText, min: 0 },
+    { id: 'rrl-prefix', label: translate(lang, 'subnets.rrlPerPrefixQps'), value: rrlPerPrefixText, set: setRrlPerPrefixText, min: 0 },
+    { id: 'rrl-burst', label: translate(lang, 'subnets.rrlBurst'), value: rrlBurstText, set: setRrlBurstText, min: 0 },
+    { id: 'rrl-slip', label: translate(lang, 'subnets.rrlSlipRatio'), value: rrlSlipText, set: setRrlSlipText, min: 0 },
+    { id: 'rrl-v4', label: translate(lang, 'subnets.rrlV4Prefix'), value: rrlV4PrefixText, set: setRrlV4PrefixText, min: 1, max: 32 },
+    { id: 'rrl-v6', label: translate(lang, 'subnets.rrlV6Prefix'), value: rrlV6PrefixText, set: setRrlV6PrefixText, min: 1, max: 128 },
+  ];
 
   return (
-    <div className="space-y-6">
-      {/* Editorial Header on Canvas */}
-      <header className="flex flex-wrap items-end justify-between gap-4 pt-1">
-        <div className="min-w-0 space-y-1.5">
-          <div className="flex items-center gap-2.5">
-            <Network className="h-5 w-5 shrink-0" style={{ color: 'var(--accent)' }} />
-            <h1 className="font-display m-0 text-[28px] sm:text-[34px] font-semibold tracking-[-0.022em] leading-[1.12]">
-              {translate(lang, 'subnets.title')}
-            </h1>
-            <HelpTip lang={lang} text={translate(lang, 'subnets.helpZeroOpenResolver')} />
-          </div>
-          <p className="m-0 max-w-2xl text-[14px] leading-[1.47]" style={{ color: 'var(--text-muted)' }}>
-            {lang === 'id'
-              ? 'Daftar ACL subnet PPPoE, kebijakan filtering per-prefix, dan proteksi ingress RRL.'
-              : 'PPPoE & client subnet ACL rules, per-prefix filtering policies, and ingress RRL protection.'}
-          </p>
-        </div>
+    <div className="space-y-5">
+      <PageHeader
+        description={translate(lang, 'subnets.pageDesc')}
+        actions={
+          <>
+            {!canMutate && <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>}
+            <Button variant="secondary" icon={RefreshCw} loading={loading} onClick={() => void loadPolicies()}>
+              {translate(lang, 'shell.refresh')}
+            </Button>
+          </>
+        }
+      />
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {!canMutate && (
-            <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>
-          )}
-          <button
-            type="button"
-            onClick={() => void loadPolicies()}
-            className="apple-pressable inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[14px] font-normal hover:opacity-85 cursor-pointer"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} style={{ color: 'var(--accent)' }} />
-            <span>{translate(lang, 'shell.refresh')}</span>
-          </button>
-        </div>
-      </header>
+      <Notice tone="info" title={translate(lang, 'subnets.securityNoticeTitle')}>
+        {translate(lang, 'subnets.securityNoticeDesc')}
+      </Notice>
 
-      {/* Zero Open Resolver Security Notice */}
-      <div
-        className="flex items-start gap-3 rounded-[18px] border px-6 py-4 text-[14px]"
-        style={{
-          backgroundColor: 'var(--info-soft)',
-          borderColor: 'color-mix(in srgb, var(--info) 28%, transparent)',
-          color: 'var(--text-primary)',
-        }}
-      >
-        <ShieldCheck className="h-5 w-5 shrink-0 mt-0.5" style={{ color: 'var(--info)' }} />
-        <div className="space-y-0.5">
-          <div className="font-semibold tracking-[-0.015em]" style={{ color: 'var(--info)' }}>
-            {translate(lang, 'subnets.securityNoticeTitle')}
-          </div>
-          <div className="text-[13px] leading-[1.47]" style={{ color: 'var(--text-secondary)' }}>
-            {translate(lang, 'subnets.securityNoticeDesc')}
-          </div>
-        </div>
-      </div>
-
-      {!canMutate && (
-        <div
-          className="rounded-[18px] border px-6 py-4 text-[14px]"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border)',
-            color: 'var(--text-secondary)',
-          }}
-        >
-          {translate(lang, 'policy.viewerBanner')}
-        </div>
-      )}
+      {!canMutate && <Notice tone="info">{translate(lang, 'policy.viewerBanner')}</Notice>}
 
       <PendingSyncNotice
         lang={lang}
@@ -418,515 +467,177 @@ export function ClientSubnets({
       />
 
       {loadError && (
-        <div
-          className="flex items-center gap-2.5 rounded-[18px] border px-6 py-4 text-[14px] font-mono-tabular"
-          style={{
-            backgroundColor: 'var(--danger-soft)',
-            borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
-            color: 'var(--danger)',
-          }}
-        >
-          <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span>{loadError}</span>
-        </div>
+        <Notice tone="danger">
+          <span className="font-mono-tabular">{loadError}</span>
+        </Notice>
       )}
 
       {feedback && (
-        <div
-          className="flex items-center justify-between gap-3 rounded-[18px] border px-6 py-4 text-[14px] font-mono-tabular"
-          style={{
-            backgroundColor: feedback.kind === 'ok' ? 'var(--ok-soft)' : 'var(--danger-soft)',
-            borderColor:
-              feedback.kind === 'ok'
-                ? 'color-mix(in srgb, var(--ok) 30%, transparent)'
-                : 'color-mix(in srgb, var(--danger) 30%, transparent)',
-            color: feedback.kind === 'ok' ? 'var(--ok)' : 'var(--danger)',
-          }}
+        <Notice
+          tone={feedback.kind === 'ok' ? 'ok' : 'danger'}
+          onDismiss={() => setFeedback(null)}
+          dismissLabel={translate(lang, 'common.close')}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            {feedback.kind === 'ok' ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-            ) : (
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-            )}
-            <span className="break-words">{feedback.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="apple-pressable shrink-0 rounded-full p-1 cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+          <span className="font-mono-tabular">{feedback.text}</span>
+        </Notice>
       )}
 
-      {/* Subnet ACL Card */}
-      <div
-        className="overflow-hidden rounded-[18px] border"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-      >
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
-          style={{ borderColor: 'var(--divider-soft)' }}
-        >
-          <div className="flex items-center gap-2.5">
-            <span className="text-[17px] font-semibold tracking-[-0.02em]">
-              {translate(lang, 'subnets.listTitle')} ({subnets.length})
-            </span>
-            {policyMeta('subnet_policies') && (
-              <span className="font-mono-tabular text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                v{policyMeta('subnet_policies')?.version}
-              </span>
-            )}
-          </div>
-          {canMutate && (
-            <button
-              type="button"
+      <StatStrip
+        items={[
+          {
+            label: translate(lang, 'subnets.statEntries'),
+            value: subnets.length.toLocaleString(),
+            tone: subnets.length === 0 ? 'warn' : 'default',
+            sub: subnetMeta ? `subnet_policies v${subnetMeta.version}` : 'subnet_policies',
+          },
+          {
+            label: translate(lang, 'subnets.statRecursion'),
+            value: recursionAllowed.toLocaleString(),
+            unit: `/ ${subnets.length.toLocaleString()}`,
+            sub: `${subnets.length - recursionAllowed} ${translate(lang, 'subnets.refused').toLowerCase()}`,
+          },
+          {
+            label: translate(lang, 'subnets.statFiltering'),
+            value: filteringActive.toLocaleString(),
+            unit: `/ ${subnets.length.toLocaleString()}`,
+            tone: filteringActive < subnets.length ? 'warn' : 'default',
+            sub: `${subnets.length - filteringActive} ${translate(lang, 'subnets.bypassed').toLowerCase()}`,
+          },
+        ]}
+      />
+
+      <Panel
+        flush
+        title={`${translate(lang, 'subnets.listTitle')} (${subnets.length})`}
+        actions={
+          canMutate ? (
+            <Button
+              size="sm"
+              icon={Save}
+              loading={savingKey === 'subnet_policies'}
               disabled={savingKey !== null}
               onClick={() => void savePolicy('subnet_policies', subnets)}
-              className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-              style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
             >
-              <Save className="h-4 w-4" />
-              <span>
-                {savingKey === 'subnet_policies'
-                  ? translate(lang, 'policy.saving')
-                  : translate(lang, 'policy.saveMarksPending')}
-              </span>
-            </button>
-          )}
-        </div>
-
-        <div className="p-6 space-y-6">
-          {canMutate && (
-            <form
-              onSubmit={handleSaveSubnetItem}
-              className="rounded-[18px] border p-5 space-y-4"
-              style={{ backgroundColor: 'var(--bg-surface-2)', borderColor: 'var(--divider-soft)' }}
-            >
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                <div>
-                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'subnets.cidr')}
-                  </label>
-                  <input
-                    type="text"
-                    value={cidr}
-                    onChange={(e) => setCidr(e.target.value)}
-                    placeholder="10.10.0.0/16"
-                    className={inputClass}
-                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'subnets.groupName')}
-                  </label>
-                  <input
-                    type="text"
-                    value={groupName}
-                    onChange={(e) => setGroupName(e.target.value)}
-                    placeholder="PPPoE-Residential"
-                    className={inputClass}
-                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'subnets.policyProfile')}
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={65535}
-                    value={policyProfile}
-                    onChange={(e) => setPolicyProfile(e.target.value)}
-                    className={inputClass}
-                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                  />
-                </div>
-                <div className="flex flex-col justify-end gap-2 pb-1">
-                  <label className="inline-flex items-center gap-2.5 text-[14px] font-normal cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={allowRecursion}
-                      onChange={(e) => setAllowRecursion(e.target.checked)}
-                      className="h-4 w-4 accent-[#0066cc] cursor-pointer"
-                    />
-                    <span>{translate(lang, 'subnets.allowRecursion')}</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2.5 text-[14px] font-normal cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={filteringEnabled}
-                      onChange={(e) => setFilteringEnabled(e.target.checked)}
-                      className="h-4 w-4 accent-[#0066cc] cursor-pointer"
-                    />
-                    <span>{translate(lang, 'subnets.filteringEnabled')}</span>
-                  </label>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                <div>
-                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'subnets.blockAction')}
-                  </label>
-                  <select
-                    value={blockKind}
-                    onChange={(e) => setBlockKind(e.target.value as ActionKind)}
-                    className={inputClass}
-                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                  >
-                    <option value="block_page_redirect">block_page_redirect</option>
-                    <option value="nx_domain">nx_domain</option>
-                    <option value="no_data">no_data</option>
-                    <option value="cname">cname</option>
-                  </select>
-                </div>
-
-                {blockKind === 'cname' && (
-                  <div>
-                    <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                      {translate(lang, 'komdigi.cnameTarget')}
-                    </label>
-                    <input
-                      type="text"
-                      value={blockCname}
-                      onChange={(e) => setBlockCname(e.target.value)}
-                      placeholder="safe.isp.net.id"
-                      className={inputClass}
-                      style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                    />
-                  </div>
-                )}
-
-                <div>
-                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'subnets.blockIpv4')}
-                  </label>
-                  <input
-                    type="text"
-                    value={blockIpv4}
-                    onChange={(e) => setBlockIpv4(e.target.value)}
-                    placeholder="103.180.196.10"
-                    className={inputClass}
-                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                  />
-                </div>
-
-                <div>
-                  <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    {translate(lang, 'subnets.blockIpv6')}
-                  </label>
-                  <input
-                    type="text"
-                    value={blockIpv6}
-                    onChange={(e) => setBlockIpv6(e.target.value)}
-                    placeholder="(blank = AAAA/HTTPS NODATA)"
-                    className={inputClass}
-                    style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  {translate(lang, 'subnets.whitelistDomains')}
-                </label>
-                <input
-                  type="text"
-                  value={whitelistText}
-                  onChange={(e) => setWhitelistText(e.target.value)}
-                  placeholder="portal.isp.net.id, *.billing.local"
-                  className={inputClass}
-                  style={{ ...inputStyle, backgroundColor: 'var(--bg-surface)' }}
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2.5 pt-1">
-                {editingIndex !== null && (
-                  <button
-                    type="button"
-                    onClick={resetForm}
-                    className="apple-pressable rounded-[11px] border px-3.5 py-2 text-[14px] font-normal cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--divider-soft)',
-                      color: 'var(--text-secondary)',
-                    }}
-                  >
-                    {translate(lang, 'common.cancel')}
-                  </button>
-                )}
-                <button
-                  type="submit"
-                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-5 py-2 text-[14px] font-normal cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--bg-surface)',
-                    borderColor: 'var(--accent)',
-                    color: 'var(--accent)',
-                  }}
-                >
-                  <Plus className="h-4 w-4" />
-                  <span>
-                    {editingIndex !== null ? translate(lang, 'common.save') : translate(lang, 'subnets.addBtn')}
-                  </span>
-                </button>
-              </div>
-            </form>
-          )}
-
-          <div
-            className="overflow-x-auto rounded-[18px] border"
-            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
-          >
-            <table className="w-full border-collapse text-left text-[13px]">
-              <thead>
-                <tr
-                  className="border-b text-[11.5px] uppercase tracking-[0.04em]"
-                  style={{
-                    backgroundColor: 'var(--bg-surface-2)',
-                    borderColor: 'var(--divider-soft)',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  <th className="px-4 py-3 font-semibold">{translate(lang, 'subnets.colCidr')}</th>
-                  <th className="px-4 py-3 font-semibold">{translate(lang, 'subnets.colGroup')}</th>
-                  <th className="px-4 py-3 font-semibold">{translate(lang, 'subnets.colRecursion')}</th>
-                  <th className="px-4 py-3 font-semibold">{translate(lang, 'subnets.colFiltering')}</th>
-                  <th className="px-4 py-3 font-semibold">{translate(lang, 'subnets.colAction')}</th>
-                  <th className="px-4 py-3 font-semibold">{translate(lang, 'subnets.colRedirectIp')}</th>
-                  <th className="px-4 py-3 font-semibold">{translate(lang, 'subnets.colWhitelist')}</th>
-                  {canMutate && (
-                    <th className="px-4 py-3 text-right font-semibold">{translate(lang, 'common.actions')}</th>
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y font-mono-tabular" style={{ borderColor: 'var(--divider-soft)' }}>
-                {subnets.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={canMutate ? 8 : 7}
-                      className="px-4 py-8 text-center text-[14px]"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      {translate(lang, 'common.noData')}
-                    </td>
-                  </tr>
-                ) : (
-                  subnets.map((s, idx) => (
-                    <tr key={s.cidr} style={{ borderColor: 'var(--divider-soft)' }}>
-                      <td className="px-4 py-3 font-semibold">{s.cidr}</td>
-                      <td className="px-4 py-3">
-                        {s.group_name}{' '}
-                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          #{s.policy_profile}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">
-                        <StatusBadge variant={s.allow_recursion ? 'ok' : 'danger'} dot>
-                          {translate(lang, s.allow_recursion ? 'subnets.allowed' : 'subnets.refused')}
-                        </StatusBadge>
-                      </td>
-                      <td className="px-4 py-3">
-                        <StatusBadge variant={s.filtering_enabled ? 'info' : 'neutral'}>
-                          {translate(lang, s.filtering_enabled ? 'subnets.active' : 'subnets.bypassed')}
-                        </StatusBadge>
-                      </td>
-                      <td className="px-4 py-3">{formatBlockAction(s.block_action, 'block_page_redirect')}</td>
-                      <td className="px-4 py-3 text-[12px]">
-                        {s.block_ipv4 || s.block_ipv6
-                          ? [s.block_ipv4, s.block_ipv6].filter(Boolean).join(' / ')
-                          : '-'}
-                      </td>
-                      <td className="px-4 py-3 text-[12px]">
-                        {s.whitelist_domains?.length ? `${s.whitelist_domains.length} domain(s)` : '-'}
-                      </td>
-                      {canMutate && (
-                        <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => handleEditSubnet(idx)}
-                            className="apple-pressable rounded-full border px-3 py-1 text-[12px] font-normal cursor-pointer"
-                            style={{
-                              backgroundColor: 'var(--bg-surface)',
-                              borderColor: 'var(--accent)',
-                              color: 'var(--accent)',
-                            }}
-                          >
-                            {translate(lang, 'subnets.editBtn')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (editingIndex === idx) {
-                                resetForm();
-                              } else if (editingIndex !== null && idx < editingIndex) {
-                                setEditingIndex(editingIndex - 1);
-                              }
-                              setSubnets((prev) => prev.filter((_, i) => i !== idx));
-                            }}
-                            className="apple-pressable rounded-[11px] border px-2.5 py-1.5 text-[12px] cursor-pointer"
-                            style={{
-                              backgroundColor: 'var(--bg-surface-2)',
-                              borderColor: 'var(--divider-soft)',
-                              color: 'var(--danger)',
-                            }}
-                          >
-                            <Trash2 className="h-3.5 w-3.5 inline" />
-                          </button>
-                        </td>
-                      )}
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-
-      {/* Ingress RRL Policy Card */}
-      <form
-        onSubmit={(e) => void handleSaveRrl(e)}
-        className="overflow-hidden rounded-[18px] border"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+              {savingKey === 'subnet_policies' ? translate(lang, 'policy.saving') : translate(lang, 'policy.saveMarksPending')}
+            </Button>
+          ) : undefined
+        }
       >
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-4"
-          style={{ borderColor: 'var(--divider-soft)' }}
+        {canMutate && (
+          <form onSubmit={handleSaveSubnetItem} className="space-y-4 border-b px-5 py-4" style={{ borderColor: 'var(--divider-soft)' }}>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+              <Field label={translate(lang, 'subnets.cidr')} htmlFor="sn-cidr">
+                <TextInput id="sn-cidr" type="text" value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder="10.10.0.0/16" />
+              </Field>
+              <Field label={translate(lang, 'subnets.groupName')} htmlFor="sn-group">
+                <TextInput id="sn-group" type="text" value={groupName} onChange={(e) => setGroupName(e.target.value)} placeholder="PPPoE-Residential" />
+              </Field>
+              <Field label={translate(lang, 'subnets.policyProfile')} htmlFor="sn-profile">
+                <TextInput
+                  id="sn-profile"
+                  type="number"
+                  min={0}
+                  max={65535}
+                  value={policyProfile}
+                  onChange={(e) => setPolicyProfile(e.target.value)}
+                />
+              </Field>
+              <div className="flex flex-col justify-end gap-2 pb-1.5">
+                {checkbox(translate(lang, 'subnets.allowRecursion'), allowRecursion, setAllowRecursion)}
+                {checkbox(translate(lang, 'subnets.filteringEnabled'), filteringEnabled, setFilteringEnabled)}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+              <Field label={translate(lang, 'subnets.blockAction')} htmlFor="sn-kind">
+                <Select id="sn-kind" value={blockKind} onChange={(e) => setBlockKind(e.target.value as ActionKind)}>
+                  <option value="block_page_redirect">block_page_redirect</option>
+                  <option value="nx_domain">nx_domain</option>
+                  <option value="no_data">no_data</option>
+                  <option value="cname">cname</option>
+                </Select>
+              </Field>
+              {blockKind === 'cname' && (
+                <Field label={translate(lang, 'komdigi.cnameTarget')} htmlFor="sn-cname">
+                  <TextInput id="sn-cname" type="text" value={blockCname} onChange={(e) => setBlockCname(e.target.value)} placeholder="safe.isp.net.id" />
+                </Field>
+              )}
+              <Field label={translate(lang, 'subnets.blockIpv4')} htmlFor="sn-v4">
+                <TextInput id="sn-v4" type="text" value={blockIpv4} onChange={(e) => setBlockIpv4(e.target.value)} placeholder="103.180.196.10" />
+              </Field>
+              <Field label={translate(lang, 'subnets.blockIpv6')} htmlFor="sn-v6">
+                <TextInput id="sn-v6" type="text" value={blockIpv6} onChange={(e) => setBlockIpv6(e.target.value)} placeholder="(blank = AAAA/HTTPS NODATA)" />
+              </Field>
+            </div>
+
+            <Field label={translate(lang, 'subnets.whitelistDomains')} htmlFor="sn-whitelist">
+              <TextInput
+                id="sn-whitelist"
+                type="text"
+                value={whitelistText}
+                onChange={(e) => setWhitelistText(e.target.value)}
+                placeholder="portal.isp.net.id, *.billing.local"
+              />
+            </Field>
+
+            <div className="flex items-center justify-end gap-2.5">
+              {editingIndex !== null && (
+                <Button variant="quiet" onClick={resetForm}>
+                  {translate(lang, 'common.cancel')}
+                </Button>
+              )}
+              <Button type="submit" variant="secondary" icon={Plus}>
+                {editingIndex !== null ? translate(lang, 'common.save') : translate(lang, 'subnets.addBtn')}
+              </Button>
+            </div>
+          </form>
+        )}
+
+        <DataTable
+          caption={translate(lang, 'subnets.listTitle')}
+          columns={subnetColumns}
+          rows={subnets}
+          rowKey={(sn) => sn.cidr}
+          loading={loading}
+          loadingLabel={translate(lang, 'common.loading')}
+          empty={{ title: translate(lang, 'subnets.emptyList'), hint: translate(lang, 'subnets.emptyListHint') }}
+        />
+      </Panel>
+
+      <form id="rrl-form" onSubmit={(e) => void handleSaveRrl(e)}>
+        <Panel
+          title={translate(lang, 'subnets.rrlTitle')}
+          description={policyMeta('rrl') ? <span className="font-mono-tabular">rrl v{policyMeta('rrl')?.version}</span> : undefined}
+          actions={
+            <>
+              <HelpTip lang={lang} text={translate(lang, 'subnets.rrlHelp')} align="right" />
+              {canMutate && (
+                <Button type="submit" size="sm" icon={Save} loading={savingKey === 'rrl'} disabled={savingKey !== null}>
+                  {savingKey === 'rrl' ? translate(lang, 'policy.saving') : translate(lang, 'policy.saveMarksPending')}
+                </Button>
+              )}
+            </>
+          }
         >
-          <div className="flex items-center gap-2.5">
-            <span className="text-[17px] font-semibold tracking-[-0.02em]">
-              {translate(lang, 'subnets.rrlTitle')}
-            </span>
-            <HelpTip lang={lang} text={translate(lang, 'subnets.rrlHelp')} />
-            {policyMeta('rrl') && (
-              <span className="font-mono-tabular text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                v{policyMeta('rrl')?.version}
-              </span>
-            )}
-          </div>
-          {canMutate && (
-            <button
-              type="submit"
-              disabled={savingKey !== null}
-              className="apple-pressable inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
-              style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-            >
-              <Save className="h-4 w-4" />
-              <span>
-                {savingKey === 'rrl'
-                  ? translate(lang, 'policy.saving')
-                  : translate(lang, 'policy.saveMarksPending')}
-              </span>
-            </button>
-          )}
-        </div>
-
-        <div className="p-6 space-y-6">
-          <label className="inline-flex items-center gap-2.5 text-[14px] font-normal cursor-pointer">
-            <input
-              type="checkbox"
-              disabled={!canMutate}
-              checked={rrlEnabled}
-              onChange={(e) => setRrlEnabled(e.target.checked)}
-              className="h-4 w-4 accent-[#0066cc] cursor-pointer"
-            />
-            <span>{translate(lang, 'subnets.rrlEnabled')}</span>
-          </label>
-
-          <div className="grid grid-cols-2 md:grid-cols-6 gap-4">
-            <div>
-              <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'subnets.rrlPerIpQps')}
-              </label>
-              <input
-                type="number"
-                min={0}
-                disabled={!canMutate}
-                value={rrlPerIpText}
-                onChange={(e) => setRrlPerIpText(e.target.value)}
-                className={inputClass}
-                style={inputStyle}
-              />
-            </div>
-            <div>
-              <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'subnets.rrlPerPrefixQps')}
-              </label>
-              <input
-                type="number"
-                min={0}
-                disabled={!canMutate}
-                value={rrlPerPrefixText}
-                onChange={(e) => setRrlPerPrefixText(e.target.value)}
-                className={inputClass}
-                style={inputStyle}
-              />
-            </div>
-            <div>
-              <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'subnets.rrlBurst')}
-              </label>
-              <input
-                type="number"
-                min={0}
-                disabled={!canMutate}
-                value={rrlBurstText}
-                onChange={(e) => setRrlBurstText(e.target.value)}
-                className={inputClass}
-                style={inputStyle}
-              />
-            </div>
-            <div>
-              <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'subnets.rrlSlipRatio')}
-              </label>
-              <input
-                type="number"
-                min={0}
-                disabled={!canMutate}
-                value={rrlSlipText}
-                onChange={(e) => setRrlSlipText(e.target.value)}
-                className={inputClass}
-                style={inputStyle}
-              />
-            </div>
-            <div>
-              <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'subnets.rrlV4Prefix')}
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={32}
-                disabled={!canMutate}
-                value={rrlV4PrefixText}
-                onChange={(e) => setRrlV4PrefixText(e.target.value)}
-                className={inputClass}
-                style={inputStyle}
-              />
-            </div>
-            <div>
-              <label className="block mb-1.5 text-[13px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                {translate(lang, 'subnets.rrlV6Prefix')}
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={128}
-                disabled={!canMutate}
-                value={rrlV6PrefixText}
-                onChange={(e) => setRrlV6PrefixText(e.target.value)}
-                className={inputClass}
-                style={inputStyle}
-              />
+          <div className="space-y-5">
+            {checkbox(translate(lang, 'subnets.rrlEnabled'), rrlEnabled, setRrlEnabled, !canMutate)}
+            <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
+              {rrlFields.map((f) => (
+                <Field key={f.id} label={f.label} htmlFor={f.id}>
+                  <TextInput
+                    id={f.id}
+                    type="number"
+                    min={f.min}
+                    max={f.max}
+                    disabled={!canMutate}
+                    value={f.value}
+                    onChange={(e) => f.set(e.target.value)}
+                  />
+                </Field>
+              ))}
             </div>
           </div>
-        </div>
+        </Panel>
       </form>
     </div>
   );

@@ -464,6 +464,12 @@ const enMessages = {
 
   // Client Subnets (PPPoE) & RRL
   'subnets.title': 'Client Subnets (PPPoE) & RRL',
+  'subnets.pageDesc': 'Which client networks may use this resolver, and how each one is filtered. Anything not listed here is refused, except public reverse DNS. Ingress rate limiting protects the edge from floods and reflection.',
+  'subnets.statEntries': 'Subnet ACL entries',
+  'subnets.statRecursion': 'Recursion allowed',
+  'subnets.statFiltering': 'Filtering active',
+  'subnets.emptyList': 'No client subnets yet',
+  'subnets.emptyListHint': 'Until a subnet is listed and the policy is synced, every recursive query is answered REFUSED.',
   'subnets.securityNoticeTitle': 'Zero Open Resolver Guarantee',
   'subnets.securityNoticeDesc':
     'Any source IP that does not match an allow_recursion=true CIDR ALWAYS receives REFUSED for recursive queries. Only configured Public Authoritative Reverse DNS zones answer any source IP (AA=1).',
@@ -1257,6 +1263,12 @@ const idMessages = {
 
   // Client Subnets (PPPoE) & RRL
   'subnets.title': 'Client Subnets (PPPoE) & RRL',
+  'subnets.pageDesc': 'Jaringan klien mana yang boleh memakai resolver ini, dan bagaimana tiap jaringan difilter. Yang tidak terdaftar di sini ditolak, kecuali reverse DNS publik. Rate limiting ingress melindungi edge dari banjir query dan serangan refleksi.',
+  'subnets.statEntries': 'Entri ACL subnet',
+  'subnets.statRecursion': 'Rekursi diizinkan',
+  'subnets.statFiltering': 'Filtering aktif',
+  'subnets.emptyList': 'Belum ada subnet klien',
+  'subnets.emptyListHint': 'Selama belum ada subnet terdaftar dan policy disinkronkan, semua query rekursif dijawab REFUSED.',
   'subnets.securityNoticeTitle': 'Jaminan Zero Open Resolver',
   'subnets.securityNoticeDesc':
     'Setiap IP sumber yang tidak cocok dengan CIDR allow_recursion=true SELALU menerima REFUSED untuk query rekursif. Hanya zone Public Authoritative Reverse DNS yang melayani IP mana pun (AA=1).',

@@ -34,6 +34,10 @@ const enMessages = {
   'shell.collapseSidebar': 'Collapse Sidebar',
   'shell.expandSidebar': 'Expand Sidebar',
   'shell.helpToggle': 'What does this option do?',
+  'shell.openMenu': 'Open navigation menu',
+  'shell.navAria': 'Cluster navigation',
+  'shell.langAria': 'Language',
+  'shell.account': 'Signed in as',
 
   // Navigation
   'nav.clusterOverview': 'Cluster Overview',
@@ -84,7 +88,8 @@ const enMessages = {
   'auth.submitting': 'Processing...',
   'auth.errEmpty': 'Username and password are required.',
   'auth.errPasswordMismatch': 'Password confirmation does not match.',
-  'auth.errPasswordLength': 'Password must be at least 8 characters for initial admin setup.',
+  'auth.errPasswordLength': 'Password must be at least 10 characters for initial admin setup.',
+  'auth.passwordHint': 'At least 10 characters, and not the same as the username.',
   'auth.errStatusFailed': 'Failed to check authentication status.',
   'auth.setupAlreadyDone':
     'Initial admin account is already initialized. Please sign in with your credentials.',
@@ -682,7 +687,7 @@ const enMessages = {
   'users.deleteConfirmTitle': 'Confirm Delete User',
   'users.deleteConfirmDesc': 'Soft-delete user account from the cluster directory (replicated via gossip):',
   'users.selfDeleteWarn': 'Warning: You are deleting your currently signed-in account.',
-  'users.errPasswordMin': 'Password must be at least 8 characters.',
+  'users.errPasswordMin': 'Password must be at least 10 characters.',
   'users.errPasswordMismatch': 'Password confirmation does not match.',
   'users.errUsernameRequired': 'Username is required.',
   'users.createdMsg': 'User created and replicated to cluster state.',
@@ -793,6 +798,10 @@ const idMessages = {
   'shell.collapseSidebar': 'Sembunyikan Sidebar',
   'shell.expandSidebar': 'Tampilkan Sidebar',
   'shell.helpToggle': 'Apa fungsi opsi ini?',
+  'shell.openMenu': 'Buka menu navigasi',
+  'shell.navAria': 'Navigasi cluster',
+  'shell.langAria': 'Bahasa',
+  'shell.account': 'Masuk sebagai',
 
   // Navigation
   'nav.clusterOverview': 'Cluster Overview',
@@ -843,7 +852,8 @@ const idMessages = {
   'auth.submitting': 'Memproses...',
   'auth.errEmpty': 'Username dan password wajib diisi.',
   'auth.errPasswordMismatch': 'Konfirmasi password tidak cocok.',
-  'auth.errPasswordLength': 'Password minimal 8 karakter untuk akun admin awal.',
+  'auth.errPasswordLength': 'Password minimal 10 karakter untuk akun admin awal.',
+  'auth.passwordHint': 'Minimal 10 karakter, dan tidak boleh sama dengan username.',
   'auth.errStatusFailed': 'Gagal memeriksa status autentikasi.',
   'auth.setupAlreadyDone':
     'Akun admin awal sudah dibuat. Silakan masuk dengan kredensial Anda.',
@@ -1441,7 +1451,7 @@ const idMessages = {
   'users.deleteConfirmTitle': 'Konfirmasi Hapus Pengguna',
   'users.deleteConfirmDesc': 'Soft-delete akun pengguna dari direktori cluster (direplikasi via gossip):',
   'users.selfDeleteWarn': 'Peringatan: Anda akan menghapus akun yang sedang digunakan saat ini.',
-  'users.errPasswordMin': 'Password minimal 8 karakter.',
+  'users.errPasswordMin': 'Password minimal 10 karakter.',
   'users.errPasswordMismatch': 'Konfirmasi password tidak cocok.',
   'users.errUsernameRequired': 'Username wajib diisi.',
   'users.createdMsg': 'Pengguna dibuat dan direplikasi ke state cluster.',

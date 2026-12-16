@@ -149,7 +149,7 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
       setAddError(translate(lang, 'users.errUsernameRequired'));
       return;
     }
-    if (newPassword.length < 8) {
+    if ([...newPassword].length < 10) {
       setAddError(translate(lang, 'users.errPasswordMin'));
       return;
     }
@@ -228,7 +228,7 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
   const handleResetPassword = async (e: FormEvent) => {
     e.preventDefault();
     if (!isAdmin || !resetTarget || resetSubmitting) return;
-    if (resetPassword.length < 8) {
+    if ([...resetPassword].length < 10) {
       setResetError(translate(lang, 'users.errPasswordMin'));
       return;
     }

@@ -150,6 +150,16 @@ type UserState struct {
 // UserLookup resolves the current state of userID. found=false means the user does not exist.
 type UserLookup func(ctx context.Context, userID string) (state UserState, found bool, err error)
 
+// SessionFingerprint binds a session to both the stored password hash and the user's token epoch.
+// At epoch 0 it equals PasswordFingerprint, so sessions issued before the epoch existed stay valid;
+// every logout raises the epoch and thereby invalidates all sessions issued earlier.
+func SessionFingerprint(passwordHash string, epoch int64) string {
+	if epoch <= 0 {
+		return PasswordFingerprint(passwordHash)
+	}
+	return PasswordFingerprint(fmt.Sprintf("%s|epoch=%d", passwordHash, epoch))
+}
+
 // PasswordFingerprint returns a short, non-reversible tag of a stored password hash.
 func PasswordFingerprint(passwordHash string) string {
 	sum := sha256.Sum256([]byte(passwordHash))

@@ -404,8 +404,8 @@ func (s *Store) UpdatePeerHeartbeat(ctx context.Context, nodeID, status, edgeVer
 func (s *Store) UpsertUser(ctx context.Context, u User) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO users (
-			id, username, password_hash, role, disabled, updated_lamport, updated_by, deleted
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			id, username, password_hash, role, disabled, updated_lamport, updated_by, deleted, token_epoch
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			username = excluded.username,
 			password_hash = excluded.password_hash,
@@ -413,14 +413,48 @@ func (s *Store) UpsertUser(ctx context.Context, u User) error {
 			disabled = excluded.disabled,
 			updated_lamport = excluded.updated_lamport,
 			updated_by = excluded.updated_by,
-			deleted = excluded.deleted`,
+			deleted = excluded.deleted,
+			token_epoch = MAX(users.token_epoch, excluded.token_epoch)`,
 		u.ID, u.Username, u.PasswordHash, u.Role,
-		boolToInt(u.Disabled), u.UpdatedLamport, u.UpdatedBy, boolToInt(u.Deleted),
+		boolToInt(u.Disabled), u.UpdatedLamport, u.UpdatedBy, boolToInt(u.Deleted), u.TokenEpoch,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert user %q: %w", u.ID, err)
 	}
 	return nil
+}
+
+// BumpUserTokenEpoch raises the user's session epoch by one and returns the new value. It leaves
+// updated_lamport and updated_by alone: the epoch is merged with max() rather than last-writer-wins,
+// so a logout cannot overwrite (or be overwritten by) a concurrent password or role change.
+func (s *Store) BumpUserTokenEpoch(ctx context.Context, userID string) (int64, error) {
+	var epoch int64
+	err := s.db.QueryRowContext(ctx,
+		`UPDATE users SET token_epoch = token_epoch + 1 WHERE id = ? AND deleted = 0 RETURNING token_epoch`,
+		userID,
+	).Scan(&epoch)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ErrNotFound
+		}
+		return 0, fmt.Errorf("bump token epoch for user %q: %w", userID, err)
+	}
+	return epoch, nil
+}
+
+// RaiseUserTokenEpoch sets the user's session epoch to epoch if that is higher than the stored
+// value and reports whether anything changed. It is how a replicated logout reaches this node.
+func (s *Store) RaiseUserTokenEpoch(ctx context.Context, userID string, epoch int64) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE users SET token_epoch = ? WHERE id = ? AND token_epoch < ?`, epoch, userID, epoch)
+	if err != nil {
+		return false, fmt.Errorf("raise token epoch for user %q: %w", userID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("token epoch rows affected %q: %w", userID, err)
+	}
+	return n > 0, nil
 }
 
 // GetUserByUsername fetches a user by unique username.
@@ -435,7 +469,7 @@ func (s *Store) GetUserByID(ctx context.Context, id string) (User, error) {
 
 func (s *Store) getUserBy(ctx context.Context, col, val string) (User, error) {
 	query := fmt.Sprintf(
-		`SELECT id, username, password_hash, role, disabled, updated_lamport, updated_by, deleted
+		`SELECT id, username, password_hash, role, disabled, updated_lamport, updated_by, deleted, token_epoch
 		 FROM users WHERE %s = ?`,
 		col,
 	)
@@ -451,7 +485,7 @@ func (s *Store) getUserBy(ctx context.Context, col, val string) (User, error) {
 
 // ListUsers returns cluster users, optionally including soft-deleted tombstones.
 func (s *Store) ListUsers(ctx context.Context, includeDeleted bool) ([]User, error) {
-	query := `SELECT id, username, password_hash, role, disabled, updated_lamport, updated_by, deleted FROM users`
+	query := `SELECT id, username, password_hash, role, disabled, updated_lamport, updated_by, deleted, token_epoch FROM users`
 	if !includeDeleted {
 		query += " WHERE deleted = 0"
 	}
@@ -1022,7 +1056,7 @@ func scanUser(sc rowScanner) (User, error) {
 	var disabledInt, deletedInt int
 	err := sc.Scan(
 		&u.ID, &u.Username, &u.PasswordHash, &u.Role,
-		&disabledInt, &u.UpdatedLamport, &u.UpdatedBy, &deletedInt,
+		&disabledInt, &u.UpdatedLamport, &u.UpdatedBy, &deletedInt, &u.TokenEpoch,
 	)
 	if err != nil {
 		return User{}, err

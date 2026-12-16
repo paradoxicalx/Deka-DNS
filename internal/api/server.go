@@ -250,7 +250,7 @@ func (s *Server) lookupSessionUser(ctx context.Context, userID string) (auth.Use
 	}
 	return auth.UserState{
 		Role:                auth.Role(u.Role),
-		PasswordFingerprint: auth.PasswordFingerprint(u.PasswordHash),
+		PasswordFingerprint: auth.SessionFingerprint(u.PasswordHash, u.TokenEpoch),
 		Active:              !u.Deleted && !u.Disabled,
 	}, true, nil
 }

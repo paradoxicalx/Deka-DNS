@@ -27,6 +27,9 @@ type User struct {
 	UpdatedLamport int64  `json:"updated_lamport"`
 	UpdatedBy      string `json:"updated_by"`
 	Deleted        bool   `json:"deleted"`
+	// TokenEpoch counts logouts. Sessions are bound to it (see auth.SessionFingerprint); it only
+	// ever grows and merges with max() across the cluster, outside the LWW clock.
+	TokenEpoch int64 `json:"token_epoch,omitempty"`
 }
 
 // JoinToken represents a bootstrap token record stored on the issuing node.

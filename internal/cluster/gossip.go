@@ -212,6 +212,14 @@ func (m *Manager) mergeUsers(ctx context.Context, incoming []store.User) error {
 		}
 		cur, exists := userMap[ru.ID]
 		if exists && !lwwWins(ru.UpdatedLamport, ru.UpdatedBy, cur.UpdatedLamport, cur.UpdatedBy) {
+			// The row loses, but a logout recorded on the sender must still reach this node.
+			if ru.TokenEpoch > cur.TokenEpoch {
+				if _, err := m.store.RaiseUserTokenEpoch(ctx, ru.ID, ru.TokenEpoch); err != nil {
+					return fmt.Errorf("raise merged token epoch %q: %w", ru.ID, err)
+				}
+				cur.TokenEpoch = ru.TokenEpoch
+				userMap[ru.ID] = cur
+			}
 			continue
 		}
 

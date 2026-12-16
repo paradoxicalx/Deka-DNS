@@ -42,8 +42,8 @@ func TestOpenWALAndIdempotentMigrations(t *testing.T) {
 	if err := st2.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migrations); err != nil {
 		t.Fatal(err)
 	}
-	if migrations != 4 {
-		t.Fatalf("expected 4 applied migrations, got %d", migrations)
+	if migrations != 5 {
+		t.Fatalf("expected 5 applied migrations, got %d", migrations)
 	}
 }
 

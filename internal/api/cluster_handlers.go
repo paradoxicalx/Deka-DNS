@@ -288,7 +288,7 @@ func (s *Server) handleDeletePeer(w http.ResponseWriter, r *http.Request) {
 	// new secret so removing a node does not interrupt their own work.
 	if rotated && !isPeerMTLS(r) && claims.UserID != "" {
 		if u, uErr := s.store.GetUserByID(ctx, claims.UserID); uErr == nil && !u.Deleted && !u.Disabled {
-			if tok, tErr := s.tm.IssueWithFingerprint(u.ID, u.Username, auth.Role(u.Role), auth.PasswordFingerprint(u.PasswordHash)); tErr == nil {
+			if tok, tErr := s.tm.IssueWithFingerprint(u.ID, u.Username, auth.Role(u.Role), auth.SessionFingerprint(u.PasswordHash, u.TokenEpoch)); tErr == nil {
 				s.tm.SetSessionCookie(w, tok)
 			}
 		}

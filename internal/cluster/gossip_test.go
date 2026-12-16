@@ -789,3 +789,47 @@ func TestComputePeerStatusEmptySelfID(t *testing.T) {
 		t.Fatalf("expected empty selfID not to match empty peer NodeID as online, got %q", got)
 	}
 }
+
+// A logout on one node bumps the user's token epoch without touching the LWW clock. When another
+// node's row for that user has the newer clock (so it wins LWW) or an older one (so it loses),
+// the highest epoch must still survive, and the password written by the winner must not change.
+func TestGossipNeverLowersTheTokenEpochWhateverLWWDecides(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "n1.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	b, err := pki.InitClusterCA(filepath.Join(dir, "pki"), "c1", "node-a", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(st, b, "node-a", "c1", "ns1", "127.0.0.1:8443", config.RoleRPZPuller, 2*time.Second)
+
+	_ = st.UpsertUser(ctx, store.User{ID: "u1", Username: "ops", PasswordHash: "hLocal", Role: "viewer", UpdatedLamport: 5, UpdatedBy: "node-a", TokenEpoch: 1})
+	_ = st.UpsertUser(ctx, store.User{ID: "u2", Username: "dev", PasswordHash: "hLocal2", Role: "viewer", UpdatedLamport: 5, UpdatedBy: "node-a", TokenEpoch: 2})
+
+	_, err = mgr.MergeGossip(ctx, GossipPayload{
+		SenderNodeID:  "node-z",
+		SenderLamport: 9,
+		State: store.GossipState{Users: []store.User{
+			// Older clock (loses LWW) but a higher epoch: only the epoch may change.
+			{ID: "u1", Username: "ops", PasswordHash: "hStale", Role: "admin", UpdatedLamport: 3, UpdatedBy: "node-z", TokenEpoch: 4},
+			// Newer clock (wins LWW) but a lower epoch: the row is taken, the epoch is not lowered.
+			{ID: "u2", Username: "dev", PasswordHash: "hNew", Role: "operator", UpdatedLamport: 8, UpdatedBy: "node-z", TokenEpoch: 0},
+		}},
+	}, time.Unix(2000, 0))
+	if err != nil {
+		t.Fatalf("MergeGossip failed: %v", err)
+	}
+
+	u1, _ := st.GetUserByID(ctx, "u1")
+	if u1.TokenEpoch != 4 || u1.PasswordHash != "hLocal" || u1.Role != "viewer" || u1.UpdatedLamport != 5 {
+		t.Fatalf("a losing row may only raise the epoch: %+v", u1)
+	}
+	u2, _ := st.GetUserByID(ctx, "u2")
+	if u2.TokenEpoch != 2 || u2.PasswordHash != "hNew" || u2.Role != "operator" {
+		t.Fatalf("a winning row must apply without lowering the epoch: %+v", u2)
+	}
+}

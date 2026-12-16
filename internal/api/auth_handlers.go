@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"log"
 	"math"
 	"net/http"
 	"strconv"
@@ -163,7 +164,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.userLimiter.reset(userKey)
 
-	tok, err := s.tm.IssueWithFingerprint(u.ID, u.Username, auth.Role(u.Role), auth.PasswordFingerprint(u.PasswordHash))
+	tok, err := s.tm.IssueWithFingerprint(u.ID, u.Username, auth.Role(u.Role), auth.SessionFingerprint(u.PasswordHash, u.TokenEpoch))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "TOKEN_ERROR", err.Error())
 		return
@@ -176,7 +177,18 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleLogout(w http.ResponseWriter, _ *http.Request) {
+// handleLogout ends the caller's session and revokes every session of that user issued before now,
+// on all nodes (the raised epoch replicates through gossip). That includes sessions in other
+// browsers, which is the price of revoking a stolen token without a per-session revocation list.
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if claims, ok := auth.ClaimsFromContext(r.Context()); ok && claims.UserID != "" {
+		if _, err := s.store.BumpUserTokenEpoch(r.Context(), claims.UserID); err != nil {
+			log.Printf("logout: could not revoke sessions of user %s: %v", claims.UserID, err)
+			writeError(w, http.StatusInternalServerError, "STORE_ERROR", "could not revoke the session")
+			return
+		}
+		s.recordAudit(r.Context(), claims, s.mgr.SelfID(), "auth.logout", claims.Username, map[string]any{})
+	}
 	s.tm.ClearSessionCookie(w)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

@@ -117,6 +117,8 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 gh_raw_fetch "deploy/update-node.sh" "${TMP_DIR}/update-node.sh"
+gh_raw_fetch "deploy/systemd/deka-edge.service" "${TMP_DIR}/deka-edge.service"
+gh_raw_fetch "deploy/systemd/deka-dns.service" "${TMP_DIR}/deka-dns.service"
 install -m 0755 "${TMP_DIR}/update-node.sh" /usr/local/bin/deka-update
 
 if [[ -n "$TOKEN" ]]; then
@@ -126,6 +128,7 @@ else
 fi
 
 echo "=== [4/7] Configuring Unbound (127.0.0.1:5353) ==="
+systemctl disable --now unbound-resolvconf.service >/dev/null 2>&1 || true
 mkdir -p /etc/unbound/unbound.conf.d
 cat <<'EOF' > /etc/unbound/unbound.conf.d/deka-dns.conf
 server:
@@ -197,8 +200,6 @@ ln -sf /usr/local/bin/deka-edge /var/lib/deka-dns/artifacts/deka-edge
 
 deka-dns reset-admin --data-dir /var/lib/deka-dns --username "$ADMIN_USER" --password "$ADMIN_PASS"
 
-gh_raw_fetch "deploy/systemd/deka-edge.service" "${TMP_DIR}/deka-edge.service"
-gh_raw_fetch "deploy/systemd/deka-dns.service" "${TMP_DIR}/deka-dns.service"
 install -m 0644 "${TMP_DIR}/deka-edge.service" /etc/systemd/system/deka-edge.service
 install -m 0644 "${TMP_DIR}/deka-dns.service" /etc/systemd/system/deka-dns.service
 

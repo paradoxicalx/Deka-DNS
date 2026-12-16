@@ -718,7 +718,7 @@ func TestStoreStateProviderNotifyOnResolvedFalseAndStartLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	provider := NewStoreStateProvider("ns1", st, nil, "")
+	provider := NewStoreStateProvider("ns1", st, nil, nil)
 	disp := &mockDispatcher{}
 	ev := NewEvaluator(st, provider, disp)
 

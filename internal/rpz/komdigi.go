@@ -283,12 +283,9 @@ func (k *KomdigiSyncer) loadDomainsLocked(zone string) ([]string, uint32, error)
 	return domains, serial, nil
 }
 
-// SyncOnce executes one Komdigi RPZ synchronization cycle (SOA check + IXFR/AXFR + atomic write).
+// SyncOnce executes one synchronization cycle for the single-source configuration used by earlier
+// versions. The source id is the zone name, so the stored bundle and state are reused unchanged.
 func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncResult, error) {
-	if err := ctx.Err(); err != nil {
-		return SyncResult{}, err
-	}
-
 	zoneRaw := cfg.Zone
 	if strings.TrimSpace(zoneRaw) == "" {
 		zoneRaw = DefaultKomdigiZone
@@ -297,12 +294,42 @@ func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncRe
 	if err != nil {
 		return SyncResult{}, err
 	}
-	if len(cfg.PrimaryServers) == 0 {
+	interval := cfg.PollIntervalSeconds
+	if interval <= 0 {
+		interval = int(DefaultPollInterval.Seconds())
+	}
+	return k.SyncSource(ctx, Source{
+		ID:                  zone,
+		Zone:                zone,
+		Servers:             cfg.PrimaryServers,
+		PollIntervalSeconds: interval,
+		Mode:                ModeDirectPull,
+		Enabled:             cfg.Enabled,
+		AllowLargeShrink:    cfg.AllowLargeShrink,
+	})
+}
+
+// SyncSource executes one synchronization cycle (SOA check + IXFR/AXFR + atomic write) for one
+// source. The bundle file and the sync state are keyed by src.ID, while src.Zone is only the DNS
+// zone that is transferred, so several sources may publish the same zone name.
+func (k *KomdigiSyncer) SyncSource(ctx context.Context, src Source) (SyncResult, error) {
+	if err := ctx.Err(); err != nil {
+		return SyncResult{}, err
+	}
+	if err := validateSourceID(src.ID); err != nil {
+		return SyncResult{}, err
+	}
+	key := src.ID
+	zone, err := sanitizeZoneName(src.Zone)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	if len(src.Servers) == 0 {
 		return SyncResult{}, errors.New("rpz: no primary servers configured")
 	}
 
-	servers := make([]string, 0, len(cfg.PrimaryServers))
-	for _, s := range cfg.PrimaryServers {
+	servers := make([]string, 0, len(src.Servers))
+	for _, s := range src.Servers {
 		if trimmed := strings.TrimSpace(s); trimmed != "" {
 			servers = append(servers, ensurePort(trimmed, "53"))
 		}
@@ -320,12 +347,12 @@ func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncRe
 		localSerial    uint32
 		hasLocalBundle bool
 	)
-	bundlePath := k.BundlePath(zone)
+	bundlePath := k.BundlePath(key)
 	if err := func() error {
 		k.mu.Lock()
 		defer k.mu.Unlock()
 		if k.store != nil {
-			st, err := k.store.GetKomdigiSyncState(ctx, zone)
+			st, err := k.store.GetKomdigiSyncState(ctx, key)
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return err
 			}
@@ -337,7 +364,7 @@ func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncRe
 		hasLocalBundle = statErr == nil
 		localSerial = prevState.SOASerial
 		if hasLocalBundle {
-			loadedDomains, loadedSerial, loadErr := k.loadDomainsLocked(zone)
+			loadedDomains, loadedSerial, loadErr := k.loadDomainsLocked(key)
 			if loadErr != nil {
 				// Corrupt local bundle: force a clean full AXFR recovery.
 				hasLocalBundle = false
@@ -359,14 +386,14 @@ func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncRe
 	zoneFQDN := dns.Fqdn(zone)
 	remoteSOA, activeIdx, err := querySOAWithFailover(ctx, servers, zoneFQDN)
 	if err != nil {
-		k.recordError(ctx, zone, prevState, err)
+		k.recordError(ctx, key, prevState, err)
 		return SyncResult{}, err
 	}
 
 	if hasLocalBundle && localSerial > 0 && remoteSOA.Serial == localSerial {
 		k.mu.Lock()
 		defer k.mu.Unlock()
-		return k.persistNoopState(ctx, zone, bundlePath, prevState, localSerial, len(prevDomains))
+		return k.persistNoopState(ctx, key, bundlePath, prevState, localSerial, len(prevDomains))
 	}
 
 	useIXFR := hasLocalBundle && localSerial > 0 && serialGreater(remoteSOA.Serial, localSerial)
@@ -389,13 +416,13 @@ func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncRe
 		}
 	}
 	if xfrErr != nil {
-		k.recordError(ctx, zone, prevState, xfrErr)
+		k.recordError(ctx, key, prevState, xfrErr)
 		return SyncResult{}, xfrErr
 	}
 
 	domains, newSerial, transferMode, err := applyTransferRecords(zone, useIXFR, localSerial, prevDomains, rrs)
 	if err != nil {
-		k.recordError(ctx, zone, prevState, err)
+		k.recordError(ctx, key, prevState, err)
 		return SyncResult{}, err
 	}
 	rrs = nil // the raw records are no longer needed; let them be collected before the write
@@ -404,22 +431,22 @@ func (k *KomdigiSyncer) SyncOnce(ctx context.Context, cfg KomdigiConfig) (SyncRe
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if transferMode == "noop" {
-		return k.persistNoopState(ctx, zone, bundlePath, prevState, localSerial, len(prevDomains))
+		return k.persistNoopState(ctx, key, bundlePath, prevState, localSerial, len(prevDomains))
 	}
-	if err := checkZoneShrink(len(prevDomains), len(domains), cfg.AllowLargeShrink); err != nil {
-		k.recordError(ctx, zone, prevState, err)
+	if err := checkZoneShrink(len(prevDomains), len(domains), src.AllowLargeShrink); err != nil {
+		k.recordError(ctx, key, prevState, err)
 		return SyncResult{}, err
 	}
 
 	bundleSHA, err := writeBundleAtomic(bundlePath, newSerial, domains)
 	if err != nil {
-		k.recordError(ctx, zone, prevState, err)
+		k.recordError(ctx, key, prevState, err)
 		return SyncResult{}, err
 	}
 
 	if k.store != nil {
 		nextState := store.KomdigiSyncState{
-			Zone:         zone,
+			Zone:         key,
 			SOASerial:    newSerial,
 			DomainCount:  len(domains),
 			LastSyncAt:   time.Now().Unix(),
@@ -1039,4 +1066,53 @@ func readAndValidateBundle(r io.Reader) ([]string, uint32, bool, error) {
 
 	slices.Sort(domains)
 	return domains, serial, hasHeaderSerial, nil
+}
+
+// BundleSerial returns the serial stored in a source's bundle header without decoding the
+// domains, so staleness checks stay cheap for very large lists. A missing bundle gives (0, nil);
+// a bundle without a header serial falls back to the recorded sync state.
+func (k *KomdigiSyncer) BundleSerial(id string) (uint32, error) {
+	clean, err := sanitizeZoneName(id)
+	if err != nil {
+		return 0, err
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	f, err := os.Open(filepath.Join(k.dataDir, "rpz", clean+".list.zst"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("rpz: open bundle for %q: %w", clean, err)
+	}
+	defer f.Close()
+	dec, err := zstd.NewReader(f)
+	if err != nil {
+		return 0, fmt.Errorf("rpz: init zstd reader: %w", err)
+	}
+	defer dec.Close()
+	br := bufio.NewReaderSize(io.LimitReader(dec, 4096), 4096)
+	for {
+		line, readErr := br.ReadString('\n')
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, bundleHeaderPrefix) {
+			parsed, parseErr := strconv.ParseUint(strings.TrimSpace(strings.TrimPrefix(trimmed, bundleHeaderPrefix)), 10, 32)
+			if parseErr != nil {
+				return 0, fmt.Errorf("rpz: invalid bundle header serial in %q: %w", clean, parseErr)
+			}
+			return uint32(parsed), nil
+		}
+		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			break
+		}
+		if readErr != nil {
+			break
+		}
+	}
+	if k.store != nil {
+		if st, dbErr := k.store.GetKomdigiSyncState(context.Background(), clean); dbErr == nil {
+			return st.SOASerial, nil
+		}
+	}
+	return 0, nil
 }

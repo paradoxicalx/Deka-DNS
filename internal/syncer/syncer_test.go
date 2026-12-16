@@ -126,6 +126,21 @@ func (m *mockEdgeIPC) setFailErr(errMsg string) {
 	m.failErr = errMsg
 }
 
+// putLegacyKomdigi stores the single-source komdigi_config policy that earlier versions used, so
+// tests that predate multiple sources keep exercising the upgrade path.
+func putLegacyKomdigi(t *testing.T, st *store.Store, cfg rpz.KomdigiConfig) {
+	t.Helper()
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertClusterPolicy(context.Background(), store.ClusterPolicy{
+		Key: KeyKomdigiConfig, PayloadJSON: string(raw), Version: 1, UpdatedLamport: 1, UpdatedBy: "ns1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func buildTestRPZBundle(t *testing.T, serial uint32, domains []string) ([]byte, string) {
 	t.Helper()
 	var raw bytes.Buffer
@@ -229,6 +244,8 @@ func TestApplyLocalNowPendingSyncToInSync(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+
+	putLegacyKomdigi(t, st, rpz.KomdigiConfig{Enabled: true, Zone: rpz.DefaultKomdigiZone, PrimaryServers: []string{"127.0.0.1:1"}, Mode: rpz.ModeDirectPull})
 
 	coord := NewCoordinator(dataDir, st, mgr, bundle, edgeClient, komdigi, bp, 2*time.Second)
 
@@ -428,6 +445,7 @@ func TestPullKomdigiOrMirrorClusterMirror(t *testing.T) {
 	mockIPC := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
 	komdigi := rpz.NewKomdigiSyncer(mirrorDir, "ns2", st)
+	putLegacyKomdigi(t, st, rpz.KomdigiConfig{Enabled: true, Zone: rpz.DefaultKomdigiZone, Mode: rpz.ModeClusterMirror})
 	coord := NewCoordinator(mirrorDir, st, mgr, mirrorBundle, edgeClient, komdigi, nil, 2*time.Second)
 
 	// 1. Valid mirror pull downloads bundle, validates SHA-256, and triggers RELOAD_SNAPSHOT.
@@ -891,6 +909,7 @@ func TestPullKomdigiOrMirrorDoesNotApplyPendingPoliciesToEdge(t *testing.T) {
 	mockIPC := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
 	komdigi := rpz.NewKomdigiSyncer(mirrorDir, "ns2", st)
+	putLegacyKomdigi(t, st, rpz.KomdigiConfig{Enabled: true, Zone: rpz.DefaultKomdigiZone, Mode: rpz.ModeClusterMirror})
 	coord := NewCoordinator(mirrorDir, st, mgr, mirrorBundle, edgeClient, komdigi, nil, 2*time.Second)
 
 	// Step 1: Apply initial approved policy v1 (whitelist: ["approved.test"]).
@@ -1002,6 +1021,7 @@ func TestPullKomdigiOrMirrorRetriesAfterTransientEdgeReloadFailure(t *testing.T)
 	mockIPC := startMockEdgeIPC(t, "edge temporarily restarting")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
 	komdigi := rpz.NewKomdigiSyncer(mirrorDir, "ns2", st)
+	putLegacyKomdigi(t, st, rpz.KomdigiConfig{Enabled: true, Zone: rpz.DefaultKomdigiZone, Mode: rpz.ModeClusterMirror})
 	coord := NewCoordinator(mirrorDir, st, mgr, mirrorBundle, edgeClient, komdigi, nil, 2*time.Second)
 
 	// First pull downloads bundle (Changed=true) but ReloadSnapshot fails transiently.
@@ -1198,6 +1218,7 @@ func TestPullKomdigiOrMirrorRecordsLastErrorOnFailure(t *testing.T) {
 	mockIPC := startMockEdgeIPC(t, "")
 	edgeClient := edge.NewClient(mockIPC.sockPath, 2*time.Second)
 	komdigi := rpz.NewKomdigiSyncer(mirrorDir, "ns2", st)
+	putLegacyKomdigi(t, st, rpz.KomdigiConfig{Enabled: true, Zone: rpz.DefaultKomdigiZone, Mode: rpz.ModeClusterMirror})
 	coord := NewCoordinator(mirrorDir, st, mgr, mirrorBundle, edgeClient, komdigi, nil, 500*time.Millisecond)
 
 	if _, err := coord.PullKomdigiOrMirror(ctx, "poller"); err == nil {

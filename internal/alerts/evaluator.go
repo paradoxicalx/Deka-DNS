@@ -33,7 +33,21 @@ type NodeState struct {
 	HasMetrics      bool
 	KomdigiState    store.KomdigiSyncState
 	HasKomdigiState bool
+	// RPZSources holds the sync state of every enabled RPZ source on this node. When it is empty
+	// the single KomdigiState above is evaluated instead, which keeps older callers working.
+	RPZSources []RPZSourceState
 }
+
+// RPZSourceState pairs one enabled RPZ source with its last recorded sync state.
+type RPZSourceState struct {
+	ID       string
+	Name     string
+	State    store.KomdigiSyncState
+	HasState bool
+}
+
+// SourcesFunc returns the RPZ sources a node currently applies.
+type SourcesFunc func(ctx context.Context) ([]rpz.Source, error)
 
 // StateProvider supplies the current NodeState for alert evaluation.
 type StateProvider interface {
@@ -42,23 +56,20 @@ type StateProvider interface {
 
 // StoreStateProvider adapts store.Store and telemetry.Collector into a StateProvider.
 type StoreStateProvider struct {
-	selfNodeID  string
-	store       *store.Store
-	collector   *telemetry.Collector
-	komdigiZone string
+	selfNodeID string
+	store      *store.Store
+	collector  *telemetry.Collector
+	sources    SourcesFunc
 }
 
 // NewStoreStateProvider constructs a StateProvider backed by SQLite store and telemetry.Collector.
-func NewStoreStateProvider(selfNodeID string, st *store.Store, collector *telemetry.Collector, komdigiZone string) *StoreStateProvider {
-	zone := strings.TrimSpace(komdigiZone)
-	if zone == "" {
-		zone = rpz.DefaultKomdigiZone
-	}
+// sources supplies the enabled RPZ sources; a nil function means the node has none.
+func NewStoreStateProvider(selfNodeID string, st *store.Store, collector *telemetry.Collector, sources SourcesFunc) *StoreStateProvider {
 	return &StoreStateProvider{
-		selfNodeID:  strings.TrimSpace(selfNodeID),
-		store:       st,
-		collector:   collector,
-		komdigiZone: zone,
+		selfNodeID: strings.TrimSpace(selfNodeID),
+		store:      st,
+		collector:  collector,
+		sources:    sources,
 	}
 }
 
@@ -80,14 +91,25 @@ func (p *StoreStateProvider) CurrentState(ctx context.Context) (NodeState, error
 		}
 		out.Peers = peers
 
-		kdState, err := p.store.GetKomdigiSyncState(ctx, p.komdigiZone)
-		if err != nil {
-			if !errors.Is(err, store.ErrNotFound) {
-				return NodeState{}, fmt.Errorf("get komdigi sync state %q: %w", p.komdigiZone, err)
+		if p.sources != nil {
+			sources, err := p.sources(ctx)
+			if err != nil {
+				return NodeState{}, fmt.Errorf("load rpz sources for alerts: %w", err)
 			}
-		} else {
-			out.KomdigiState = kdState
-			out.HasKomdigiState = true
+			for _, src := range sources {
+				if !src.Enabled {
+					continue
+				}
+				entry := RPZSourceState{ID: src.ID, Name: src.DisplayName()}
+				kd, err := p.store.GetKomdigiSyncState(ctx, src.ID)
+				switch {
+				case err == nil:
+					entry.State, entry.HasState = kd, true
+				case !errors.Is(err, store.ErrNotFound):
+					return NodeState{}, fmt.Errorf("get rpz sync state %q: %w", src.ID, err)
+				}
+				out.RPZSources = append(out.RPZSources, entry)
+			}
 		}
 	}
 	return out, nil
@@ -347,12 +369,12 @@ func evaluateRules(rules RulesConfig, state NodeState, komdigiEnabled bool, now 
 			continue
 		}
 		detail := mustJSON(map[string]any{
-			"peer_name":      p.Name,
-			"advertise_addr": p.AdvertiseAddr,
-			"last_seen_at":   p.LastSeenAt,
+			"peer_name":       p.Name,
+			"advertise_addr":  p.AdvertiseAddr,
+			"last_seen_at":    p.LastSeenAt,
 			"last_seen_age_s": age,
-			"status":         p.Status,
-			"threshold_s":    rules.PeerOfflineSeconds,
+			"status":          p.Status,
+			"threshold_s":     rules.PeerOfflineSeconds,
 		})
 		msg := fmt.Sprintf("peer %s is offline (last seen %ds ago)", p.NodeID, age)
 		if p.LastSeenAt == 0 {
@@ -433,40 +455,17 @@ func evaluateRules(rules RulesConfig, state NodeState, komdigiEnabled bool, now 
 		}
 	}
 
-	// 6-7. Komdigi RPZ sync rules (gated on komdigiEnabled).
-	if state.HasKomdigiState && komdigiEnabled {
-		kd := state.KomdigiState
-		if strings.TrimSpace(kd.LastError) != "" {
-			out = append(out, evaluatedCondition{
-				key:      alertKey{ruleType: RuleKomdigiFailed, nodeID: selfNodeID},
-				severity: DefaultRuleSeverity(RuleKomdigiFailed),
-				message:  fmt.Sprintf("Komdigi RPZ sync failed for %s: %s", kd.Zone, kd.LastError),
-				detailJSON: mustJSON(map[string]any{
-					"zone":       kd.Zone,
-					"soa_serial": kd.SOASerial,
-					"last_error": kd.LastError,
-				}),
-			})
-		}
-
-		if kd.LastSyncAt > 0 && (nowUnix-kd.LastSyncAt) > rules.KomdigiStaleSeconds {
-			staleSecs := nowUnix - kd.LastSyncAt
-			out = append(out, evaluatedCondition{
-				key:      alertKey{ruleType: RuleKomdigiStale, nodeID: selfNodeID},
-				severity: DefaultRuleSeverity(RuleKomdigiStale),
-				message: fmt.Sprintf(
-					"Komdigi RPZ zone %s is stale (%ds since last sync)",
-					kd.Zone, staleSecs,
-				),
-				detailJSON: mustJSON(map[string]any{
-					"zone":              kd.Zone,
-					"soa_serial":        kd.SOASerial,
-					"last_sync_at":      kd.LastSyncAt,
-					"stale_seconds":     staleSecs,
-					"threshold_seconds": rules.KomdigiStaleSeconds,
-				}),
-			})
-		}
+	// 6-7. RPZ sync rules. A node can have several sources, so each rule type raises one alert per
+	// node that names every affected source, instead of one alert per source.
+	if len(state.RPZSources) > 0 {
+		out = append(out, evaluateRPZSources(rules, state, nowUnix, selfNodeID)...)
+	} else if state.HasKomdigiState && komdigiEnabled {
+		out = append(out, evaluateRPZSources(rules, NodeState{
+			SelfNodeID: state.SelfNodeID,
+			RPZSources: []RPZSourceState{{
+				ID: state.KomdigiState.Zone, Name: state.KomdigiState.Zone, State: state.KomdigiState, HasState: true,
+			}},
+		}, nowUnix, selfNodeID)...)
 	}
 
 	sort.Slice(out, func(i, j int) bool {
@@ -508,6 +507,69 @@ func (e *Evaluator) loadWebhookTargets(ctx context.Context) ([]WebhookTarget, er
 		return nil, nil
 	}
 	return targets, nil
+}
+
+// evaluateRPZSources turns per-source sync state into at most one failed and one stale condition.
+func evaluateRPZSources(rules RulesConfig, state NodeState, nowUnix int64, selfNodeID string) []evaluatedCondition {
+	type affected struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		Zone      string `json:"zone"`
+		SOASerial uint32 `json:"soa_serial"`
+		LastError string `json:"last_error,omitempty"`
+		LastSync  int64  `json:"last_sync_at,omitempty"`
+		StaleSecs int64  `json:"stale_seconds,omitempty"`
+	}
+	var failed, stale []affected
+	for _, src := range state.RPZSources {
+		if !src.HasState {
+			continue
+		}
+		kd := src.State
+		if strings.TrimSpace(kd.LastError) != "" {
+			failed = append(failed, affected{
+				ID: src.ID, Name: src.Name, Zone: kd.Zone, SOASerial: kd.SOASerial, LastError: kd.LastError,
+			})
+		}
+		if kd.LastSyncAt > 0 && (nowUnix-kd.LastSyncAt) > rules.KomdigiStaleSeconds {
+			stale = append(stale, affected{
+				ID: src.ID, Name: src.Name, Zone: kd.Zone, SOASerial: kd.SOASerial,
+				LastSync: kd.LastSyncAt, StaleSecs: nowUnix - kd.LastSyncAt,
+			})
+		}
+	}
+
+	var out []evaluatedCondition
+	if len(failed) > 0 {
+		parts := make([]string, 0, len(failed))
+		for _, f := range failed {
+			parts = append(parts, fmt.Sprintf("%s (%s)", f.Name, f.LastError))
+		}
+		out = append(out, evaluatedCondition{
+			key:      alertKey{ruleType: RuleKomdigiFailed, nodeID: selfNodeID},
+			severity: DefaultRuleSeverity(RuleKomdigiFailed),
+			message:  fmt.Sprintf("RPZ sync failed for %d source(s): %s", len(failed), strings.Join(parts, "; ")),
+			detailJSON: mustJSON(map[string]any{
+				"sources": failed,
+			}),
+		})
+	}
+	if len(stale) > 0 {
+		parts := make([]string, 0, len(stale))
+		for _, f := range stale {
+			parts = append(parts, fmt.Sprintf("%s (%ds since last sync)", f.Name, f.StaleSecs))
+		}
+		out = append(out, evaluatedCondition{
+			key:      alertKey{ruleType: RuleKomdigiStale, nodeID: selfNodeID},
+			severity: DefaultRuleSeverity(RuleKomdigiStale),
+			message:  fmt.Sprintf("RPZ list is stale for %d source(s): %s", len(stale), strings.Join(parts, "; ")),
+			detailJSON: mustJSON(map[string]any{
+				"sources":           stale,
+				"threshold_seconds": rules.KomdigiStaleSeconds,
+			}),
+		})
+	}
+	return out
 }
 
 func (e *Evaluator) isKomdigiEnabled(ctx context.Context) (bool, error) {

@@ -560,7 +560,7 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 	collector := telemetry.NewCollector(cfg.DataDir, st, edgeClient, unboundMgr, telemetry.NewDefaultHostStatsReader(), cfg.MetricsInterval)
 	pipeline := telemetry.NewPipeline(edgeClient, agg, writer, hub, 2048, 250*time.Millisecond)
 	dispatcher := alerts.NewHTTPWebhookDispatcher(5*time.Second, cfg.WebhookAllowPrivate)
-	stateProv := alerts.NewStoreStateProvider(nodeID, st, collector, rpz.DefaultKomdigiZone)
+	stateProv := alerts.NewStoreStateProvider(nodeID, st, collector, coord.ActiveRPZSources)
 	evaluator := alerts.NewEvaluator(st, stateProv, dispatcher)
 
 	coord.SetTelemetrySampler(sampler)
@@ -619,7 +619,7 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 	}()
 	go func() {
 		defer rn.wg.Done()
-		runKomdigiPollLoop(hbCtx, st, coord)
+		runRPZPollLoop(hbCtx, coord)
 	}()
 	go func() {
 		defer rn.wg.Done()
@@ -729,37 +729,21 @@ func preflightBlockPage(cfg config.Config, bpCfg blockpage.Config) error {
 	return nil
 }
 
-func runKomdigiPollLoop(ctx context.Context, st *store.Store, coord *syncer.Coordinator) {
-	if st == nil || coord == nil {
+// runRPZPollLoop keeps every enabled RPZ source fresh. Each source has its own poll interval, so
+// the loop only wakes once a second to ask the coordinator which sources are due; a node with no
+// sources configured does nothing and opens no connection.
+func runRPZPollLoop(ctx context.Context, coord *syncer.Coordinator) {
+	if coord == nil {
 		return
 	}
-	const checkInterval = 1 * time.Second
-	ticker := time.NewTicker(checkInterval)
+	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
-
-	var lastAttempt time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			pol, err := st.GetClusterPolicy(ctx, syncer.KeyKomdigiConfig)
-			if err != nil {
-				continue
-			}
-			var kCfg rpz.KomdigiConfig
-			if err := json.Unmarshal([]byte(pol.PayloadJSON), &kCfg); err != nil || !kCfg.Enabled {
-				continue
-			}
-			interval := time.Duration(kCfg.PollIntervalSeconds) * time.Second
-			if interval <= 0 {
-				interval = rpz.DefaultPollInterval
-			}
-			if !lastAttempt.IsZero() && time.Since(lastAttempt) < interval {
-				continue
-			}
-			lastAttempt = time.Now()
-			_, _ = coord.PullKomdigiOrMirror(ctx, "system")
+			_, _ = coord.PullRPZSources(ctx, "system", syncer.SourceSelector{DueOnly: true})
 		}
 	}
 }

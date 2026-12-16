@@ -36,6 +36,7 @@ const (
 	KeyWhitelist       = "whitelist"
 	KeyCustomBlocklist = "custom_blocklist"
 	KeyKomdigiConfig   = "komdigi_config"
+	KeyRPZSources      = "rpz_sources"
 	KeyBlockPageConfig = "blockpage_config"
 	KeyUnboundConfig   = "unbound_config"
 	KeyTelemetryConfig = "telemetry_config"
@@ -50,6 +51,7 @@ const (
 	maxMirrorErrorBytes             = 4096
 	postCommitTimeout               = 2 * time.Second
 	appliedSnapshotMetaKey          = "applied_snapshot_meta"
+	appliedRPZSourcesMetaKey        = "applied_rpz_sources"
 )
 
 // SyncNodeResult describes the outcome of applying policies and hot-swapping deka-edge on a node.
@@ -96,6 +98,8 @@ type Coordinator struct {
 	pullMu            sync.Mutex
 	applyMu           sync.Mutex
 	pendingEdgeReload bool
+	// lastAttempt records when each source was last polled; guarded by pullMu.
+	lastAttempt map[string]time.Time
 }
 
 // SetTelemetrySampler attaches (or clears when nil) the live telemetry sampler updated on ApplyLocalNow.
@@ -143,7 +147,9 @@ type blockPageSnapshotOverlay struct {
 type compiledPolicyInput struct {
 	targetVersion   int64
 	meta            edge.SnapshotMeta
-	komdigiCfg      rpz.KomdigiConfig
+	rpzSources      []rpz.Source
+	hasRPZSources   bool
+	legacyKomdigi   *rpz.KomdigiConfig
 	bpCfg           blockpage.Config
 	hasBlockPage    bool
 	telemetryCfg    telemetry.Config
@@ -196,7 +202,7 @@ func (c *Coordinator) ApplyLocalNow(ctx context.Context, actor string) (SyncNode
 		appliedVer = uint64(input.targetVersion)
 	}
 
-	komdigiSerial, rpzCount, reloadMs, err := c.compileAndReloadEdgeLocked(ctx, appliedVer, input.komdigiCfg.Zone, input.meta)
+	komdigiSerial, rpzCount, reloadMs, err := c.compileAndReloadEdgeLocked(ctx, appliedVer, input.effectiveSources(), input.meta)
 	if err != nil {
 		return fail(err)
 	}
@@ -222,6 +228,14 @@ func (c *Coordinator) ApplyLocalNow(ctx context.Context, actor string) (SyncNode
 	}
 	if err := c.store.SetMeta(ctx, appliedSnapshotMetaKey, string(metaBytes)); err != nil {
 		return fail(fmt.Errorf("syncer: persist %s: %w", appliedSnapshotMetaKey, err))
+	}
+
+	sourcesBytes, err := json.Marshal(input.effectiveSources())
+	if err != nil {
+		return fail(fmt.Errorf("syncer: marshal applied RPZ sources: %w", err))
+	}
+	if err := c.store.SetMeta(ctx, appliedRPZSourcesMetaKey, string(sourcesBytes)); err != nil {
+		return fail(fmt.Errorf("syncer: persist %s: %w", appliedRPZSourcesMetaKey, err))
 	}
 
 	if err := c.store.SetMeta(ctx, "applied_policy_version", strconv.FormatInt(input.targetVersion, 10)); err != nil {
@@ -253,73 +267,199 @@ func (c *Coordinator) ApplyLocalNow(ctx context.Context, actor string) (SyncNode
 	}, nil
 }
 
-// PullKomdigiOrMirror updates the local Komdigi RPZ bundle either directly from Komdigi primaries
-// (rpz_puller / direct_pull) or by mirroring over mTLS from an online rpz_puller peer (rpz_mirror / cluster_mirror),
-// then recompiles active-edge.bin and hot-swaps deka-edge without altering applied_policy_version.
-func (c *Coordinator) PullKomdigiOrMirror(ctx context.Context, actor string) (rpz.SyncResult, error) {
+// ErrUnknownSource is returned when a pull names a source the node has not applied.
+var ErrUnknownSource = errors.New("syncer: unknown RPZ source")
+
+// ErrSourceDisabled is returned when a manual pull names a source that is switched off.
+var ErrSourceDisabled = errors.New("syncer: RPZ source is disabled")
+
+// SourceSelector chooses which sources a pull covers. The zero value means every enabled source.
+type SourceSelector struct {
+	// ID limits the pull to one source and ignores its poll interval (a manual "sync now").
+	ID string
+	// DueOnly limits the pull to sources whose poll interval has elapsed (the background poller).
+	DueOnly bool
+}
+
+// SourcePullResult is the outcome of synchronizing one source.
+type SourcePullResult struct {
+	SourceID string         `json:"source_id"`
+	Result   rpz.SyncResult `json:"result"`
+	Err      error          `json:"-"`
+}
+
+// PullRPZSources synchronizes the selected RPZ sources, each on its own so one failing upstream
+// never affects the others, then recompiles active-edge.bin once and hot-swaps deka-edge when
+// anything changed. A source that fails keeps blocking from its last good bundle. It does not
+// alter applied_policy_version.
+//
+// Sources come from the list applied by the last Sync Now, so a source that was only added to
+// the cluster policy neither syncs nor blocks until an admin applies it. Before a node has ever
+// applied one, the current policy is used so an upgrade keeps an existing list working.
+func (c *Coordinator) PullRPZSources(ctx context.Context, actor string, sel SourceSelector) ([]SourcePullResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if c == nil || c.store == nil || c.mgr == nil || c.komdigi == nil {
-		return rpz.SyncResult{}, errors.New("syncer: coordinator or komdigi syncer is not initialized")
+		return nil, errors.New("syncer: coordinator or rpz syncer is not initialized")
 	}
 	if err := ctx.Err(); err != nil {
-		return rpz.SyncResult{}, err
+		return nil, err
 	}
 
 	c.pullMu.Lock()
 	defer c.pullMu.Unlock()
 
-	komdigiCfg, err := c.loadKomdigiConfig(ctx)
+	sources, err := c.ActiveRPZSources(ctx)
 	if err != nil {
-		return rpz.SyncResult{}, err
+		return nil, err
+	}
+	selected, err := c.selectSources(sources, sel)
+	if err != nil {
+		return nil, err
 	}
 
-	useMirror := c.mgr.Role() == config.RoleRPZMirror ||
-		(c.mgr.Role() != config.RoleRPZPuller && komdigiCfg.Mode == rpz.ModeClusterMirror)
-
-	var res rpz.SyncResult
-	if useMirror {
-		res, err = c.pullFromRPZPuller(ctx, komdigiCfg.Zone)
-		if err != nil {
-			c.komdigi.RecordSyncError(ctx, komdigiCfg.Zone, err)
+	results := make([]SourcePullResult, 0, len(selected))
+	anyChanged := false
+	for _, src := range selected {
+		c.markAttempt(src.ID)
+		res, pullErr := c.pullOneSource(ctx, src)
+		results = append(results, SourcePullResult{SourceID: src.ID, Result: res, Err: pullErr})
+		if pullErr == nil && res.Changed {
+			anyChanged = true
 		}
-	} else {
-		res, err = c.komdigi.SyncOnce(ctx, komdigiCfg)
-	}
-	if err != nil {
-		return rpz.SyncResult{}, err
 	}
 
 	c.applyMu.Lock()
-	needReload := res.Changed || c.pendingEdgeReload || c.snapshotHeaderStaleLocked(res.Serial)
+	needReload := anyChanged || c.pendingEdgeReload
+	if !needReload && len(selected) > 0 {
+		needReload = c.snapshotHeaderStaleLocked(c.expectedRPZSerial(sources))
+	}
 	var reloadErr error
 	if needReload {
 		c.pendingEdgeReload = true
-		reloadErr = c.reloadSnapshotWithAppliedVersionLocked(ctx, komdigiCfg.Zone)
+		reloadErr = c.reloadSnapshotWithAppliedVersionLocked(ctx, sources)
 		if reloadErr == nil {
 			c.pendingEdgeReload = false
 		}
 	}
 	c.applyMu.Unlock()
 	if reloadErr != nil {
-		return res, reloadErr
+		return results, reloadErr
 	}
 
-	if res.Changed {
-		postCtx, postCancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitTimeout)
-		defer postCancel()
-		c.recordAudit(postCtx, actor, c.mgr.SelfID(), "komdigi.sync", komdigiCfg.Zone, map[string]any{
-			"zone":          komdigiCfg.Zone,
-			"serial":        res.Serial,
-			"domain_count":  res.DomainCount,
-			"transfer_mode": res.TransferMode,
-			"bundle_sha256": res.BundleSHA256,
+	postCtx, postCancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitTimeout)
+	defer postCancel()
+	for i, r := range results {
+		if r.Err != nil || !r.Result.Changed {
+			continue
+		}
+		src := selected[i]
+		c.recordAudit(postCtx, actor, c.mgr.SelfID(), "rpz.sync", src.ID, map[string]any{
+			"source":        src.ID,
+			"zone":          src.Zone,
+			"serial":        r.Result.Serial,
+			"domain_count":  r.Result.DomainCount,
+			"transfer_mode": r.Result.TransferMode,
+			"bundle_sha256": r.Result.BundleSHA256,
 		})
 	}
-
-	return res, nil
+	return results, nil
 }
+
+// pullOneSource synchronizes one source either directly from its servers (rpz_puller or
+// direct_pull) or by mirroring the bundle from an online rpz_puller peer over mTLS.
+func (c *Coordinator) pullOneSource(ctx context.Context, src rpz.Source) (rpz.SyncResult, error) {
+	useMirror := c.mgr.Role() == config.RoleRPZMirror ||
+		(c.mgr.Role() != config.RoleRPZPuller && src.Mode == rpz.ModeClusterMirror)
+	if useMirror {
+		res, err := c.pullFromRPZPuller(ctx, src.ID)
+		if err != nil {
+			c.komdigi.RecordSyncError(ctx, src.ID, err)
+		}
+		return res, err
+	}
+	return c.komdigi.SyncSource(ctx, src)
+}
+
+func (c *Coordinator) selectSources(sources []rpz.Source, sel SourceSelector) ([]rpz.Source, error) {
+	if sel.ID != "" {
+		for _, src := range sources {
+			if src.ID != sel.ID {
+				continue
+			}
+			if !src.Enabled {
+				return nil, fmt.Errorf("%w: %q", ErrSourceDisabled, sel.ID)
+			}
+			return []rpz.Source{src}, nil
+		}
+		return nil, fmt.Errorf("%w: %q", ErrUnknownSource, sel.ID)
+	}
+	now := time.Now()
+	out := make([]rpz.Source, 0, len(sources))
+	for _, src := range sources {
+		if !src.Enabled {
+			continue
+		}
+		if sel.DueOnly {
+			interval := time.Duration(src.PollIntervalSeconds) * time.Second
+			if interval <= 0 {
+				interval = rpz.DefaultPollInterval
+			}
+			if last, ok := c.lastAttempt[src.ID]; ok && now.Sub(last) < interval {
+				continue
+			}
+		}
+		out = append(out, src)
+	}
+	return out, nil
+}
+
+func (c *Coordinator) markAttempt(id string) {
+	if c.lastAttempt == nil {
+		c.lastAttempt = make(map[string]time.Time)
+	}
+	c.lastAttempt[id] = time.Now()
+}
+
+// PullKomdigiOrMirror synchronizes every enabled source and folds the outcome into one result.
+//
+// Deprecated: kept for the single-source HTTP endpoint; use PullRPZSources.
+func (c *Coordinator) PullKomdigiOrMirror(ctx context.Context, actor string) (rpz.SyncResult, error) {
+	results, err := c.PullRPZSources(ctx, actor, SourceSelector{})
+	if err != nil {
+		return rpz.SyncResult{}, err
+	}
+	if len(results) == 0 {
+		return rpz.SyncResult{}, ErrNoRPZSources
+	}
+	var (
+		out      rpz.SyncResult
+		serials  []rpz.SourceSerial
+		firstErr error
+	)
+	for _, r := range results {
+		if r.Err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("source %q: %w", r.SourceID, r.Err)
+			}
+			continue
+		}
+		out.DomainCount += r.Result.DomainCount
+		out.Changed = out.Changed || r.Result.Changed
+		out.TransferMode = r.Result.TransferMode
+		out.BundleSHA256 = r.Result.BundleSHA256
+		serials = append(serials, rpz.SourceSerial{ID: r.SourceID, Serial: r.Result.Serial})
+	}
+	if firstErr != nil && len(serials) == 0 {
+		return rpz.SyncResult{}, firstErr
+	}
+	out.Serial = rpz.CombinedSerial(serials)
+	return out, firstErr
+}
+
+// ErrNoRPZSources is returned by the single-result pull when no source is enabled.
+var ErrNoRPZSources = errors.New("syncer: no RPZ source is enabled")
 
 // PolicyDiff returns the local node's applied vs target policy versions, sync status, and policy rows.
 func (c *Coordinator) PolicyDiff(ctx context.Context) (PolicyDiff, error) {
@@ -366,7 +506,7 @@ func (c *Coordinator) snapshotHeaderStaleLocked(expectedSerial uint32) bool {
 	return hdr.KomdigiSerial != expectedSerial
 }
 
-func (c *Coordinator) reloadSnapshotWithAppliedVersionLocked(ctx context.Context, zone string) error {
+func (c *Coordinator) reloadSnapshotWithAppliedVersionLocked(ctx context.Context, sources []rpz.Source) error {
 	appliedVer, err := c.readAppliedPolicyVersion(ctx)
 	if err != nil {
 		return err
@@ -379,7 +519,7 @@ func (c *Coordinator) reloadSnapshotWithAppliedVersionLocked(ctx context.Context
 	if appliedVer > 0 {
 		snapVer = uint64(appliedVer)
 	}
-	_, _, _, err = c.compileAndReloadEdgeLocked(ctx, snapVer, zone, meta)
+	_, _, _, err = c.compileAndReloadEdgeLocked(ctx, snapVer, sources, meta)
 	return err
 }
 
@@ -409,20 +549,12 @@ func (c *Coordinator) loadAppliedSnapshotMeta(ctx context.Context, appliedVer in
 func (c *Coordinator) compileAndReloadEdgeLocked(
 	ctx context.Context,
 	snapVersion uint64,
-	komdigiZone string,
+	sources []rpz.Source,
 	meta edge.SnapshotMeta,
 ) (uint32, int, uint64, error) {
-	var (
-		rpzDomains    []string
-		komdigiSerial uint32
-	)
-	if c.komdigi != nil {
-		domains, serial, err := c.komdigi.LoadDomains(komdigiZone)
-		if err != nil {
-			return 0, 0, 0, fmt.Errorf("syncer: load Komdigi RPZ domains (%s): %w", komdigiZone, err)
-		}
-		rpzDomains = domains
-		komdigiSerial = serial
+	rpzDomains, komdigiSerial, err := c.loadMergedRPZ(sources)
+	if err != nil {
+		return 0, 0, 0, err
 	}
 
 	snapPath := c.snapshotPath()
@@ -468,6 +600,46 @@ func (c *Coordinator) compileAndReloadEdgeLocked(
 	return komdigiSerial, len(rpzDomains), reloadMs, nil
 }
 
+// loadMergedRPZ loads the bundle of every enabled source and merges them into one sorted,
+// deduplicated list together with the combined serial stored in the snapshot header. A bundle
+// that cannot be read fails the whole compile: silently dropping one list would unblock its
+// domains, so the edge keeps the snapshot it already runs instead.
+func (c *Coordinator) loadMergedRPZ(sources []rpz.Source) ([]string, uint32, error) {
+	if c.komdigi == nil {
+		return nil, 0, nil
+	}
+	var (
+		lists   [][]string
+		serials []rpz.SourceSerial
+	)
+	for _, src := range sources {
+		if !src.Enabled {
+			continue
+		}
+		domains, serial, err := c.komdigi.LoadDomains(src.ID)
+		if err != nil {
+			return nil, 0, fmt.Errorf("syncer: load RPZ source %q: %w", src.ID, err)
+		}
+		lists = append(lists, domains)
+		serials = append(serials, rpz.SourceSerial{ID: src.ID, Serial: serial})
+	}
+	return rpz.MergeSortedDomains(lists...), rpz.CombinedSerial(serials), nil
+}
+
+// expectedRPZSerial computes the header serial the current bundles should produce, reading only
+// each bundle's first line so the check stays cheap for multi-million domain lists.
+func (c *Coordinator) expectedRPZSerial(sources []rpz.Source) uint32 {
+	var serials []rpz.SourceSerial
+	for _, src := range sources {
+		if !src.Enabled {
+			continue
+		}
+		serial, _ := c.komdigi.BundleSerial(src.ID)
+		serials = append(serials, rpz.SourceSerial{ID: src.ID, Serial: serial})
+	}
+	return rpz.CombinedSerial(serials)
+}
+
 // lastKnownGoodPath is the persistent copy deka-edge falls back to at startup when
 // active-edge.bin is missing or damaged (it looks for "<active snapshot file>.lkg").
 func lastKnownGoodPath(snapPath string) string {
@@ -509,8 +681,7 @@ func (c *Coordinator) loadPolicyInput(ctx context.Context) (compiledPolicyInput,
 		meta: edge.SnapshotMeta{
 			BlockTTL: defaultBlockTTL,
 		},
-		komdigiCfg: rpz.DefaultKomdigiConfig(),
-		bpCfg:      blockpage.DefaultConfig(),
+		bpCfg: blockpage.DefaultConfig(),
 	}
 
 	for _, pol := range policies {
@@ -519,10 +690,20 @@ func (c *Coordinator) loadPolicyInput(ctx context.Context) (compiledPolicyInput,
 		}
 	}
 
-	if strings.TrimSpace(out.komdigiCfg.Zone) == "" {
-		out.komdigiCfg.Zone = rpz.DefaultKomdigiZone
-	}
 	return out, nil
+}
+
+// effectiveSources returns the RPZ sources these policies define: the rpz_sources list when it
+// exists, otherwise the legacy single-source komdigi_config read as one source. A cluster that
+// configured neither has no sources and makes no outbound RPZ connection.
+func (in compiledPolicyInput) effectiveSources() []rpz.Source {
+	if in.hasRPZSources {
+		return in.rpzSources
+	}
+	if in.legacyKomdigi != nil {
+		return rpz.SourcesFromLegacy(*in.legacyKomdigi)
+	}
+	return []rpz.Source{}
 }
 
 // applyPolicyPayload parses one cluster policy into out. Keys the syncer does not compile
@@ -556,9 +737,24 @@ func applyPolicyPayload(out *compiledPolicyInput, key, payloadJSON string) error
 			return fmt.Errorf("syncer: parse policy %q: %w", key, err)
 		}
 	case KeyKomdigiConfig:
-		if err := json.Unmarshal(raw, &out.komdigiCfg); err != nil {
+		legacy := rpz.DefaultKomdigiConfig()
+		if err := json.Unmarshal(raw, &legacy); err != nil {
 			return fmt.Errorf("syncer: parse policy %q: %w", key, err)
 		}
+		out.legacyKomdigi = &legacy
+	case KeyRPZSources:
+		var sources []rpz.Source
+		if err := json.Unmarshal(raw, &sources); err != nil {
+			return fmt.Errorf("syncer: parse policy %q: %w", key, err)
+		}
+		if err := rpz.ValidateSources(sources); err != nil {
+			return fmt.Errorf("syncer: policy %q: %w", key, err)
+		}
+		if sources == nil {
+			sources = []rpz.Source{}
+		}
+		out.rpzSources = sources
+		out.hasRPZSources = true
 	case KeyBlockPageConfig:
 		out.bpCfg = blockpage.DefaultConfig()
 		if err := json.Unmarshal(raw, &out.bpCfg); err != nil {
@@ -631,7 +827,7 @@ func applyPolicyPayload(out *compiledPolicyInput, key, payloadJSON string) error
 func IsKnownPolicyKey(key string) bool {
 	switch key {
 	case KeyRRL, KeyReverseZones, KeySubnetPolicies, KeyLocalOverrides, KeyWhitelist,
-		KeyCustomBlocklist, KeyKomdigiConfig, KeyBlockPageConfig, KeyUnboundConfig,
+		KeyCustomBlocklist, KeyKomdigiConfig, KeyRPZSources, KeyBlockPageConfig, KeyUnboundConfig,
 		KeyTelemetryConfig, KeyAlertRules, KeyWebhooks:
 		return true
 	}
@@ -640,29 +836,56 @@ func IsKnownPolicyKey(key string) bool {
 
 func ValidatePolicyPayload(key, payloadJSON string) error {
 	scratch := compiledPolicyInput{
-		meta:       edge.SnapshotMeta{BlockTTL: defaultBlockTTL},
-		komdigiCfg: rpz.DefaultKomdigiConfig(),
-		bpCfg:      blockpage.DefaultConfig(),
+		meta:  edge.SnapshotMeta{BlockTTL: defaultBlockTTL},
+		bpCfg: blockpage.DefaultConfig(),
 	}
 	return applyPolicyPayload(&scratch, key, payloadJSON)
 }
 
-func (c *Coordinator) loadKomdigiConfig(ctx context.Context) (rpz.KomdigiConfig, error) {
-	cfg := rpz.DefaultKomdigiConfig()
-	pol, err := c.store.GetClusterPolicy(ctx, KeyKomdigiConfig)
+// LoadRPZSources returns the sources the cluster policy currently defines, which may be newer than
+// what this node has applied: the rpz_sources list when it exists, otherwise the legacy
+// komdigi_config read as a single source, otherwise none.
+func (c *Coordinator) LoadRPZSources(ctx context.Context) ([]rpz.Source, error) {
+	pol, err := c.store.GetClusterPolicy(ctx, KeyRPZSources)
+	if err == nil {
+		var out compiledPolicyInput
+		if err := applyPolicyPayload(&out, KeyRPZSources, pol.PayloadJSON); err != nil {
+			return nil, err
+		}
+		return out.rpzSources, nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return nil, fmt.Errorf("syncer: read %q: %w", KeyRPZSources, err)
+	}
+	legacy, err := c.store.GetClusterPolicy(ctx, KeyKomdigiConfig)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return cfg, nil
+			return []rpz.Source{}, nil
 		}
-		return rpz.KomdigiConfig{}, fmt.Errorf("syncer: read %q: %w", KeyKomdigiConfig, err)
+		return nil, fmt.Errorf("syncer: read %q: %w", KeyKomdigiConfig, err)
 	}
-	if err := json.Unmarshal([]byte(pol.PayloadJSON), &cfg); err != nil {
-		return rpz.KomdigiConfig{}, fmt.Errorf("syncer: parse %q: %w", KeyKomdigiConfig, err)
+	var out compiledPolicyInput
+	if err := applyPolicyPayload(&out, KeyKomdigiConfig, legacy.PayloadJSON); err != nil {
+		return nil, err
 	}
-	if strings.TrimSpace(cfg.Zone) == "" {
-		cfg.Zone = rpz.DefaultKomdigiZone
+	return out.effectiveSources(), nil
+}
+
+// ActiveRPZSources returns the sources this node has applied through Sync Now. A node that has
+// never applied one yet falls back to the current policy, so upgrading keeps a running list.
+func (c *Coordinator) ActiveRPZSources(ctx context.Context) ([]rpz.Source, error) {
+	raw, ok, err := c.store.GetMeta(ctx, appliedRPZSourcesMetaKey)
+	if err != nil {
+		return nil, fmt.Errorf("syncer: read %s: %w", appliedRPZSourcesMetaKey, err)
 	}
-	return cfg, nil
+	if !ok || strings.TrimSpace(raw) == "" {
+		return c.LoadRPZSources(ctx)
+	}
+	var sources []rpz.Source
+	if err := json.Unmarshal([]byte(raw), &sources); err != nil {
+		return nil, fmt.Errorf("syncer: parse %s: %w", appliedRPZSourcesMetaKey, err)
+	}
+	return sources, nil
 }
 
 func (c *Coordinator) pullFromRPZPuller(ctx context.Context, zone string) (rpz.SyncResult, error) {

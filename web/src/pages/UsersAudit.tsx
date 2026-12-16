@@ -7,6 +7,7 @@ import { StatusBadge } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
 import { DataTable, type Column } from '../components/ui/DataTable';
 import { Field, Select, TextInput } from '../components/ui/Field';
+import { IconButton } from '../components/ui/IconButton';
 import { Modal } from '../components/ui/Modal';
 import { Notice } from '../components/ui/Notice';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -333,7 +334,12 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
       ),
     },
     { key: 'lamport', header: translate(lang, 'users.colLamport'), mono: true, align: 'right', render: (u) => u.updated_lamport },
-    { key: 'by', header: translate(lang, 'users.colUpdatedBy'), mono: true, render: (u) => u.updated_by || '-' },
+    {
+      key: 'by',
+      header: translate(lang, 'users.colUpdatedBy'),
+      mono: true,
+      render: (u) => <span title={u.updated_by || undefined}>{u.updated_by ? (u.updated_by.length > 12 ? `${u.updated_by.slice(0, 8)}…` : u.updated_by) : '-'}</span>,
+    },
     {
       key: 'actions',
       header: translate(lang, 'common.actions'),
@@ -341,14 +347,13 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
       render: (u) => {
         const busy = mutatingUserId === u.id;
         return (
-          <div className="inline-flex flex-wrap items-center justify-end gap-2">
+          <div className="inline-flex items-center gap-2 whitespace-nowrap">
             <Button variant="quiet" size="sm" disabled={busy} onClick={() => void handleToggleDisabled(u)}>
               {translate(lang, u.disabled ? 'users.enable' : 'users.disable')}
             </Button>
-            <Button
-              variant="quiet"
-              size="sm"
+            <IconButton
               icon={KeyRound}
+              label={`${translate(lang, 'users.resetPassword')}: ${u.username}`}
               disabled={busy}
               onClick={() => {
                 setResetTarget(u);
@@ -356,12 +361,8 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
                 setResetConfirmPassword('');
                 setResetError(null);
               }}
-            >
-              {translate(lang, 'users.resetPassword')}
-            </Button>
-            <Button variant="quiet" size="sm" icon={Trash2} disabled={busy} onClick={() => setDeleteTarget(u)}>
-              {translate(lang, 'common.delete')}
-            </Button>
+            />
+            <IconButton icon={Trash2} label={`${translate(lang, 'common.delete')}: ${u.username}`} disabled={busy} onClick={() => setDeleteTarget(u)} />
           </div>
         );
       },

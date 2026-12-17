@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -572,7 +573,92 @@ func TestConfigJSONSnakeCaseRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("Unmarshal Config round-trip failed: %v", err)
 	}
-	if decoded != cfg {
+	if !reflect.DeepEqual(decoded, cfg) {
 		t.Fatalf("Config JSON round-trip mismatch: got %+v, want %+v", decoded, cfg)
+	}
+}
+
+func TestRenderConfigDefaultOmitsForwardZone(t *testing.T) {
+	cfg := AutoTuneConfig(4, 4096)
+	rendered, err := RenderConfig(cfg)
+	if err != nil {
+		t.Fatalf("RenderConfig failed: %v", err)
+	}
+	for _, forbidden := range []string{"forward-zone:", "forward-addr:", "edns-buffer-size:", "max-udp-size:", "module-config:"} {
+		if strings.Contains(rendered, forbidden) {
+			t.Fatalf("default config must omit %q, got:\n%s", forbidden, rendered)
+		}
+	}
+}
+
+func TestRenderConfigWithForwardersAndOptions(t *testing.T) {
+	cfg := AutoTuneConfig(4, 4096)
+	cfg.EDNSBufferSize = 2048
+	cfg.DisableDNSSEC = true
+	cfg.Forwarders = []string{
+		"203.119.13.77",
+		"203.119.13.78:53",
+		"[2001:4860:4860::8888]@53",
+		"203.119.13.77",
+		"   ",
+	}
+	cfg.ForwardFirst = true
+
+	rendered, err := RenderConfig(cfg)
+	if err != nil {
+		t.Fatalf("RenderConfig with forwarders failed: %v", err)
+	}
+
+	required := []string{
+		"edns-buffer-size: 2048",
+		"max-udp-size: 2048",
+		`module-config: "iterator"`,
+		"harden-dnssec-stripped: no",
+		"forward-zone:",
+		`name: "."`,
+		"forward-first: yes",
+		"forward-addr: 203.119.13.77",
+		"forward-addr: 203.119.13.78@53",
+		"forward-addr: 2001:4860:4860::8888@53",
+	}
+	for _, line := range required {
+		if !strings.Contains(rendered, line) {
+			t.Fatalf("rendered config missing %q:\n%s", line, rendered)
+		}
+	}
+	if strings.Contains(rendered, "auto-trust-anchor-file:") {
+		t.Fatalf("auto-trust-anchor-file must be omitted when DisableDNSSEC=true:\n%s", rendered)
+	}
+	if strings.Count(rendered, "forward-addr: 203.119.13.77") != 1 {
+		t.Fatalf("duplicate forwarder was not deduplicated:\n%s", rendered)
+	}
+}
+
+func TestRenderConfigRejectsInvalidForwardersAndBufferSize(t *testing.T) {
+	badForwarders := []string{
+		"127.0.0.1",
+		"::1",
+		"127.0.0.1@5353",
+		"0.0.0.0",
+		"::",
+		"dns.google",
+		"8.8.8.8\nserver:",
+		"203.119.13.77:99999",
+		"203.119.13.77@0",
+	}
+	for _, fw := range badForwarders {
+		cfg := AutoTuneConfig(2, 1024)
+		cfg.Forwarders = []string{fw}
+		if _, err := RenderConfig(cfg); err == nil {
+			t.Fatalf("expected RenderConfig to reject forwarder %q", fw)
+		}
+	}
+
+	for _, badBuf := range []int{-1, 256, 8192} {
+		cfg := AutoTuneConfig(2, 1024)
+		cfg.EDNSBufferSize = badBuf
+		if _, err := RenderConfig(cfg); err == nil {
+			t.Fatalf("expected RenderConfig to reject edns_buffer_size=%d", badBuf)
+		}
 	}
 }

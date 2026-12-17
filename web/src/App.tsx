@@ -29,6 +29,7 @@ import { ProvisionNode } from './pages/ProvisionNode';
 import { UsersAudit } from './pages/UsersAudit';
 import { AlertsWebhooks } from './pages/AlertsWebhooks';
 import { SystemUpdates } from './pages/SystemUpdates';
+import { TerminalPage } from './pages/TerminalPage';
 
 function getInitialTheme(): Theme {
   try {
@@ -227,7 +228,7 @@ export function App() {
 
   const handleNavigate = (nextRoute: RouteId, nodeId?: string) => {
     setRoute(nextRoute);
-    if (nextRoute === 'node-detail' && nodeId) {
+    if ((nextRoute === 'node-detail' || nextRoute === 'terminal') && nodeId) {
       setSelectedNodeId(nodeId);
     }
   };
@@ -302,6 +303,7 @@ export function App() {
           overview={overview}
           peers={peers}
           onBackToCluster={() => handleNavigate('cluster-overview')}
+          onOpenTerminal={(id) => handleNavigate('terminal', id)}
           onRefreshCluster={refreshClusterState}
         />
       );
@@ -428,6 +430,19 @@ export function App() {
           updateStatus={updateStatus}
           onRefreshUpdateStatus={refreshUpdateStatus}
           onRefreshCluster={refreshClusterState}
+        />
+      );
+    }
+
+    if (route === 'terminal') {
+      return (
+        <TerminalPage
+          lang={lang}
+          user={user}
+          overview={overview}
+          peers={peers}
+          selectedNodeId={selectedNodeId}
+          onSelectNode={(id) => setSelectedNodeId(id)}
         />
       );
     }

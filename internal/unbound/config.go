@@ -21,20 +21,24 @@ const (
 
 // Config defines the managed Unbound recursive resolver settings.
 type Config struct {
-	ListenAddr          string `json:"listen_addr"`
-	ControlAddr         string `json:"control_addr"`
-	NumThreads          int    `json:"num_threads"`
-	MsgCacheSizeMB      int    `json:"msg_cache_size_mb"`
-	RRSetCacheSizeMB    int    `json:"rrset_cache_size_mb"`
-	OutgoingRange       int    `json:"outgoing_range"`
-	SoReuseport         bool   `json:"so_reuseport"`
-	Prefetch            bool   `json:"prefetch"`
-	PrefetchKey         bool   `json:"prefetch_key"`
-	QnameMinimisation   bool   `json:"qname_minimisation"`
-	ServeExpired        bool   `json:"serve_expired"`
-	ServeExpiredTTL     int    `json:"serve_expired_ttl"`
-	RootHintsPath       string `json:"root_hints_path"`
-	AutoTrustAnchorPath string `json:"auto_trust_anchor_path"`
+	ListenAddr          string   `json:"listen_addr"`
+	ControlAddr         string   `json:"control_addr"`
+	NumThreads          int      `json:"num_threads"`
+	MsgCacheSizeMB      int      `json:"msg_cache_size_mb"`
+	RRSetCacheSizeMB    int      `json:"rrset_cache_size_mb"`
+	OutgoingRange       int      `json:"outgoing_range"`
+	SoReuseport         bool     `json:"so_reuseport"`
+	Prefetch            bool     `json:"prefetch"`
+	PrefetchKey         bool     `json:"prefetch_key"`
+	QnameMinimisation   bool     `json:"qname_minimisation"`
+	ServeExpired        bool     `json:"serve_expired"`
+	ServeExpiredTTL     int      `json:"serve_expired_ttl"`
+	EDNSBufferSize      int      `json:"edns_buffer_size,omitempty"`
+	DisableDNSSEC       bool     `json:"disable_dnssec,omitempty"`
+	Forwarders          []string `json:"forwarders,omitempty"`
+	ForwardFirst        bool     `json:"forward_first,omitempty"`
+	RootHintsPath       string   `json:"root_hints_path"`
+	AutoTrustAnchorPath string   `json:"auto_trust_anchor_path"`
 }
 
 // AutoTuneConfig computes recommended Unbound parameters from host CPU count and total RAM (MB),
@@ -103,6 +107,28 @@ func RenderConfig(cfg Config) (string, error) {
 	if err := validateConfigPath(cfg.AutoTrustAnchorPath, "auto_trust_anchor_path"); err != nil {
 		return "", err
 	}
+	if cfg.EDNSBufferSize != 0 && (cfg.EDNSBufferSize < 512 || cfg.EDNSBufferSize > 4096) {
+		return "", fmt.Errorf("unbound: edns_buffer_size must be 0 or between 512 and 4096 (got %d)", cfg.EDNSBufferSize)
+	}
+
+	var forwarders []string
+	if len(cfg.Forwarders) > 0 {
+		seen := make(map[string]struct{}, len(cfg.Forwarders))
+		for _, raw := range cfg.Forwarders {
+			if strings.TrimSpace(raw) == "" {
+				continue
+			}
+			formatted, fErr := parseForwarderAddr(raw)
+			if fErr != nil {
+				return "", fmt.Errorf("unbound: invalid forwarder %q: %w", raw, fErr)
+			}
+			if _, exists := seen[formatted]; exists {
+				continue
+			}
+			seen[formatted] = struct{}{}
+			forwarders = append(forwarders, formatted)
+		}
+	}
 
 	numThreads := cfg.NumThreads
 	if numThreads <= 0 {
@@ -138,7 +164,16 @@ func RenderConfig(cfg Config) (string, error) {
 	b.WriteString("  access-control: ::1/128 allow\n")
 	b.WriteString("  access-control: ::/0 refuse\n")
 	b.WriteString("  harden-glue: yes\n")
-	b.WriteString("  harden-dnssec-stripped: yes\n")
+	if cfg.DisableDNSSEC {
+		b.WriteString("  module-config: \"iterator\"\n")
+		b.WriteString("  harden-dnssec-stripped: no\n")
+	} else {
+		b.WriteString("  harden-dnssec-stripped: yes\n")
+	}
+	if cfg.EDNSBufferSize > 0 {
+		fmt.Fprintf(&b, "  edns-buffer-size: %d\n", cfg.EDNSBufferSize)
+		fmt.Fprintf(&b, "  max-udp-size: %d\n", cfg.EDNSBufferSize)
+	}
 	fmt.Fprintf(&b, "  qname-minimisation: %s\n", yesNo(cfg.QnameMinimisation))
 	fmt.Fprintf(&b, "  prefetch: %s\n", yesNo(cfg.Prefetch))
 	fmt.Fprintf(&b, "  prefetch-key: %s\n", yesNo(cfg.PrefetchKey))
@@ -156,7 +191,7 @@ func RenderConfig(cfg Config) (string, error) {
 	if strings.TrimSpace(cfg.RootHintsPath) != "" {
 		fmt.Fprintf(&b, "  root-hints: %q\n", strings.TrimSpace(cfg.RootHintsPath))
 	}
-	if strings.TrimSpace(cfg.AutoTrustAnchorPath) != "" {
+	if !cfg.DisableDNSSEC && strings.TrimSpace(cfg.AutoTrustAnchorPath) != "" {
 		fmt.Fprintf(&b, "  auto-trust-anchor-file: %q\n", strings.TrimSpace(cfg.AutoTrustAnchorPath))
 	}
 	b.WriteString("\nremote-control:\n")
@@ -164,18 +199,27 @@ func RenderConfig(cfg Config) (string, error) {
 	fmt.Fprintf(&b, "  control-interface: %s\n", controlHost)
 	fmt.Fprintf(&b, "  control-port: %d\n", controlPort)
 
+	if len(forwarders) > 0 {
+		b.WriteString("\nforward-zone:\n")
+		b.WriteString("  name: \".\"\n")
+		if cfg.ForwardFirst {
+			b.WriteString("  forward-first: yes\n")
+		}
+		for _, addr := range forwarders {
+			fmt.Fprintf(&b, "  forward-addr: %s\n", addr)
+		}
+	}
+
 	return b.String(), nil
 }
 
-// parseLoopbackAddr parses host@port, host:port, [::1]@port, [::1]:port, or a bare IP
-// and strictly requires the host to be 127.0.0.1 or ::1.
-func parseLoopbackAddr(raw string, defaultPort int) (string, int, error) {
+func splitLiteralIPPort(raw string) (netip.Addr, int, bool, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", 0, errors.New("address is required and must be 127.0.0.1 or ::1")
+		return netip.Addr{}, 0, false, errors.New("address is required")
 	}
-	if strings.ContainsAny(s, " \t\r\n\x00") {
-		return "", 0, errors.New("address contains invalid whitespace or control characters")
+	if strings.ContainsAny(s, " \t\r\n\x00\"") {
+		return netip.Addr{}, 0, false, errors.New("address contains invalid whitespace or control characters")
 	}
 
 	var hostStr, portStr string
@@ -183,17 +227,17 @@ func parseLoopbackAddr(raw string, defaultPort int) (string, int, error) {
 	case strings.HasPrefix(s, "["):
 		end := strings.IndexByte(s, ']')
 		if end <= 1 {
-			return "", 0, errors.New("malformed bracketed IPv6 address")
+			return netip.Addr{}, 0, false, errors.New("malformed bracketed IPv6 address")
 		}
 		hostStr = s[1:end]
 		rest := s[end+1:]
 		if rest != "" {
 			if rest[0] != '@' && rest[0] != ':' {
-				return "", 0, errors.New("invalid port separator after bracketed address")
+				return netip.Addr{}, 0, false, errors.New("invalid port separator after bracketed address")
 			}
 			portStr = rest[1:]
 			if portStr == "" {
-				return "", 0, errors.New("empty port after separator")
+				return netip.Addr{}, 0, false, errors.New("empty port after separator")
 			}
 		}
 	case strings.ContainsRune(s, '@'):
@@ -201,7 +245,7 @@ func parseLoopbackAddr(raw string, defaultPort int) (string, int, error) {
 		hostStr = s[:idx]
 		portStr = s[idx+1:]
 		if hostStr == "" || portStr == "" {
-			return "", 0, errors.New("malformed host@port address")
+			return netip.Addr{}, 0, false, errors.New("malformed host@port address")
 		}
 	default:
 		if _, err := netip.ParseAddr(s); err == nil {
@@ -209,10 +253,10 @@ func parseLoopbackAddr(raw string, defaultPort int) (string, int, error) {
 		} else {
 			h, p, splitErr := net.SplitHostPort(s)
 			if splitErr != nil {
-				return "", 0, fmt.Errorf("invalid address format: %w", splitErr)
+				return netip.Addr{}, 0, false, fmt.Errorf("invalid address format: %w", splitErr)
 			}
 			if p == "" {
-				return "", 0, errors.New("empty port")
+				return netip.Addr{}, 0, false, errors.New("empty port")
 			}
 			hostStr = h
 			portStr = p
@@ -221,26 +265,51 @@ func parseLoopbackAddr(raw string, defaultPort int) (string, int, error) {
 
 	addr, err := netip.ParseAddr(hostStr)
 	if err != nil {
-		return "", 0, fmt.Errorf("host must be literal IP 127.0.0.1 or ::1: %w", err)
+		return netip.Addr{}, 0, false, fmt.Errorf("host must be a literal IP address: %w", err)
 	}
 	if addr.Zone() != "" {
-		return "", 0, errors.New("IPv6 zone IDs are not permitted")
+		return netip.Addr{}, 0, false, errors.New("IPv6 zone IDs are not permitted")
+	}
+
+	if portStr == "" {
+		return addr, 0, false, nil
+	}
+	parsed, err := strconv.Atoi(portStr)
+	if err != nil || parsed < 1 || parsed > 65535 {
+		return netip.Addr{}, 0, false, fmt.Errorf("invalid port %q", portStr)
+	}
+	return addr, parsed, true, nil
+}
+
+// parseLoopbackAddr parses host@port, host:port, [::1]@port, [::1]:port, or a bare IP
+// and strictly requires the host to be 127.0.0.1 or ::1.
+func parseLoopbackAddr(raw string, defaultPort int) (string, int, error) {
+	addr, port, hasPort, err := splitLiteralIPPort(raw)
+	if err != nil {
+		return "", 0, err
 	}
 	ipv4Loopback := netip.AddrFrom4([4]byte{127, 0, 0, 1})
 	if addr != ipv4Loopback && addr != netip.IPv6Loopback() {
 		return "", 0, fmt.Errorf("non-loopback host %q is forbidden; only 127.0.0.1 or ::1 is allowed", addr.String())
 	}
-
-	port := defaultPort
-	if portStr != "" {
-		parsed, err := strconv.Atoi(portStr)
-		if err != nil || parsed < 1 || parsed > 65535 {
-			return "", 0, fmt.Errorf("invalid port %q", portStr)
-		}
-		port = parsed
+	if !hasPort {
+		port = defaultPort
 	}
-
 	return addr.String(), port, nil
+}
+
+func parseForwarderAddr(raw string) (string, error) {
+	addr, port, hasPort, err := splitLiteralIPPort(raw)
+	if err != nil {
+		return "", err
+	}
+	if addr.IsLoopback() || addr.IsUnspecified() || addr.IsMulticast() {
+		return "", fmt.Errorf("forwarder host %q cannot be loopback, unspecified, or multicast", addr.String())
+	}
+	if hasPort {
+		return fmt.Sprintf("%s@%d", addr.String(), port), nil
+	}
+	return addr.String(), nil
 }
 
 func validateConfigPath(path, field string) error {

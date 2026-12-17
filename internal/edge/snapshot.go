@@ -27,10 +27,10 @@ const (
 	// HeaderLen is the fixed big-endian binary header length in bytes.
 	HeaderLen = 68
 
-	// MaxMetaLen caps JSON metadata length (64 MiB), matching Rust deka-edge.
-	MaxMetaLen = 64 * 1024 * 1024
-	// MaxUncompressedPayloadLen caps uncompressed payload length (512 MiB), matching Rust deka-edge.
-	MaxUncompressedPayloadLen = 512 * 1024 * 1024
+	// MaxMetaLen caps JSON metadata length (128 MiB), matching Rust deka-edge.
+	MaxMetaLen = 128 * 1024 * 1024
+	// MaxUncompressedPayloadLen caps uncompressed payload length (1.5 GiB), matching Rust deka-edge.
+	MaxUncompressedPayloadLen = 1536 * 1024 * 1024
 )
 
 // BlockActionKind enumerates supported policy actions for blocked domains.

@@ -25,6 +25,7 @@ use crate::upstream::UpstreamClient;
 
 const MAX_CACHE_TTL_SECS: u32 = 86_400;
 const SERVE_STALE_TTL_SECS: u32 = 5;
+const MAX_CNAME_CHASE_DEPTH: usize = 4;
 
 /// Immutable, pre-compiled snapshot of all policies, tries, reverse zones, and overrides
 /// swapped atomically via `ArcSwap` on control-plane reload.
@@ -454,15 +455,37 @@ impl EdgeRuntime {
             return resp.to_vec().ok();
         }
 
+        let dnssec_ok = msg.edns.as_ref().is_some_and(|e| e.flags().dnssec_ok);
+
         // Step 5: Local Overrides
         if let Some(ovr) = snap.local_overrides.get(&norm_qname) {
-            let resp = build_override_response(query, req_id, req_rd, ovr);
+            let mut resp = build_override_response(query, req_id, req_rd, ovr);
+            if ovr.cname.is_some()
+                && let Some(RData::CNAME(CNAME(target))) =
+                    resp.answers.first().map(|r| r.data.clone())
+            {
+                self.chase_cname_target(
+                    &mut resp,
+                    &norm_qname,
+                    target,
+                    query.query_type(),
+                    req_rd,
+                    cacheable_query,
+                    dnssec_ok,
+                    policy,
+                    &snap,
+                    epoch_before,
+                    start,
+                )
+                .await;
+            }
+            let rcode_str = format_rcode(resp.metadata.response_code);
             self.record_telemetry(
                 client_ip,
                 &policy.group_name,
                 &norm_qname,
                 &qtype_str,
-                "NOERROR",
+                &rcode_str,
                 "override",
                 "local_override",
                 start,
@@ -477,40 +500,43 @@ impl EdgeRuntime {
             && snap.global_whitelist.lookup(&norm_qname).is_none()
             && policy.whitelist.lookup(&norm_qname).is_none()
         {
-            if let Some(rule_id) = snap.custom_blocklist.lookup(&norm_qname) {
+            let matched_block = if let Some(rule_id) = snap.custom_blocklist.lookup(&norm_qname) {
                 let action = snap
                     .custom_block_actions
                     .get(rule_id as usize)
                     .and_then(|a| a.as_ref())
                     .unwrap_or(&policy.block_action);
                 self.telemetry.inc_blocked_custom();
-                let resp = synthesize_block_response(query, req_id, req_rd, action, policy, &snap);
-                let rcode_str = format_rcode(resp.metadata.response_code);
-                self.record_telemetry(
-                    client_ip,
-                    &policy.group_name,
-                    &norm_qname,
-                    &qtype_str,
-                    &rcode_str,
-                    "block",
-                    "custom",
-                    start,
-                    false,
-                );
-                let out_wire = resp.to_vec().ok()?;
-                return maybe_truncate_udp(out_wire, query, req_id, req_rd, is_tcp, udp_max);
-            }
-
-            if snap.komdigi_rpz.lookup(&norm_qname).is_some() {
+                Some((action, "custom"))
+            } else if snap.komdigi_rpz.lookup(&norm_qname).is_some() {
                 self.telemetry.inc_blocked_komdigi();
-                let resp = synthesize_block_response(
-                    query,
-                    req_id,
-                    req_rd,
-                    &policy.block_action,
-                    policy,
-                    &snap,
-                );
+                Some((&policy.block_action, "komdigi_rpz"))
+            } else {
+                None
+            };
+
+            if let Some((action, rule_source)) = matched_block {
+                let mut resp =
+                    synthesize_block_response(query, req_id, req_rd, action, policy, &snap);
+                if matches!(action, BlockAction::Cname(_))
+                    && let Some(RData::CNAME(CNAME(target))) =
+                        resp.answers.first().map(|r| r.data.clone())
+                {
+                    self.chase_cname_target(
+                        &mut resp,
+                        &norm_qname,
+                        target,
+                        query.query_type(),
+                        req_rd,
+                        cacheable_query,
+                        dnssec_ok,
+                        policy,
+                        &snap,
+                        epoch_before,
+                        start,
+                    )
+                    .await;
+                }
                 let rcode_str = format_rcode(resp.metadata.response_code);
                 self.record_telemetry(
                     client_ip,
@@ -519,7 +545,7 @@ impl EdgeRuntime {
                     &qtype_str,
                     &rcode_str,
                     "block",
-                    "komdigi_rpz",
+                    rule_source,
                     start,
                     false,
                 );
@@ -529,7 +555,6 @@ impl EdgeRuntime {
         }
 
         // Step 7: L1 Hot Cache (profile-partitioned; bypassed for RD=0 and CD=1 queries)
-        let dnssec_ok = msg.edns.as_ref().is_some_and(|e| e.flags().dnssec_ok);
         let cache_key = CacheKey::new(
             policy.policy_profile,
             &norm_qname,
@@ -730,6 +755,147 @@ impl EdgeRuntime {
         self.telemetry.drain(max)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn chase_cname_target(
+        &self,
+        resp: &mut Message,
+        initial_qname: &str,
+        initial_target: Name,
+        qtype: RecordType,
+        req_rd: bool,
+        cacheable_query: bool,
+        dnssec_ok: bool,
+        policy: &CompiledSubnetPolicy,
+        snap: &Arc<CompiledSnapshot>,
+        epoch_before: u64,
+        now: Instant,
+    ) {
+        if qtype == RecordType::CNAME || !req_rd {
+            return;
+        }
+
+        let mut visited = Vec::with_capacity(MAX_CNAME_CHASE_DEPTH + 1);
+        visited.push(initial_qname.to_string());
+        let mut current_target = initial_target;
+
+        for _hop in 0..MAX_CNAME_CHASE_DEPTH {
+            let norm_target = normalize_domain_str(&current_target.to_ascii());
+            if visited.iter().any(|v| v == &norm_target) {
+                break;
+            }
+            visited.push(norm_target.clone());
+
+            if let Some(ovr) = snap.local_overrides.get(&norm_target) {
+                if append_override_typed_records(resp, &current_target, qtype, ovr) {
+                    break;
+                }
+                if let Some(raw_cname) = &ovr.cname
+                    && let Ok(next_target) = parse_fqdn_name(raw_cname, "local_override CNAME")
+                {
+                    resp.add_answer(Record::from_rdata(
+                        current_target,
+                        ovr.ttl,
+                        RData::CNAME(CNAME(next_target.clone())),
+                    ));
+                    current_target = next_target;
+                    continue;
+                }
+                break;
+            }
+
+            let target_key = CacheKey::new(
+                policy.policy_profile,
+                &norm_target,
+                u16::from(qtype),
+                dnssec_ok,
+            );
+            if cacheable_query
+                && let Some(hit) = self.cache.get(&target_key, now)
+                && append_cached_answers(resp, &hit.wire, hit.remaining_ttl)
+            {
+                break;
+            }
+
+            let Ok(_upstream_permit) = self.upstream_slots.try_acquire() else {
+                self.append_stale_answers(resp, &target_key, cacheable_query, now);
+                break;
+            };
+
+            let mut upstream_q = Message::query();
+            upstream_q.metadata.recursion_desired = true;
+            upstream_q.add_query(Query::query(current_target.clone(), qtype));
+            if dnssec_ok {
+                let mut edns = hickory_proto::op::Edns::new();
+                edns.set_max_payload(UDP_PAYLOAD_ADVERTISED);
+                edns.set_dnssec_ok(true);
+                upstream_q.edns = Some(edns);
+            }
+            let Ok(target_wire) = upstream_q.to_vec() else {
+                break;
+            };
+
+            match self.upstream.forward(&target_wire).await {
+                Ok(resp_wire) => {
+                    if let Ok(resp_msg) = Message::from_vec(&resp_wire) {
+                        let rcode = resp_msg.metadata.response_code;
+                        if rcode == ResponseCode::ServFail {
+                            self.append_stale_answers(resp, &target_key, cacheable_query, now);
+                            break;
+                        }
+                        if cacheable_query
+                            && (rcode == ResponseCode::NoError || rcode == ResponseCode::NXDomain)
+                        {
+                            let min_ttl = resp_msg
+                                .answers
+                                .iter()
+                                .chain(resp_msg.authorities.iter())
+                                .map(|r| r.ttl)
+                                .min()
+                                .unwrap_or(0)
+                                .min(MAX_CACHE_TTL_SECS);
+                            if min_ttl > 0
+                                && Arc::ptr_eq(snap, &self.snapshot.load())
+                                && epoch_before == self.cache_epoch.load(Ordering::Acquire)
+                            {
+                                self.cache.insert(
+                                    target_key,
+                                    resp_wire.clone(),
+                                    min_ttl,
+                                    Instant::now(),
+                                );
+                            }
+                        }
+                        if rcode == ResponseCode::NXDomain
+                            && resp.metadata.response_code == ResponseCode::NoError
+                        {
+                            resp.metadata.response_code = ResponseCode::NXDomain;
+                        }
+                        for rec in resp_msg.answers {
+                            resp.add_answer(rec);
+                        }
+                    }
+                    break;
+                }
+                Err(_) => {
+                    self.append_stale_answers(resp, &target_key, cacheable_query, now);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn append_stale_answers(
+        &self,
+        resp: &mut Message,
+        key: &CacheKey,
+        cacheable_query: bool,
+        now: Instant,
+    ) {
+        if cacheable_query && let Some(stale) = self.cache.get_stale(key, now) {
+            append_cached_answers(resp, &stale.wire, SERVE_STALE_TTL_SECS);
+        }
+    }
+
     // Step 9: Non-Blocking Telemetry Tap
     #[allow(clippy::too_many_arguments)]
     fn record_telemetry(
@@ -850,6 +1016,63 @@ fn error_response(
     resp
 }
 
+fn append_cached_answers(resp: &mut Message, wire: &[u8], ttl: u32) -> bool {
+    let Ok(cached_msg) = Message::from_vec(wire) else {
+        return false;
+    };
+    if cached_msg.metadata.response_code == ResponseCode::NXDomain
+        && resp.metadata.response_code == ResponseCode::NoError
+    {
+        resp.metadata.response_code = ResponseCode::NXDomain;
+    }
+    for mut rec in cached_msg.answers {
+        rec.ttl = ttl;
+        resp.add_answer(rec);
+    }
+    true
+}
+
+fn append_override_typed_records(
+    resp: &mut Message,
+    owner: &Name,
+    qtype: RecordType,
+    ovr: &LocalOverrideSpec,
+) -> bool {
+    let mut answered = false;
+    match qtype {
+        RecordType::A => {
+            for raw in &ovr.a {
+                if let Ok(ip) = raw.trim().parse::<Ipv4Addr>() {
+                    resp.add_answer(Record::from_rdata(owner.clone(), ovr.ttl, RData::A(A(ip))));
+                    answered = true;
+                }
+            }
+        }
+        RecordType::AAAA => {
+            for raw in &ovr.aaaa {
+                if let Ok(ip) = raw.trim().parse::<Ipv6Addr>() {
+                    resp.add_answer(Record::from_rdata(
+                        owner.clone(),
+                        ovr.ttl,
+                        RData::AAAA(AAAA(ip)),
+                    ));
+                    answered = true;
+                }
+            }
+        }
+        RecordType::TXT => {
+            for raw in &ovr.txt {
+                if let Ok(txt) = TXT::try_new([raw.as_bytes()].into_iter()) {
+                    resp.add_answer(Record::from_rdata(owner.clone(), ovr.ttl, RData::TXT(txt)));
+                    answered = true;
+                }
+            }
+        }
+        _ => {}
+    }
+    answered
+}
+
 fn build_override_response(
     query: &Query,
     req_id: u16,
@@ -863,40 +1086,7 @@ fn build_override_response(
     resp.add_query(query.clone());
 
     let qname = query.name().clone();
-    let mut answered = false;
-
-    match query.query_type() {
-        RecordType::A => {
-            for raw in &ovr.a {
-                if let Ok(ip) = raw.trim().parse::<Ipv4Addr>() {
-                    resp.add_answer(Record::from_rdata(qname.clone(), ovr.ttl, RData::A(A(ip))));
-                    answered = true;
-                }
-            }
-        }
-        RecordType::AAAA => {
-            for raw in &ovr.aaaa {
-                if let Ok(ip) = raw.trim().parse::<Ipv6Addr>() {
-                    resp.add_answer(Record::from_rdata(
-                        qname.clone(),
-                        ovr.ttl,
-                        RData::AAAA(AAAA(ip)),
-                    ));
-                    answered = true;
-                }
-            }
-        }
-        RecordType::TXT => {
-            for raw in &ovr.txt {
-                if let Ok(txt) = TXT::try_new([raw.as_bytes()].into_iter()) {
-                    resp.add_answer(Record::from_rdata(qname.clone(), ovr.ttl, RData::TXT(txt)));
-                    answered = true;
-                }
-            }
-        }
-        RecordType::CNAME => {}
-        _ => {}
-    }
+    let answered = append_override_typed_records(&mut resp, &qname, query.query_type(), ovr);
 
     if !answered
         && let Some(raw_cname) = &ovr.cname
@@ -2513,5 +2703,271 @@ mod tests {
             1,
             "answers 2 and 3 must be cache hits"
         );
+    }
+
+    #[tokio::test]
+    async fn local_override_cname_chases_upstream_and_caches_target() {
+        let (up_addr, up_calls, up_handle) =
+            spawn_mock_upstream(300, Ipv4Addr::new(216, 239, 38, 120)).await;
+
+        let meta = SnapshotMeta {
+            rrl: RrlConfig::default(),
+            reverse_zones: vec![],
+            subnet_policies: vec![SubnetPolicySpec {
+                cidr: "192.168.88.0/24".into(),
+                group_name: "lan".into(),
+                policy_profile: 1,
+                allow_recursion: true,
+                filtering_enabled: true,
+                block_action: BlockAction::BlockPageRedirect,
+                block_ipv4: Some("103.180.196.169".into()),
+                block_ipv6: None,
+                whitelist_domains: vec![],
+            }],
+            local_overrides: vec![LocalOverrideSpec {
+                name: "www.google.com".into(),
+                ttl: 120,
+                a: vec![],
+                aaaa: vec![],
+                cname: Some("forcesafesearch.google.com.".into()),
+                txt: vec![],
+            }],
+            whitelist_domains: vec![],
+            custom_blocklist: vec![],
+            default_block_ipv4: Some("103.180.196.169".into()),
+            default_block_ipv6: None,
+            block_ttl: 60,
+        };
+        let compiled = CompiledSnapshot::from_parts(1, 1, meta, SuffixTrieBuilder::new()).unwrap();
+        let runtime = EdgeRuntime::new(
+            compiled,
+            UpstreamClient::new(up_addr, Duration::from_secs(2)),
+            L1Cache::new(1024, 60),
+            Arc::new(TelemetryRing::new(1024)),
+        );
+        let client: IpAddr = "192.168.88.10".parse().unwrap();
+
+        // 1. A query with RD=1 chases forcesafesearch.google.com. upstream.
+        let r1 = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(1, "www.google.com.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            r1.answers.len(),
+            2,
+            "expected CNAME + chased A record, got {:?}",
+            r1.answers
+        );
+        assert_eq!(
+            r1.answers[0].data,
+            RData::CNAME(CNAME(
+                Name::from_ascii("forcesafesearch.google.com.").unwrap()
+            ))
+        );
+        assert_eq!(
+            r1.answers[1].name,
+            Name::from_ascii("forcesafesearch.google.com.").unwrap()
+        );
+        assert_eq!(
+            r1.answers[1].data,
+            RData::A(A(Ipv4Addr::new(216, 239, 38, 120)))
+        );
+        assert_eq!(up_calls.load(Ordering::SeqCst), 1);
+
+        // 2. Second A query reuses L1 cache for chased target without hitting upstream again.
+        let r2 = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(2, "www.google.com.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(r2.answers.len(), 2);
+        assert_eq!(
+            r2.answers[1].data,
+            RData::A(A(Ipv4Addr::new(216, 239, 38, 120)))
+        );
+        assert_eq!(up_calls.load(Ordering::SeqCst), 1);
+
+        // 3. Explicit CNAME query returns only CNAME without chasing.
+        let r_cname = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(3, "www.google.com.", RecordType::CNAME),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(r_cname.answers.len(), 1);
+        assert_eq!(
+            r_cname.answers[0].data,
+            RData::CNAME(CNAME(
+                Name::from_ascii("forcesafesearch.google.com.").unwrap()
+            ))
+        );
+        assert_eq!(up_calls.load(Ordering::SeqCst), 1);
+
+        // 4. RD=0 skips chasing upstream and returns only CNAME.
+        let mut rd0_msg = Message::query();
+        rd0_msg.metadata.id = 4;
+        rd0_msg.metadata.recursion_desired = false;
+        rd0_msg.add_query(Query::query(
+            Name::from_ascii("www.google.com.").unwrap(),
+            RecordType::A,
+        ));
+        let r_rd0 = Message::from_vec(
+            &runtime
+                .handle_packet(&rd0_msg.to_vec().unwrap(), client, false)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(r_rd0.answers.len(), 1);
+        assert_eq!(up_calls.load(Ordering::SeqCst), 1);
+
+        up_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn cname_chase_resolves_local_override_chain_and_stops_loops() {
+        let (up_addr, up_calls, up_handle) =
+            spawn_mock_upstream(120, Ipv4Addr::new(9, 9, 9, 9)).await;
+
+        let meta = SnapshotMeta {
+            rrl: RrlConfig::default(),
+            reverse_zones: vec![],
+            subnet_policies: vec![SubnetPolicySpec {
+                cidr: "192.168.88.0/24".into(),
+                group_name: "lan".into(),
+                policy_profile: 1,
+                allow_recursion: true,
+                filtering_enabled: true,
+                block_action: BlockAction::BlockPageRedirect,
+                block_ipv4: Some("103.180.196.169".into()),
+                block_ipv6: None,
+                whitelist_domains: vec![],
+            }],
+            local_overrides: vec![
+                LocalOverrideSpec {
+                    name: "block.deka.net.id".into(),
+                    ttl: 300,
+                    a: vec!["103.180.196.169".into()],
+                    aaaa: vec![],
+                    cname: None,
+                    txt: vec![],
+                },
+                LocalOverrideSpec {
+                    name: "loop-a.test".into(),
+                    ttl: 60,
+                    a: vec![],
+                    aaaa: vec![],
+                    cname: Some("loop-b.test.".into()),
+                    txt: vec![],
+                },
+                LocalOverrideSpec {
+                    name: "loop-b.test".into(),
+                    ttl: 60,
+                    a: vec![],
+                    aaaa: vec![],
+                    cname: Some("loop-a.test.".into()),
+                    txt: vec![],
+                },
+            ],
+            whitelist_domains: vec![],
+            custom_blocklist: vec![CustomBlockRuleSpec {
+                domain: "cname.bad.test".into(),
+                action: Some(BlockAction::Cname("block.deka.net.id.".into())),
+            }],
+            default_block_ipv4: Some("103.180.196.169".into()),
+            default_block_ipv6: None,
+            block_ttl: 60,
+        };
+        let mut rpz = SuffixTrieBuilder::new();
+        rpz.insert("judi.test", 1);
+
+        let compiled = CompiledSnapshot::from_parts(1, 1, meta, rpz).unwrap();
+        let runtime = EdgeRuntime::new(
+            compiled,
+            UpstreamClient::new(up_addr, Duration::from_secs(2)),
+            L1Cache::new(1024, 60),
+            Arc::new(TelemetryRing::new(1024)),
+        );
+        let client: IpAddr = "192.168.88.10".parse().unwrap();
+
+        // 1. BlockAction::Cname pointing to local override resolves CNAME + local A without hitting upstream.
+        let blocked = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(1, "cname.bad.test.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            blocked.answers.len(),
+            2,
+            "expected CNAME + local override A, got {:?}",
+            blocked.answers
+        );
+        assert_eq!(
+            blocked.answers[0].data,
+            RData::CNAME(CNAME(Name::from_ascii("block.deka.net.id.").unwrap()))
+        );
+        assert_eq!(
+            blocked.answers[1].data,
+            RData::A(A(Ipv4Addr::new(103, 180, 196, 169)))
+        );
+        assert_eq!(up_calls.load(Ordering::SeqCst), 0);
+
+        // 2. CNAME loop terminates cleanly without hitting upstream or hanging.
+        let looped = Message::from_vec(
+            &runtime
+                .handle_packet(
+                    &make_query_wire(2, "loop-a.test.", RecordType::A),
+                    client,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(looped.metadata.response_code, ResponseCode::NoError);
+        assert!(looped.answers.len() <= MAX_CNAME_CHASE_DEPTH);
+        assert_eq!(up_calls.load(Ordering::SeqCst), 0);
+
+        // 3. Anti-leak invariant on BlockPageRedirect remains NODATA for AAAA/HTTPS/SVCB.
+        for qt in [RecordType::AAAA, RecordType::HTTPS, RecordType::SVCB] {
+            let leak = Message::from_vec(
+                &runtime
+                    .handle_packet(&make_query_wire(3, "judi.test.", qt), client, false)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(leak.metadata.response_code, ResponseCode::NoError);
+            assert!(
+                leak.answers.is_empty(),
+                "expected anti-leak NODATA for {qt:?}"
+            );
+        }
+
+        up_handle.abort();
     }
 }

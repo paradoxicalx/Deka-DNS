@@ -28,6 +28,7 @@ import type {
   EdgeStatsResponse,
   HostRebootResponse,
   ImportPreview,
+  OverrideImportPreview,
   RpzSourcesResponse,
   RpzSyncResponse,
   JoinTokenMeta,
@@ -262,6 +263,16 @@ export const api = {
     request<ImportPreview>('/api/v1/cluster/rpz/import-preview', {
       method: 'POST',
       body: JSON.stringify({ content, zone_hint: zoneHint ?? '' }),
+    }),
+
+  previewOverrideImport: (content: string, zoneHint?: string, defaultTtl = 300) =>
+    request<OverrideImportPreview>('/api/v1/cluster/rpz/override-import-preview', {
+      method: 'POST',
+      body: JSON.stringify({
+        content,
+        zone_hint: zoneHint ?? '',
+        default_ttl: defaultTtl,
+      }),
     }),
 
   reverseImportBind: (content: string, originHint?: string) =>
@@ -506,6 +517,9 @@ export const api = {
 
   nodeWsQueriesUrl: (nodeId: string, filter?: StreamFilter) =>
     wsUrl(`${nodeBase(nodeId)}/ws/queries`, filter ? { ...filter } : undefined),
+
+  nodeWsTerminalUrl: (nodeId: string, cols = 120, rows = 36) =>
+    wsUrl(`${nodeBase(nodeId)}/ws/terminal`, { cols, rows }),
 
   localHealth: () =>
     request<LocalHealthResponse>('/api/v1/local/health', { method: 'GET' }, { suppressAuthRedirect: true }),

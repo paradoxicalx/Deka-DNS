@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	defaultIPCTimeout    = 5 * time.Second
-	maxIPCResponseBytes  = 16 << 20 // 16 MiB cap for large DRAIN_TELEMETRY payloads.
-	ipcInitialScanBuffer = 64 * 1024
+	defaultIPCTimeout       = 5 * time.Second
+	defaultReloadIPCTimeout = 120 * time.Second
+	maxIPCResponseBytes     = 16 << 20 // 16 MiB cap for large DRAIN_TELEMETRY payloads.
+	ipcInitialScanBuffer    = 64 * 1024
 )
 
 // IPCError represents an application-level error returned by deka-edge over the Unix IPC socket.
@@ -128,18 +129,24 @@ func (c *Client) Stats(ctx context.Context) (StatsResponse, error) {
 }
 
 // ReloadSnapshot instructs deka-edge to validate and hot-swap the DEKASNAP snapshot at path.
+// Snapshot loads with large RPZ feeds (e.g. 10M+ domains) rebuild an in-memory trie, so it uses
+// at least defaultReloadIPCTimeout unless the caller context imposes a shorter deadline.
 func (c *Client) ReloadSnapshot(ctx context.Context, path string) (ReloadResponse, error) {
 	if strings.TrimSpace(path) == "" {
 		return ReloadResponse{}, errors.New("edge ipc RELOAD_SNAPSHOT: snapshot path cannot be empty")
 	}
 	var resp ReloadResponse
-	err := c.doRequest(ctx, "RELOAD_SNAPSHOT", struct {
+	timeout := defaultReloadIPCTimeout
+	if c != nil && c.timeout > timeout {
+		timeout = c.timeout
+	}
+	err := c.doRequestWithTimeout(ctx, "RELOAD_SNAPSHOT", struct {
 		Cmd  string `json:"cmd"`
 		Path string `json:"path"`
 	}{
 		Cmd:  "RELOAD_SNAPSHOT",
 		Path: path,
-	}, &resp)
+	}, &resp, timeout)
 	return resp, err
 }
 
@@ -167,6 +174,10 @@ func (c *Client) DrainTelemetry(ctx context.Context, max int) (DrainTelemetryRes
 }
 
 func (c *Client) doRequest(ctx context.Context, cmd string, reqPayload any, out any) error {
+	return c.doRequestWithTimeout(ctx, cmd, reqPayload, out, 0)
+}
+
+func (c *Client) doRequestWithTimeout(ctx context.Context, cmd string, reqPayload any, out any, overrideTimeout time.Duration) error {
 	if c == nil || strings.TrimSpace(c.socketPath) == "" {
 		return fmt.Errorf("edge ipc %s: socket path is empty", cmd)
 	}
@@ -175,6 +186,9 @@ func (c *Client) doRequest(ctx context.Context, cmd string, reqPayload any, out 
 	}
 
 	timeout := c.timeout
+	if overrideTimeout > 0 {
+		timeout = overrideTimeout
+	}
 	if timeout <= 0 {
 		timeout = defaultIPCTimeout
 	}

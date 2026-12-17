@@ -474,3 +474,41 @@ func (lw *lockedWriter) Write(p []byte) (int, error) {
 	defer lw.mu.Unlock()
 	return lw.w.Write(p)
 }
+
+func TestIPCClientReloadSnapshotExtendedTimeout(t *testing.T) {
+	if defaultReloadIPCTimeout != 120*time.Second {
+		t.Fatalf("defaultReloadIPCTimeout = %v, want 120s", defaultReloadIPCTimeout)
+	}
+
+	sockPath := startMockIPCServer(t, func(conn net.Conn) {
+		scanner := bufio.NewScanner(conn)
+		if scanner.Scan() {
+			time.Sleep(250 * time.Millisecond)
+			_, _ = io.WriteString(conn, `{"ok":true,"snapshot_version":11,"komdigi_serial":22,"rpz_domain_count":33,"reload_ms":250}`+"\n")
+		}
+	})
+
+	// Client has a short default timeout (100ms), shorter than the 250ms server delay.
+	client := NewClient(sockPath, 100*time.Millisecond)
+
+	// Regular Ping must still honor client.timeout (100ms) and fail.
+	if _, err := client.Ping(context.Background()); err == nil {
+		t.Fatal("expected Ping to time out at client.timeout (100ms)")
+	}
+
+	// ReloadSnapshot without caller deadline must succeed using defaultReloadIPCTimeout.
+	resp, err := client.ReloadSnapshot(context.Background(), "/var/lib/deka-dns/snapshots/active-edge.bin")
+	if err != nil {
+		t.Fatalf("ReloadSnapshot failed under short client timeout: %v", err)
+	}
+	if resp.SnapshotVersion != 11 || resp.RPZDomainCount != 33 {
+		t.Fatalf("unexpected ReloadResponse: %+v", resp)
+	}
+
+	// Caller deadline shorter than 250ms must still cancel ReloadSnapshot promptly.
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := client.ReloadSnapshot(ctx, "/var/lib/deka-dns/snapshots/active-edge.bin"); err == nil {
+		t.Fatal("expected ReloadSnapshot with 50ms context deadline to fail")
+	}
+}

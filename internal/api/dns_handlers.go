@@ -708,7 +708,7 @@ func (s *Server) handleClusterSyncAllPending(w http.ResponseWriter, r *http.Requ
 	)
 
 	probeTimeout := s.peerTimeout * 2
-	syncBudget := max(s.peerTimeout*10, 30*time.Second)
+	syncBudget := max(s.peerTimeout*24, 180*time.Second)
 
 	type syncItem struct {
 		synced      *syncer.SyncNodeResult
@@ -896,6 +896,31 @@ func (s *Server) handleClusterRPZImportPreview(w http.ResponseWriter, r *http.Re
 	}
 	if preview.ValidDomains == nil {
 		preview.ValidDomains = []string{}
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
+type rpzOverrideImportPreviewRequest struct {
+	Content    string `json:"content"`
+	ZoneHint   string `json:"zone_hint"`
+	DefaultTTL uint32 `json:"default_ttl"`
+}
+
+func (s *Server) handleClusterRPZOverrideImportPreview(w http.ResponseWriter, r *http.Request) {
+	var req rpzOverrideImportPreviewRequest
+	if err := decodeJSONBody(w, r, maxImportBodyBytes, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Content) == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "content must not be empty")
+		return
+	}
+
+	preview, err := rpz.ParseBindOverrideSnippet(strings.NewReader(req.Content), req.ZoneHint, req.DefaultTTL)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_OVERRIDE_SNIPPET", err.Error())
+		return
 	}
 	writeJSON(w, http.StatusOK, preview)
 }

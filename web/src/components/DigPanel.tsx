@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { AlertTriangle, Play, RefreshCw, Search, Server } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Play, RefreshCw, Search, Server } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang } from '../lib/i18n';
 import type { DigResult, UnreachablePeer } from '../lib/types';
@@ -189,23 +189,30 @@ export function DigPanel({
             }}
           />
 
-          <select
-            aria-label={translate(lang, 'dig.qtype')}
-            value={qtype}
-            onChange={(e) => setQtype(e.target.value)}
-            className="h-11 rounded-full border px-4 py-0 text-[13px] leading-[42px] font-mono-tabular outline-none cursor-pointer"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            {QTYPES.map((qt) => (
-              <option key={qt} value={qt}>
-                {qt}
-              </option>
-            ))}
-          </select>
+          <div className="relative inline-flex items-center">
+            <select
+              aria-label={translate(lang, 'dig.qtype')}
+              value={qtype}
+              onChange={(e) => setQtype(e.target.value)}
+              className="h-11 appearance-none rounded-full border pl-4 pr-9 py-0 text-[13px] leading-[42px] font-mono-tabular outline-none cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              {QTYPES.map((qt) => (
+                <option key={qt} value={qt}>
+                  {qt}
+                </option>
+              ))}
+            </select>
+            <ChevronDown
+              className="pointer-events-none absolute top-1/2 right-3.5 h-4 w-4 -translate-y-1/2"
+              style={{ color: 'var(--text-muted)' }}
+              aria-hidden="true"
+            />
+          </div>
 
           <label
             className="inline-flex h-11 items-center gap-2 rounded-full border px-4 text-[13px] cursor-pointer select-none"

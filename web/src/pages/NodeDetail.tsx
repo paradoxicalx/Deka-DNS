@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, CheckCircle2, Play, Power, RefreshCw, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Play, Power, RefreshCw, RotateCcw, Save, Terminal, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang } from '../lib/i18n';
 import type {
@@ -30,7 +30,7 @@ import type { Theme } from '../components/Shell';
 import { StatusBadge, variantForStatus } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
 import { DataTable, type Column } from '../components/ui/DataTable';
-import { CheckboxField, Field, Select, TextInput } from '../components/ui/Field';
+import { CheckboxField, Field, Select, TextArea, TextInput } from '../components/ui/Field';
 import { Modal } from '../components/ui/Modal';
 import { Notice } from '../components/ui/Notice';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -49,6 +49,7 @@ interface NodeDetailProps {
   overview: ClusterOverview | null;
   peers: Peer[];
   onBackToCluster: () => void;
+  onOpenTerminal?: (nodeId: string) => void;
   onRefreshCluster: () => Promise<void>;
 }
 
@@ -65,6 +66,10 @@ const DEFAULT_UNBOUND_CONFIG: UnboundConfig = {
   qname_minimisation: true,
   serve_expired: true,
   serve_expired_ttl: 86400,
+  edns_buffer_size: 0,
+  disable_dnssec: false,
+  forwarders: [],
+  forward_first: false,
   root_hints_path: '/usr/share/dns/root.hints',
   auto_trust_anchor_path: '/var/lib/unbound/root.key',
 };
@@ -102,6 +107,7 @@ export function NodeDetail({
   overview,
   peers,
   onBackToCluster,
+  onOpenTerminal,
   onRefreshCluster,
 }: NodeDetailProps) {
   const canMutate = user.role !== 'viewer';
@@ -126,6 +132,7 @@ export function NodeDetail({
 
   // Unbound form state
   const [ubConfig, setUbConfig] = useState<UnboundConfig>(DEFAULT_UNBOUND_CONFIG);
+  const [ubForwardersText, setUbForwardersText] = useState('');
   const [ubNote, setUbNote] = useState('');
   const [ubFlushZone, setUbFlushZone] = useState('');
   const [expandedSnapId, setExpandedSnapId] = useState<string | null>(null);
@@ -205,6 +212,7 @@ export function NodeDetail({
             try {
               const parsed = JSON.parse(ubPol.payload_json) as Partial<UnboundConfig>;
               setUbConfig((prev) => ({ ...prev, ...parsed }));
+              setUbForwardersText((parsed.forwarders ?? []).join('\n'));
             } catch {
               // ignore malformed policy json
             }
@@ -364,9 +372,18 @@ export function NodeDetail({
     if (!canMutate || actionBusy) return;
     setActionBusy('ub-apply');
     setFeedback(null);
+    const forwarders = ubForwardersText
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const payloadConfig: UnboundConfig = {
+      ...ubConfig,
+      forwarders,
+      forward_first: forwarders.length > 0 ? Boolean(ubConfig.forward_first) : false,
+    };
     try {
       const snap = await api.nodeUnboundApply(nodeId, {
-        config: ubConfig,
+        config: payloadConfig,
         note: ubNote.trim() || undefined,
       });
       setUbNote('');
@@ -731,6 +748,16 @@ export function NodeDetail({
             )}
             {isAdmin && (
               <>
+                {onOpenTerminal && (
+                  <Button
+                    variant="secondary"
+                    icon={Terminal}
+                    disabled={busy || !isOnline}
+                    onClick={() => onOpenTerminal(nodeId)}
+                  >
+                    {translate(lang, 'node.openTerminal')}
+                  </Button>
+                )}
                 <Button
                   variant="secondary"
                   icon={RotateCcw}
@@ -1007,13 +1034,30 @@ export function NodeDetail({
               actions={<HelpTip lang={lang} text={translate(lang, 'help.unboundSnapshots')} />}
             >
               <div className="space-y-5">
-                <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
+                <div className="grid grid-cols-2 gap-4 lg:grid-cols-6">
                   {numField('ub-threads', translate(lang, 'node.unboundThreads'), translate(lang, 'help.nodeUnboundThreads'), ubConfig.num_threads, 1, (n) => setUbConfig({ ...ubConfig, num_threads: n }), 1, 64)}
                   {numField('ub-msg', translate(lang, 'node.unboundMsgCache'), translate(lang, 'help.nodeUnboundMsg'), ubConfig.msg_cache_size_mb, 16, (n) => setUbConfig({ ...ubConfig, msg_cache_size_mb: n }), 16)}
                   {numField('ub-rrset', translate(lang, 'node.unboundRrsetCache'), translate(lang, 'help.nodeUnboundRrset'), ubConfig.rrset_cache_size_mb, 32, (n) => setUbConfig({ ...ubConfig, rrset_cache_size_mb: n }), 32)}
                   {numField('ub-out', translate(lang, 'node.unboundOutgoing'), translate(lang, 'help.nodeUnboundOutgoing'), ubConfig.outgoing_range, 256, (n) => setUbConfig({ ...ubConfig, outgoing_range: n }), 1024)}
                   {numField('ub-ttl', translate(lang, 'node.unboundServeExpiredTtl'), translate(lang, 'help.nodeUnboundExpiredTtl'), ubConfig.serve_expired_ttl, 0, (n) => setUbConfig({ ...ubConfig, serve_expired_ttl: n }), 0)}
+                  {numField('ub-edns', translate(lang, 'node.unboundEdnsBuffer'), translate(lang, 'help.nodeUnboundEdnsBuffer'), ubConfig.edns_buffer_size ?? 0, 0, (n) => setUbConfig({ ...ubConfig, edns_buffer_size: n }), 0, 4096)}
                 </div>
+
+                <Field
+                  label={translate(lang, 'node.unboundForwarders')}
+                  htmlFor="ub-forwarders"
+                  lang={lang}
+                  help={translate(lang, 'help.nodeUnboundForwarders')}
+                >
+                  <TextArea
+                    id="ub-forwarders"
+                    rows={2}
+                    disabled={!canMutate}
+                    value={ubForwardersText}
+                    onChange={(e) => setUbForwardersText(e.target.value)}
+                    placeholder={translate(lang, 'node.unboundForwardersPlaceholder')}
+                  />
+                </Field>
 
                 <fieldset className="m-0 flex flex-wrap gap-x-6 gap-y-3 border-0 p-0">
                   <legend className="sr-only">{translate(lang, 'node.unboundOptions')}</legend>
@@ -1036,6 +1080,22 @@ export function NodeDetail({
                       help={translate(lang, helpKey)}
                     />
                   ))}
+                  <CheckboxField
+                    label={translate(lang, 'node.unboundForwardFirst')}
+                    checked={Boolean(ubConfig.forward_first)}
+                    disabled={!canMutate || ubForwardersText.trim().length === 0}
+                    onChange={(checked) => setUbConfig({ ...ubConfig, forward_first: checked })}
+                    lang={lang}
+                    help={translate(lang, 'help.nodeUnboundForwardFirst')}
+                  />
+                  <CheckboxField
+                    label={translate(lang, 'node.unboundDisableDnssec')}
+                    checked={Boolean(ubConfig.disable_dnssec)}
+                    disabled={!canMutate}
+                    onChange={(checked) => setUbConfig({ ...ubConfig, disable_dnssec: checked })}
+                    lang={lang}
+                    help={translate(lang, 'help.nodeUnboundDisableDnssec')}
+                  />
                 </fieldset>
 
                 {canMutate && (

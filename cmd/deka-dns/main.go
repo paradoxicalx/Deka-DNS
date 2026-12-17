@@ -35,6 +35,7 @@ import (
 	"github.com/deka-dns/deka-dns/internal/store"
 	"github.com/deka-dns/deka-dns/internal/syncer"
 	"github.com/deka-dns/deka-dns/internal/telemetry"
+	"github.com/deka-dns/deka-dns/internal/terminal"
 	"github.com/deka-dns/deka-dns/internal/unbound"
 	"github.com/deka-dns/deka-dns/internal/updater"
 	"gopkg.in/yaml.v3"
@@ -547,6 +548,7 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 	srv.SetPowerController(api.NewSystemdPowerController(func() {
 		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
 	}))
+	srv.SetTerminalSpawner(terminal.NewLocalSpawner())
 
 	edgeClient := edge.NewClient(cfg.EdgeSocketPath, cfg.PeerTimeout)
 	komdigiSyncer := rpz.NewSyncer(cfg.DataDir, nodeID, st)

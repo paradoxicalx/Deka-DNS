@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Ban,
   CheckCircle2,
+  ChevronDown,
   RefreshCw,
   ShieldCheck,
   X,
@@ -297,24 +298,31 @@ export function DomainDrilldown({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label={translate(lang, 'common.node')}
-              value={scopeNode}
-              onChange={(e) => setScopeNode(e.target.value)}
-              className="rounded-full border px-3.5 py-1.5 text-[12.5px] outline-none cursor-pointer"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              <option value="all">{translate(lang, 'explorer.scopeCluster')}</option>
-              {onlineNodes.map((n) => (
-                <option key={n.node_id} value={n.node_id}>
-                  {n.name || n.node_id}
-                </option>
-              ))}
-            </select>
+            <div className="relative inline-flex items-center">
+              <select
+                aria-label={translate(lang, 'common.node')}
+                value={scopeNode}
+                onChange={(e) => setScopeNode(e.target.value)}
+                className="appearance-none rounded-full border pl-3.5 pr-9 py-1.5 text-[12.5px] outline-none cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <option value="all">{translate(lang, 'explorer.scopeCluster')}</option>
+                {onlineNodes.map((n) => (
+                  <option key={n.node_id} value={n.node_id}>
+                    {n.name || n.node_id}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                className="pointer-events-none absolute top-1/2 right-3.5 h-3.5 w-3.5 -translate-y-1/2"
+                style={{ color: 'var(--text-muted)' }}
+                aria-hidden="true"
+              />
+            </div>
 
             {canMutate ? (
               <>

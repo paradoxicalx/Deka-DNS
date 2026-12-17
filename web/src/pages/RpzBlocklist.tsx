@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { CheckCircle2, FileUp, Pencil, Plus, RefreshCw, Save, Search, Trash2, Upload } from 'lucide-react';
+import { CheckCircle2, FileUp, Pencil, Plus, RefreshCw, Save, Search, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import { ApiError, api } from '../lib/api';
 import { translate, type Lang, type RouteId } from '../lib/i18n';
+import {
+  SAFESEARCH_PRESETS,
+  buildPresetOverrides,
+  mergeLocalOverrides,
+  type SafeSearchPreset,
+} from '../lib/safesearchPresets';
 import {
   findAndParsePolicy,
   formatBlockAction,
@@ -21,6 +27,7 @@ import type {
   CustomBlockRuleSpec,
   ImportPreview,
   LocalOverrideSpec,
+  OverrideImportPreview,
   Peer,
   RpzLegacyConfig,
   RpzSource,
@@ -295,6 +302,16 @@ export function RpzBlocklist({
   const [ovCname, setOvCname] = useState('');
   const [ovTxtText, setOvTxtText] = useState('');
 
+  // Override Bulk Import modal state
+  const [ovBulkOpen, setOvBulkOpen] = useState(false);
+  const [ovBulkContent, setOvBulkContent] = useState('');
+  const [ovBulkZoneHint, setOvBulkZoneHint] = useState('');
+  const [ovBulkDefaultTtl, setOvBulkDefaultTtl] = useState('300');
+  const [ovBulkAnalyzing, setOvBulkAnalyzing] = useState(false);
+  const [ovBulkPreview, setOvBulkPreview] = useState<OverrideImportPreview | null>(null);
+  const [ovBulkError, setOvBulkError] = useState<string | null>(null);
+  const [ovBulkIncludeWhitelist, setOvBulkIncludeWhitelist] = useState(true);
+
   const loadSeqRef = useRef(0);
   const statusSeqRef = useRef(0);
 
@@ -374,13 +391,16 @@ export function RpzBlocklist({
   }, [loadNodeRpzStates]);
 
   useEffect(() => {
-    if (!bulkOpen) return;
+    if (!bulkOpen && !ovBulkOpen) return;
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setBulkOpen(false);
+      if (ev.key === 'Escape') {
+        setBulkOpen(false);
+        setOvBulkOpen(false);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [bulkOpen]);
+  }, [bulkOpen, ovBulkOpen]);
 
   const policyMeta = (key: string) => policies.find((p) => p.key === key);
 
@@ -559,6 +579,85 @@ export function RpzBlocklist({
     setFeedback({
       kind: 'ok',
       text: `Merged ${additions.length.toLocaleString()} new domain(s) into Custom Blocklist draft. Click "${translate(lang, 'policy.saveMarksPending')}" to persist.`,
+    });
+  };
+
+  const handleApplySafeSearchPreset = (preset: SafeSearchPreset) => {
+    if (!canMutate) return;
+    const { next, added, skipped } = mergeLocalOverrides(localOverrides, buildPresetOverrides(preset));
+    setLocalOverrides(next);
+    setFeedback({
+      kind: 'ok',
+      text: `${preset.cnameTarget}: +${added.toLocaleString()} added${skipped > 0 ? ` (${skipped.toLocaleString()} already present)` : ''}. Click "${translate(lang, 'policy.saveMarksPending')}" to persist.`,
+    });
+  };
+
+  const handleOvBulkFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setOvBulkContent(text);
+      setOvBulkPreview(null);
+      setOvBulkError(null);
+    } catch (err) {
+      setOvBulkError(err instanceof Error ? err.message : 'Failed to read file');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleRunOvBulkPreview = async () => {
+    if (!canMutate || ovBulkAnalyzing) return;
+    if (!ovBulkContent.trim()) {
+      setOvBulkError('Please paste BIND9 RPZ content or upload a file first.');
+      return;
+    }
+    const ttl = Number(ovBulkDefaultTtl);
+    if (!Number.isInteger(ttl) || ttl < 1 || ttl > 4294967295) {
+      setOvBulkError('Default TTL must be an integer between 1 and 4294967295.');
+      return;
+    }
+    setOvBulkAnalyzing(true);
+    setOvBulkError(null);
+    try {
+      const preview = await api.previewOverrideImport(ovBulkContent, ovBulkZoneHint.trim(), ttl);
+      setOvBulkPreview(preview);
+    } catch (err) {
+      setOvBulkError(err instanceof Error ? err.message : 'Override preview request failed');
+      setOvBulkPreview(null);
+    } finally {
+      setOvBulkAnalyzing(false);
+    }
+  };
+
+  const handleApplyOvBulkPreview = () => {
+    if (!ovBulkPreview) return;
+    const { next, added, skipped } = mergeLocalOverrides(localOverrides, ovBulkPreview.overrides);
+    setLocalOverrides(next);
+
+    let wlAdded = 0;
+    if (ovBulkIncludeWhitelist && ovBulkPreview.whitelist_domains.length > 0) {
+      const existingWl = new Set(whitelist.map(normalizeDomain));
+      const newWl: string[] = [];
+      for (const dom of ovBulkPreview.whitelist_domains) {
+        const norm = normalizeDomain(dom);
+        if (norm && !existingWl.has(norm)) {
+          existingWl.add(norm);
+          newWl.push(norm);
+        }
+      }
+      wlAdded = newWl.length;
+      if (newWl.length > 0) {
+        setWhitelist((prev) => [...prev, ...newWl]);
+      }
+    }
+
+    setOvBulkOpen(false);
+    const wlNote = wlAdded > 0 ? ` and +${wlAdded.toLocaleString()} whitelist domain(s) (remember to save whitelist too)` : '';
+    setFeedback({
+      kind: 'ok',
+      text: `Merged ${added.toLocaleString()} override(s)${skipped > 0 ? ` (${skipped.toLocaleString()} skipped)` : ''}${wlNote}. Click "${translate(lang, 'policy.saveMarksPending')}" to persist.`,
     });
   };
 
@@ -1335,10 +1434,56 @@ export function RpzBlocklist({
           actions={
             <>
               <HelpTip lang={lang} text={translate(lang, 'rpz.helpOverrides')} align="right" />
+              {canMutate && (
+                <Button
+                  variant="secondary"
+                  icon={Upload}
+                  onClick={() => {
+                    setOvBulkPreview(null);
+                    setOvBulkError(null);
+                    setOvBulkOpen(true);
+                  }}
+                >
+                  {translate(lang, 'rpz.ovBulkImportBtn')}
+                </Button>
+              )}
               {saveButton('local_overrides', localOverrides)}
             </>
           }
         >
+          {canMutate && (
+            <div
+              className="flex flex-wrap items-center gap-2 border-b px-5 py-3"
+              style={{ borderColor: 'var(--divider-soft)', backgroundColor: 'var(--bg-subtle)' }}
+            >
+              <span className="inline-flex items-center gap-1.5 text-label font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                {translate(lang, 'rpz.safesearchPresets')}
+              </span>
+              <HelpTip lang={lang} text={translate(lang, 'rpz.helpSafesearchPresets')} />
+              {SAFESEARCH_PRESETS.map((preset) => {
+                const labelKey =
+                  preset.id === 'google_safesearch'
+                    ? 'rpz.presetGoogle'
+                    : preset.id === 'youtube_restricted'
+                      ? 'rpz.presetYoutube'
+                      : preset.id === 'bing_strict'
+                        ? 'rpz.presetBing'
+                        : 'rpz.presetDuckDuckGo';
+                return (
+                  <Button
+                    key={preset.id}
+                    variant="secondary"
+                    size="sm"
+                    icon={Plus}
+                    onClick={() => handleApplySafeSearchPreset(preset)}
+                  >
+                    {translate(lang, labelKey)}
+                  </Button>
+                );
+              })}
+            </div>
+          )}
           {canMutate && (
             <form onSubmit={handleSaveOverrideItem} className="space-y-4 border-b px-5 py-4" style={{ borderColor: 'var(--divider-soft)' }}>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
@@ -1624,6 +1769,136 @@ export function RpzBlocklist({
                     </Button>
                   </div>
                 </>
+              )}
+            </div>
+          )}
+        </Modal>
+      )}
+
+      {ovBulkOpen && (
+        <Modal
+          size="lg"
+          title={translate(lang, 'rpz.ovBulkModalTitle')}
+          closeLabel={translate(lang, 'common.close')}
+          onClose={() => setOvBulkOpen(false)}
+        >
+          <p className="m-0 text-body" style={{ color: 'var(--text-secondary)' }}>
+            {translate(lang, 'rpz.ovBulkHelp')}
+          </p>
+
+          <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-4">
+            <div>
+              <label className="apple-pressable inline-flex h-[34px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-chip border border-[var(--border)] bg-[var(--bg-surface-2)] px-3.5 text-label text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]">
+                <Upload className="h-4 w-4" aria-hidden="true" />
+                <span>{translate(lang, 'rpz.bulkUploadFile')}</span>
+                <input
+                  type="file"
+                  accept=".txt,.hosts,.zone,.rpz,.list,.db"
+                  onChange={(e) => void handleOvBulkFileUpload(e)}
+                  className="hidden"
+                />
+              </label>
+            </div>
+            <div className="sm:col-span-2">
+              <Field label={translate(lang, 'rpz.bulkZoneHint')} htmlFor="kd-ov-bulk-zone" lang={lang} help={translate(lang, 'help.rpzOvZoneHint')}>
+                <TextInput
+                  id="kd-ov-bulk-zone"
+                  type="text"
+                  value={ovBulkZoneHint}
+                  onChange={(e) => setOvBulkZoneHint(e.target.value)}
+                  placeholder="forcesafesearch"
+                />
+              </Field>
+            </div>
+            <Field label={translate(lang, 'rpz.ovBulkDefaultTtl')} htmlFor="kd-ov-bulk-ttl" lang={lang} help={translate(lang, 'help.rpzOvDefaultTtl')}>
+              <TextInput
+                id="kd-ov-bulk-ttl"
+                type="number"
+                min={1}
+                value={ovBulkDefaultTtl}
+                onChange={(e) => setOvBulkDefaultTtl(e.target.value)}
+              />
+            </Field>
+          </div>
+
+          <TextArea
+            rows={7}
+            aria-label={translate(lang, 'rpz.bulkContentPlaceholder')}
+            value={ovBulkContent}
+            onChange={(e) => setOvBulkContent(e.target.value)}
+            placeholder="google.com CNAME forcesafesearch.google.com.&#10;*.reddit.com. CNAME rpz-passthru."
+          />
+
+          <div className="flex justify-end">
+            <Button icon={Search} loading={ovBulkAnalyzing} onClick={() => void handleRunOvBulkPreview()}>
+              {ovBulkAnalyzing ? translate(lang, 'rpz.bulkAnalyzing') : translate(lang, 'rpz.bulkPreviewRun')}
+            </Button>
+          </div>
+
+          {ovBulkError && (
+            <Notice tone="danger">
+              <span className="font-mono-tabular">{ovBulkError}</span>
+            </Notice>
+          )}
+
+          {ovBulkPreview && (
+            <div className="space-y-4">
+              <StatStrip
+                items={[
+                  { label: translate(lang, 'rpz.ovBulkOverrides'), value: ovBulkPreview.overrides.length.toLocaleString(), tone: 'ok' },
+                  { label: translate(lang, 'rpz.ovBulkPassthru'), value: ovBulkPreview.whitelist_domains.length.toLocaleString() },
+                  { label: translate(lang, 'rpz.bulkDuplicate'), value: ovBulkPreview.duplicate_count.toLocaleString() },
+                  {
+                    label: translate(lang, 'rpz.bulkInvalid'),
+                    value: ovBulkPreview.invalid_count.toLocaleString(),
+                    tone: ovBulkPreview.invalid_count > 0 ? 'warn' : 'default',
+                  },
+                  { label: translate(lang, 'rpz.ovBulkSkippedMeta'), value: ovBulkPreview.skipped_meta_count.toLocaleString() },
+                ]}
+              />
+
+              {ovBulkPreview.overrides.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-label font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    {translate(lang, 'rpz.ovBulkSamplePreview')}
+                  </div>
+                  <pre
+                    className="m-0 max-h-36 overflow-auto rounded-ctl border p-3 font-mono-tabular text-caption"
+                    style={{ backgroundColor: 'var(--bg-inset)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  >
+                    {ovBulkPreview.overrides
+                      .slice(0, 100)
+                      .map((ov) => {
+                        if (ov.cname) return `${ov.name} (${ov.ttl}s) -> CNAME ${ov.cname}`;
+                        const parts = [
+                          ...(ov.a.length ? [`A=${ov.a.join(',')}`] : []),
+                          ...(ov.aaaa.length ? [`AAAA=${ov.aaaa.join(',')}`] : []),
+                          ...(ov.txt.length ? [`TXT=${ov.txt.join('|')}`] : []),
+                        ];
+                        return `${ov.name} (${ov.ttl}s) -> ${parts.join(' ')}`;
+                      })
+                      .join('\n')}
+                  </pre>
+                </div>
+              )}
+
+              {(ovBulkPreview.overrides.length > 0 || ovBulkPreview.whitelist_domains.length > 0) && (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4" style={{ borderColor: 'var(--divider-soft)' }}>
+                  <div>
+                    {ovBulkPreview.whitelist_domains.length > 0 && (
+                      <CheckboxField
+                        label={translate(lang, 'rpz.ovBulkIncludeWhitelist')}
+                        lang={lang}
+                        help={translate(lang, 'help.rpzOvIncludeWhitelist')}
+                        checked={ovBulkIncludeWhitelist}
+                        onChange={(checked) => setOvBulkIncludeWhitelist(checked)}
+                      />
+                    )}
+                  </div>
+                  <Button icon={CheckCircle2} onClick={handleApplyOvBulkPreview}>
+                    {translate(lang, 'rpz.ovBulkApplyBtn')}
+                  </Button>
+                </div>
               )}
             </div>
           )}

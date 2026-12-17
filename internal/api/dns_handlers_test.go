@@ -588,7 +588,7 @@ func TestDNSClusterRoutesKomdigiSyncAndImperativeSyncE2E(t *testing.T) {
 		t.Fatalf("expected ns2 edge flush count 1, got %d", edgeMock2.flushes())
 	}
 
-	ubApplyBody := `{"config":{"listen_addr":"127.0.0.1@5353","control_addr":"127.0.0.1@8953","num_threads":2,"msg_cache_size_mb":32,"rrset_cache_size_mb":64,"outgoing_range":4096,"prefetch":true,"prefetch_key":true,"qname_minimisation":true,"serve_expired":true,"serve_expired_ttl":86400},"note":"initial tune"}`
+	ubApplyBody := `{"config":{"listen_addr":"127.0.0.1@5353","control_addr":"127.0.0.1@8953","num_threads":2,"msg_cache_size_mb":32,"rrset_cache_size_mb":64,"outgoing_range":4096,"prefetch":true,"prefetch_key":true,"qname_minimisation":true,"serve_expired":true,"serve_expired_ttl":86400,"edns_buffer_size":2048,"forwarders":["203.119.13.77","203.119.13.78"],"forward_first":true},"note":"initial tune"}`
 	resp, err = adminClient.Post("https://"+addr1+"/api/v1/local/unbound/apply", "application/json", strings.NewReader(ubApplyBody))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("unbound apply failed: status=%v err=%v", resp, err)
@@ -598,6 +598,16 @@ func TestDNSClusterRoutesKomdigiSyncAndImperativeSyncE2E(t *testing.T) {
 	resp.Body.Close()
 	if ubSnap.ID == "" {
 		t.Fatalf("expected snapshot ID from unbound apply")
+	}
+
+	ubBadBody := `{"config":{"listen_addr":"127.0.0.1@5353","control_addr":"127.0.0.1@8953","num_threads":2,"msg_cache_size_mb":32,"rrset_cache_size_mb":64,"outgoing_range":4096,"forwarders":["127.0.0.1"]}}`
+	resp, err = adminClient.Post("https://"+addr1+"/api/v1/local/unbound/apply", "application/json", strings.NewReader(ubBadBody))
+	if err != nil {
+		t.Fatalf("unbound apply bad forwarder request failed: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("unbound apply bad forwarder status = %d, want 422", resp.StatusCode)
 	}
 
 	resp, err = viewerClient.Get("https://" + addr1 + "/api/v1/local/unbound/snapshots")
@@ -637,6 +647,29 @@ func TestDNSClusterRoutesKomdigiSyncAndImperativeSyncE2E(t *testing.T) {
 	resp.Body.Close()
 	if len(rpzPrev.ValidDomains) != 2 || rpzPrev.DuplicateCount != 1 || rpzPrev.InvalidCount != 1 {
 		t.Fatalf("unexpected rpz import preview: %+v", rpzPrev)
+	}
+
+	ovReq, _ := json.Marshal(map[string]any{
+		"content":     "$TTL 128\n*.reddit.com. CNAME rpz-passthru.\ngoogle.com CNAME forcesafesearch.google.com.\n",
+		"default_ttl": 300,
+	})
+	resp, err = viewerClient.Post("https://"+addr1+"/api/v1/cluster/rpz/override-import-preview", "application/json", bytes.NewReader(ovReq))
+	if err != nil {
+		t.Fatalf("viewer override-import-preview request failed: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("viewer override-import-preview status = %d, want 403", resp.StatusCode)
+	}
+	resp, err = adminClient.Post("https://"+addr1+"/api/v1/cluster/rpz/override-import-preview", "application/json", bytes.NewReader(ovReq))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("rpz override-import-preview failed: status=%v err=%v", resp, err)
+	}
+	var ovPrev rpz.OverrideImportPreview
+	_ = json.NewDecoder(resp.Body).Decode(&ovPrev)
+	resp.Body.Close()
+	if len(ovPrev.Overrides) != 1 || ovPrev.Overrides[0].Name != "google.com" || len(ovPrev.WhitelistDomains) != 1 || ovPrev.WhitelistDomains[0] != "reddit.com" {
+		t.Fatalf("unexpected override import preview: %+v", ovPrev)
 	}
 
 	bindZone := `$TTL 3600

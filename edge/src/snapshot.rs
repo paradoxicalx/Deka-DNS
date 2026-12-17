@@ -17,11 +17,11 @@ pub const FLAG_ZSTD: u16 = 0x0001;
 /// + 4 (komdigi_serial) + 8 (created_at) + 4 (payload_len) + 32 (payload_sha256) = 68.
 pub const HEADER_LEN: usize = 68;
 
-/// Maximum metadata JSON length (64 MiB).
-pub const MAX_META_LEN: usize = 64 * 1024 * 1024;
+/// Maximum metadata JSON length (128 MiB).
+pub const MAX_META_LEN: usize = 128 * 1024 * 1024;
 
-/// Maximum uncompressed payload bytes read from disk or zstd stream (512 MiB zip-bomb guard).
-pub const MAX_UNCOMPRESSED_PAYLOAD_LEN: u64 = 512 * 1024 * 1024;
+/// Maximum uncompressed payload bytes read from disk or zstd stream (1.5 GiB zip-bomb guard).
+pub const MAX_UNCOMPRESSED_PAYLOAD_LEN: u64 = 1536 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotHeader {
@@ -619,10 +619,16 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_scale_limits_match_production_rpz_feed() {
+        assert_eq!(MAX_META_LEN, 128 * 1024 * 1024);
+        assert_eq!(MAX_UNCOMPRESSED_PAYLOAD_LEN, 1536 * 1024 * 1024);
+    }
+
+    #[test]
     fn rejects_oversized_meta_len_and_rpz_count_mismatch() {
-        // Oversized meta_len (> 64 MiB)
+        // Oversized meta_len (> MAX_META_LEN)
         let mut payload = Vec::new();
-        payload.extend_from_slice(&((64u32 * 1024 * 1024) + 1).to_be_bytes());
+        payload.extend_from_slice(&((MAX_META_LEN as u32) + 1).to_be_bytes());
         let wrapped = wrap_payload_bytes(1, 1, 1, 0, &payload);
         assert!(matches!(
             decode_snapshot_reader(wrapped.as_slice(), |_| {}),

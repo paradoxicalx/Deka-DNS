@@ -410,3 +410,12 @@ func TestNormalizeSnapshotMetaEmptyOptionalPointers(t *testing.T) {
 		t.Fatalf("expected empty local_override cname to normalize to nil, got %#v", lo["cname"])
 	}
 }
+
+func TestSnapshotScaleLimits(t *testing.T) {
+	if MaxMetaLen != 128*1024*1024 {
+		t.Fatalf("MaxMetaLen = %d, want %d", MaxMetaLen, 128*1024*1024)
+	}
+	if MaxUncompressedPayloadLen != 1536*1024*1024 {
+		t.Fatalf("MaxUncompressedPayloadLen = %d, want %d", MaxUncompressedPayloadLen, 1536*1024*1024)
+	}
+}

@@ -47,7 +47,7 @@ const (
 const (
 	defaultBlockTTL          uint32 = 60
 	defaultPeerTimeout              = 5 * time.Second
-	minBundleTransferTimeout        = 60 * time.Second
+	minBundleTransferTimeout        = 180 * time.Second
 	maxMirrorErrorBytes             = 4096
 	postCommitTimeout               = 2 * time.Second
 	appliedSnapshotMetaKey          = "applied_snapshot_meta"

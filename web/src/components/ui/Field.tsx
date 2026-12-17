@@ -1,4 +1,5 @@
 import { forwardRef, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
+import { ChevronDown } from 'lucide-react';
 import type { Lang } from '../../lib/i18n';
 import { HelpTip } from '../HelpTip';
 
@@ -78,11 +79,18 @@ type SelectProps = Omit<SelectHTMLAttributes<HTMLSelectElement>, 'className' | '
 
 export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select(props, ref) {
   return (
-    <select
-      {...props}
-      ref={ref}
-      className="h-10 w-full cursor-pointer rounded-ctl border border-[var(--border-strong)] bg-[var(--bg-surface-2)] px-3 text-body text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-60"
-    />
+    <div className="relative w-full">
+      <select
+        {...props}
+        ref={ref}
+        className="h-10 w-full cursor-pointer appearance-none rounded-ctl border border-[var(--border-strong)] bg-[var(--bg-surface-2)] pl-3.5 pr-10 text-body text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-60"
+      />
+      <ChevronDown
+        className="pointer-events-none absolute top-1/2 right-3.5 h-4 w-4 -translate-y-1/2"
+        style={{ color: 'var(--text-muted)' }}
+        aria-hidden="true"
+      />
+    </div>
   );
 });
 

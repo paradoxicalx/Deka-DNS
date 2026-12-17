@@ -12,6 +12,7 @@ export type RouteId =
   | 'users-audit'
   | 'alert-rules'
   | 'system-updates'
+  | 'terminal'
   | 'node-detail';
 
 const enMessages = {
@@ -56,6 +57,7 @@ const enMessages = {
   'nav.usersAudit': 'Users & Audit Log',
   'nav.alertRules': 'Alert Rules & Webhooks',
   'nav.systemUpdates': 'System Updates',
+  'nav.terminal': 'VPS Terminal',
 
   // Roles & Node Roles
   'role.admin': 'admin',
@@ -268,6 +270,11 @@ const enMessages = {
   'node.unboundQnameMin': 'QNAME Minimisation',
   'node.unboundServeExpired': 'Serve Expired',
   'node.unboundServeExpiredTtl': 'Serve Expired TTL (s)',
+  'node.unboundEdnsBuffer': 'EDNS / Max UDP (B)',
+  'node.unboundForwarders': 'Upstream Forwarders (optional)',
+  'node.unboundForwardersPlaceholder': 'Leave blank for full root iterative recursion, or list IPs (e.g. 203.119.13.77, 203.119.13.78)',
+  'node.unboundForwardFirst': 'Forward First (fallback to root)',
+  'node.unboundDisableDnssec': 'Disable DNSSEC Validation',
   'node.unboundNote': 'Change Note',
   'node.unboundNotePlaceholder': 'e.g. Increase RRSet cache for peak hours',
   'node.unboundApply': 'Validate & Apply Config',
@@ -526,7 +533,28 @@ const enMessages = {
   'rpz.addOverride': 'Add Override',
   'rpz.updateOverride': 'Update Override',
   'rpz.helpOverrides':
-    'Local Overrides answer split-horizon A/AAAA/CNAME/TXT queries directly at deka-edge (:53) before recursion.',
+    'Local Overrides answer split-horizon A/AAAA/CNAME/TXT queries directly at deka-edge (:53) before recursion. When a CNAME override is queried for A/AAAA, deka-edge chases the CNAME target through Unbound/L1 cache.',
+  'rpz.safesearchPresets': 'SafeSearch Presets',
+  'rpz.helpSafesearchPresets':
+    'One-click presets add CNAME overrides that force SafeSearch / Restricted Mode across search engines and YouTube. After applying a preset, click Save (Marks Pending) and Sync Now.',
+  'rpz.presetGoogle': 'Google SafeSearch (386)',
+  'rpz.presetYoutube': 'YouTube Restricted (5)',
+  'rpz.presetBing': 'Bing Strict (2)',
+  'rpz.presetDuckDuckGo': 'DuckDuckGo Safe (1)',
+  'rpz.ovBulkImportBtn': 'Import BIND9 RPZ',
+  'rpz.ovBulkModalTitle': 'Import BIND9 RPZ Overrides & Passthru',
+  'rpz.ovBulkHelp':
+    'Paste a BIND9 RPZ snippet (such as forcesafesearch) or upload a .zone / .txt file. CNAME/A/AAAA/TXT entries become Local Overrides; rpz-passthru entries can be merged into Global Whitelist.',
+  'rpz.ovBulkDefaultTtl': 'Default TTL (s)',
+  'rpz.ovBulkOverrides': 'Valid Overrides',
+  'rpz.ovBulkPassthru': 'Passthru Whitelist',
+  'rpz.ovBulkSkippedMeta': 'Meta / SOA / NS Skipped',
+  'rpz.ovBulkIncludeWhitelist': 'Also merge rpz-passthru entries into Global Whitelist draft',
+  'rpz.ovBulkApplyBtn': 'Merge Overrides into Draft',
+  'rpz.ovBulkSamplePreview': 'Parsed Overrides Preview (first 100)',
+  'help.rpzOvDefaultTtl': 'TTL (seconds) assigned to imported records that do not specify an explicit TTL or $TTL directive.',
+  'help.rpzOvZoneHint': 'Optional RPZ zone suffix (e.g. forcesafesearch) stripped from owner names during import.',
+  'help.rpzOvIncludeWhitelist': 'When enabled, domains mapped to CNAME rpz-passthru. (such as *.reddit.com) are merged into the Global Whitelist tab draft as well.',
 
   // Client Subnet & RRL
   'subnets.title': 'Client Subnet & RRL',
@@ -1142,6 +1170,10 @@ const enMessages = {
   'help.nodeUnboundPrefetchKey': 'Prefetch DNSSEC keys ahead of expiration to reduce validation latency.',
   'help.nodeUnboundQnameMin': 'Send only minimal query labels to authoritative servers for stronger privacy (RFC 7816).',
   'help.nodeUnboundServeExpired': 'Serve stale cached answers if upstream root/authoritative servers time out.',
+  'help.nodeUnboundEdnsBuffer': 'EDNS / max UDP payload size in bytes (512–4096, e.g. 2048; 0 uses Unbound default).',
+  'help.nodeUnboundForwarders': 'Optional upstream resolver IPs (one per line or comma-separated). Leave blank to perform direct full recursion from Root Servers.',
+  'help.nodeUnboundForwardFirst': 'When forwarders are set, try them first and fall back to iterative root recursion if they fail.',
+  'help.nodeUnboundDisableDnssec': 'Disable DNSSEC validation (module-config iterator). Keep unchecked unless an upstream forwarder breaks DNSSEC.',
   'help.nodeUnboundNote': 'Optional changelog note stored with this Unbound config snapshot for rollback tracking.',
   'help.nodeUnboundFlushZone': 'Domain or zone suffix to evict from Unbound recursive cache (e.g. example.com).',
 
@@ -1252,6 +1284,26 @@ const enMessages = {
   'help.powerSvcUnbound': 'Restarts the local recursive DNS backend running on 127.0.0.1:5353.',
   'help.powerSvcDekaDns': 'Restarts the Go control plane (:8443), cluster gossip, telemetry writer, and Block Page server without affecting :53 DNS.',
   'help.powerSvcAll': 'Safely restarts Unbound, then deka-edge, and finally deka-dns.',
+
+  'node.openTerminal': 'Terminal',
+  'terminal.pageDesc': 'Interactive root/service shell session inside any online VPS node over mTLS + WebSocket (Admin only).',
+  'terminal.adminOnly': 'Interactive VPS Terminal access is restricted to Admin accounts for security.',
+  'terminal.selectNode': 'Target Node',
+  'terminal.noOnlineNodes': 'No online nodes are currently available.',
+  'terminal.statusConnected': 'Connected',
+  'terminal.statusConnecting': 'Connecting',
+  'terminal.statusDisconnected': 'Disconnected',
+  'terminal.statusError': 'Error',
+  'terminal.reconnect': 'Reconnect',
+  'terminal.disconnect': 'Disconnect',
+  'terminal.clear': 'Clear',
+  'terminal.fullscreen': 'Fullscreen',
+  'terminal.exitFullscreen': 'Exit Fullscreen',
+  'terminal.quickCmdsTitle': 'Quick Diagnostics',
+  'terminal.shellExitMsg': 'Session exited',
+  'help.terminalNode': 'Choose which online cluster node to open an interactive shell on (proxied over mTLS).',
+  'help.terminalQuickCmds': 'Click any diagnostic snippet to paste and run it inside the active shell.',
+  'help.terminalToolbar': 'Reconnect opens a fresh PTY shell, Disconnect terminates the shell process cleanly, and Fullscreen maximizes the viewport.',
 } as const;
 
 export type I18nKey = keyof typeof enMessages;
@@ -1298,6 +1350,7 @@ const idMessages = {
   'nav.usersAudit': 'Users & Audit Log',
   'nav.alertRules': 'Alert Rules & Webhooks',
   'nav.systemUpdates': 'Update Sistem',
+  'nav.terminal': 'Terminal VPS',
 
   // Roles & Node Roles
   'role.admin': 'admin',
@@ -1510,6 +1563,11 @@ const idMessages = {
   'node.unboundQnameMin': 'QNAME Minimisation',
   'node.unboundServeExpired': 'Serve Expired',
   'node.unboundServeExpiredTtl': 'Serve Expired TTL (d)',
+  'node.unboundEdnsBuffer': 'EDNS / Max UDP (B)',
+  'node.unboundForwarders': 'Forwarder Upstream (opsional)',
+  'node.unboundForwardersPlaceholder': 'Kosongkan untuk rekursi root penuh, atau isi IP upstream (mis. 203.119.13.77, 203.119.13.78)',
+  'node.unboundForwardFirst': 'Forward First (cadangan root)',
+  'node.unboundDisableDnssec': 'Nonaktifkan Validasi DNSSEC',
   'node.unboundNote': 'Catatan Perubahan',
   'node.unboundNotePlaceholder': 'cth. Perbesar RRSet cache untuk jam sibuk',
   'node.unboundApply': 'Validasi & Terapkan Konfigurasi',
@@ -1768,7 +1826,28 @@ const idMessages = {
   'rpz.addOverride': 'Tambah Override',
   'rpz.updateOverride': 'Perbarui Override',
   'rpz.helpOverrides':
-    'Local Overrides menjawab query split-horizon A/AAAA/CNAME/TXT langsung di deka-edge (:53) sebelum rekursi.',
+    'Local Overrides menjawab query split-horizon A/AAAA/CNAME/TXT langsung di deka-edge (:53) sebelum rekursi. Saat override CNAME ditanyakan untuk A/AAAA, deka-edge akan menelusuri target CNAME lewat Unbound/L1 cache.',
+  'rpz.safesearchPresets': 'Preset SafeSearch',
+  'rpz.helpSafesearchPresets':
+    'Preset sekali klik menambahkan override CNAME untuk memaksa SafeSearch / Mode Terbatas pada mesin pencari dan YouTube. Setelah menerapkan preset, klik Simpan (Tandai Pending) lalu Sync Now.',
+  'rpz.presetGoogle': 'Google SafeSearch (386)',
+  'rpz.presetYoutube': 'YouTube Restricted (5)',
+  'rpz.presetBing': 'Bing Strict (2)',
+  'rpz.presetDuckDuckGo': 'DuckDuckGo Safe (1)',
+  'rpz.ovBulkImportBtn': 'Impor BIND9 RPZ',
+  'rpz.ovBulkModalTitle': 'Impor Override & Passthru BIND9 RPZ',
+  'rpz.ovBulkHelp':
+    'Tempel potongan zona RPZ BIND9 (seperti forcesafesearch) atau unggah file .zone / .txt. Entri CNAME/A/AAAA/TXT masuk ke Local Overrides; entri rpz-passthru dapat digabung ke Global Whitelist.',
+  'rpz.ovBulkDefaultTtl': 'TTL Bawaan (detik)',
+  'rpz.ovBulkOverrides': 'Override Valid',
+  'rpz.ovBulkPassthru': 'Passthru Whitelist',
+  'rpz.ovBulkSkippedMeta': 'Meta / SOA / NS Dilewati',
+  'rpz.ovBulkIncludeWhitelist': 'Gabungkan juga entri rpz-passthru ke draft Global Whitelist',
+  'rpz.ovBulkApplyBtn': 'Gabungkan Override ke Draft',
+  'rpz.ovBulkSamplePreview': 'Preview Override Terurai (100 pertama)',
+  'help.rpzOvDefaultTtl': 'Nilai TTL (detik) untuk record hasil impor yang tidak mencantumkan TTL eksplisit atau direktif $TTL.',
+  'help.rpzOvZoneHint': 'Akhiran zona RPZ opsional (mis. forcesafesearch) yang dipotong dari nama owner saat impor.',
+  'help.rpzOvIncludeWhitelist': 'Jika aktif, domain yang mengarah ke CNAME rpz-passthru. (seperti *.reddit.com) juga akan digabung ke draft tab Global Whitelist.',
 
   // Client Subnet & RRL
   'subnets.title': 'Client Subnet & RRL',
@@ -2384,6 +2463,10 @@ const idMessages = {
   'help.nodeUnboundPrefetchKey': 'Ambil ulang kunci DNSSEC lebih awal sebelum masa berlakunya habis.',
   'help.nodeUnboundQnameMin': 'Kirim hanya label domain minimal ke server otoritatif untuk privasi lebih baik (RFC 7816).',
   'help.nodeUnboundServeExpired': 'Tetap layani cache lama jika server root/otoritatif upstream sedang lambat atau timeout.',
+  'help.nodeUnboundEdnsBuffer': 'Ukuran payload UDP maksimum / EDNS dalam byte (512–4096, mis. 2048; 0 memakai bawaan Unbound).',
+  'help.nodeUnboundForwarders': 'Daftar IP resolver upstream opsional (pisahkan baris atau koma). Kosongkan agar Unbound melakukan rekursi iteratif langsung ke Root Server.',
+  'help.nodeUnboundForwardFirst': 'Jika forwarder diisi, coba forwarder dulu dan otomatis lanjut ke root server bila gagal.',
+  'help.nodeUnboundDisableDnssec': 'Nonaktifkan validasi DNSSEC (mode iterator). Biarkan tidak dicentang kecuali forwarder upstream bermasalah dengan DNSSEC.',
   'help.nodeUnboundNote': 'Catatan perubahan opsional yang disimpan bersama snapshot konfigurasi Unbound untuk jejak rollback.',
   'help.nodeUnboundFlushZone': 'Nama domain atau akhiran zona yang ingin dihapus dari cache rekursif Unbound (mis. example.com).',
 
@@ -2494,6 +2577,26 @@ const idMessages = {
   'help.powerSvcUnbound': 'Me-restart backend resolver rekursif lokal yang berjalan di 127.0.0.1:5353.',
   'help.powerSvcDekaDns': 'Me-restart control plane Go (:8443), gossip cluster, penulis telemetri, dan Block Page tanpa memutus DNS :53.',
   'help.powerSvcAll': 'Me-restart Unbound, lalu deka-edge, dan terakhir deka-dns secara berurutan.',
+
+  'node.openTerminal': 'Terminal',
+  'terminal.pageDesc': 'Sesi shell interaktif langsung di dalam VPS node mana pun melalui WebSocket + mTLS cluster (khusus Admin).',
+  'terminal.adminOnly': 'Akses Terminal VPS interaktif dibatasi hanya untuk akun Admin demi keamanan server.',
+  'terminal.selectNode': 'Node Tujuan',
+  'terminal.noOnlineNodes': 'Belum ada node online yang tersedia.',
+  'terminal.statusConnected': 'Terhubung',
+  'terminal.statusConnecting': 'Menghubungkan',
+  'terminal.statusDisconnected': 'Terputus',
+  'terminal.statusError': 'Error',
+  'terminal.reconnect': 'Sambung Ulang',
+  'terminal.disconnect': 'Putus Koneksi',
+  'terminal.clear': 'Bersihkan',
+  'terminal.fullscreen': 'Layar Penuh',
+  'terminal.exitFullscreen': 'Keluar Layar Penuh',
+  'terminal.quickCmdsTitle': 'Diagnostik Cepat',
+  'terminal.shellExitMsg': 'Sesi shell berakhir',
+  'help.terminalNode': 'Pilih node cluster online untuk membuka shell PTY interaktif (diteruskan aman lewat mTLS).',
+  'help.terminalQuickCmds': 'Klik perintah diagnostik untuk langsung mengirim dan menjalankannya ke sesi terminal aktif.',
+  'help.terminalToolbar': 'Sambung Ulang membuka shell baru, Putus Koneksi menghentikan proses shell dengan bersih, dan Layar Penuh memperbesar area terminal.',
 } as const satisfies Record<I18nKey, string>;
 
 // Enforce bidirectional key symmetry at compile time.

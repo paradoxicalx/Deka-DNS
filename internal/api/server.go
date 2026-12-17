@@ -25,6 +25,7 @@ import (
 	"github.com/deka-dns/deka-dns/internal/pki"
 	"github.com/deka-dns/deka-dns/internal/provisioner"
 	"github.com/deka-dns/deka-dns/internal/store"
+	"github.com/deka-dns/deka-dns/internal/terminal"
 	"github.com/deka-dns/deka-dns/internal/updater"
 	"github.com/deka-dns/deka-dns/web"
 )
@@ -79,6 +80,11 @@ type Server struct {
 	powerMu         sync.RWMutex
 	powerCtrl       NodePowerController
 	powerAsyncDelay time.Duration
+
+	termMu          sync.RWMutex
+	termSpawner     terminal.Spawner
+	termActive      atomic.Int32
+	termMaxSessions int
 }
 
 // NewServer constructs an API Server wired with authentication, RBAC, mTLS proxy,
@@ -135,6 +141,7 @@ func NewServer(
 		updatePollInterval: 2 * time.Second,
 		updateNodeTimeout:  180 * time.Second,
 		powerAsyncDelay:    500 * time.Millisecond,
+		termMaxSessions:    defaultMaxTerminalSessions,
 	}
 
 	// A session secret adopted through gossip (or rotated locally) takes effect immediately.
@@ -163,6 +170,7 @@ func (s *Server) registerRoutes() {
 	s.localMux.Handle("POST /api/v1/local/host/reboot", requireAdmin(http.HandlerFunc(s.handleLocalHostReboot)))
 	s.localMux.Handle("GET /api/v1/local/health", requireViewer(http.HandlerFunc(s.handleLocalHealth)))
 	s.localMux.Handle("GET /api/v1/local/ws/ping", requireViewer(http.HandlerFunc(s.handleLocalWSPing)))
+	s.localMux.Handle("GET /api/v1/local/ws/terminal", requireAdmin(http.HandlerFunc(s.handleLocalWSTerminal)))
 	s.localMux.Handle("GET /api/v1/local/edge/stats", requireViewer(http.HandlerFunc(s.handleLocalEdgeStats)))
 	s.localMux.Handle("GET /api/v1/local/komdigi/status", requireViewer(http.HandlerFunc(s.handleLocalKomdigiStatus)))
 	s.localMux.Handle("GET /api/v1/local/rpz/sources", requireViewer(http.HandlerFunc(s.handleLocalRPZSources)))
@@ -210,6 +218,7 @@ func (s *Server) registerRoutes() {
 	authedMux.Handle("PUT /api/v1/cluster/policies/{key}", requireOperator(http.HandlerFunc(s.handlePutPolicy)))
 	authedMux.Handle("POST /api/v1/cluster/sync-all-pending", requireOperator(http.HandlerFunc(s.handleClusterSyncAllPending)))
 	authedMux.Handle("POST /api/v1/cluster/rpz/import-preview", requireOperator(http.HandlerFunc(s.handleClusterRPZImportPreview)))
+	authedMux.Handle("POST /api/v1/cluster/rpz/override-import-preview", requireOperator(http.HandlerFunc(s.handleClusterRPZOverrideImportPreview)))
 	authedMux.Handle("POST /api/v1/cluster/reverse/import-bind", requireOperator(http.HandlerFunc(s.handleClusterReverseImportBind)))
 	authedMux.Handle("POST /api/v1/cluster/blockpage/preview", requireOperator(http.HandlerFunc(s.handleClusterBlockPagePreview)))
 

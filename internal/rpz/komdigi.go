@@ -33,15 +33,17 @@ const (
 	DefaultPollInterval = 5 * time.Minute
 
 	bundleHeaderPrefix        = "# deka-rpz v1 serial="
-	maxUncompressedBundleSize = 512 * 1024 * 1024
-	maxCompressedBundleSize   = 256 * 1024 * 1024
-	defaultXFRTimeout         = 15 * time.Second
+	maxUncompressedBundleSize = 2 * 1024 * 1024 * 1024
+	maxCompressedBundleSize   = 512 * 1024 * 1024
+	defaultXFRDialTimeout     = 15 * time.Second
+	defaultXFRReadTimeout     = 30 * time.Second
+	defaultXFRMaxDuration     = 10 * time.Minute
 	defaultSOATimeout         = 5 * time.Second
 )
 
-// maxXFRRecords bounds how many resource records one zone transfer may hold in memory. It is a
+// maxXFRRecords bounds how many resource records one zone transfer may stream. It is a
 // variable so tests can lower it.
-var maxXFRRecords = 12_000_000
+var maxXFRRecords = 35_000_000
 
 const (
 	// shrinkGuardMinDomains is the previous list size from which the shrink guard applies, so
@@ -401,8 +403,10 @@ func (k *Syncer) SyncSource(ctx context.Context, src Source) (SyncResult, error)
 	orderedServers := rotateServers(servers, activeIdx)
 
 	var (
-		rrs    []dns.RR
-		xfrErr error
+		domains      []string
+		newSerial    uint32
+		transferMode string
+		xfrErr       error
 	)
 	for _, srv := range orderedServers {
 		prevSOA := &dns.SOA{
@@ -411,7 +415,7 @@ func (k *Syncer) SyncSource(ctx context.Context, src Source) (SyncResult, error)
 			Mbox:   remoteSOA.Mbox,
 			Serial: localSerial,
 		}
-		rrs, xfrErr = transferZone(ctx, srv, zoneFQDN, useIXFR, prevSOA)
+		domains, newSerial, transferMode, xfrErr = transferZoneStream(ctx, srv, zoneFQDN, zone, useIXFR, localSerial, prevSOA, prevDomains)
 		if xfrErr == nil {
 			break
 		}
@@ -420,13 +424,6 @@ func (k *Syncer) SyncSource(ctx context.Context, src Source) (SyncResult, error)
 		k.recordError(ctx, key, prevState, xfrErr)
 		return SyncResult{}, xfrErr
 	}
-
-	domains, newSerial, transferMode, err := applyTransferRecords(zone, useIXFR, localSerial, prevDomains, rrs)
-	if err != nil {
-		k.recordError(ctx, key, prevState, err)
-		return SyncResult{}, err
-	}
-	rrs = nil // the raw records are no longer needed; let them be collected before the write
 
 	// Only the local write and state update below need the file lock.
 	k.mu.Lock()
@@ -763,12 +760,24 @@ func effectiveTimeout(ctx context.Context, fallback time.Duration) time.Duration
 	return fallback
 }
 
-func transferZone(ctx context.Context, server, zoneFQDN string, useIXFR bool, prevSOA *dns.SOA) ([]dns.RR, error) {
-	timeout := effectiveTimeout(ctx, defaultXFRTimeout)
-	dialer := net.Dialer{Timeout: timeout}
-	rawConn, err := dialer.DialContext(ctx, "tcp", server)
+func transferZoneStream(
+	ctx context.Context,
+	server, zoneFQDN, zone string,
+	useIXFR bool,
+	localSerial uint32,
+	prevSOA *dns.SOA,
+	prevDomains []string,
+) ([]string, uint32, string, error) {
+	xfrCtx, xfrCancel := context.WithTimeout(ctx, defaultXFRMaxDuration)
+	defer xfrCancel()
+
+	dialTimeout := effectiveTimeout(xfrCtx, defaultXFRDialTimeout)
+	readTimeout := effectiveTimeout(xfrCtx, defaultXFRReadTimeout)
+
+	dialer := net.Dialer{Timeout: dialTimeout}
+	rawConn, err := dialer.DialContext(xfrCtx, "tcp", server)
 	if err != nil {
-		return nil, fmt.Errorf("xfr dial %s: %w", server, err)
+		return nil, 0, "", fmt.Errorf("xfr dial %s: %w", server, err)
 	}
 
 	dnsConn := &dns.Conn{Conn: rawConn}
@@ -778,7 +787,7 @@ func transferZone(ctx context.Context, server, zoneFQDN string, useIXFR bool, pr
 	defer close(done)
 	go func() {
 		select {
-		case <-ctx.Done():
+		case <-xfrCtx.Done():
 			_ = dnsConn.Close()
 		case <-done:
 		}
@@ -801,14 +810,14 @@ func transferZone(ctx context.Context, server, zoneFQDN string, useIXFR bool, pr
 
 	tr := &dns.Transfer{
 		Conn:         dnsConn,
-		DialTimeout:  timeout,
-		ReadTimeout:  timeout,
-		WriteTimeout: timeout,
+		DialTimeout:  dialTimeout,
+		ReadTimeout:  readTimeout,
+		WriteTimeout: dialTimeout,
 	}
 	envCh, err := tr.In(q, server)
 	if err != nil {
 		_ = dnsConn.Close()
-		return nil, fmt.Errorf("xfr start %s: %w", server, err)
+		return nil, 0, "", fmt.Errorf("xfr start %s: %w", server, err)
 	}
 
 	// abandon stops reading early. The miekg producer goroutine blocks on the unbuffered channel
@@ -821,28 +830,185 @@ func transferZone(ctx context.Context, server, zoneFQDN string, useIXFR bool, pr
 		}()
 	}
 
-	var rrs []dns.RR
+	acc := newXFRAccumulator(zone, useIXFR, localSerial, prevDomains)
 	for env := range envCh {
 		if env.Error != nil {
 			abandon()
-			return nil, fmt.Errorf("xfr stream %s: %w", server, env.Error)
+			return nil, 0, "", fmt.Errorf("xfr stream %s: %w", server, env.Error)
 		}
-		if len(rrs)+len(env.RR) > maxXFRRecords {
-			abandon()
-			return nil, fmt.Errorf("xfr %s: zone exceeds the record limit (%d)", server, maxXFRRecords)
+		for _, rr := range env.RR {
+			if err := acc.add(rr); err != nil {
+				abandon()
+				return nil, 0, "", fmt.Errorf("xfr %s: %w", server, err)
+			}
 		}
-		rrs = append(rrs, env.RR...)
 	}
 
-	if len(rrs) < 2 {
-		return nil, fmt.Errorf("xfr %s: incomplete transfer (%d records)", server, len(rrs))
+	domains, newSerial, transferMode, err := acc.finish()
+	if err != nil {
+		return nil, 0, "", fmt.Errorf("xfr %s: %w", server, err)
 	}
-	firstSOA, ok1 := rrs[0].(*dns.SOA)
-	lastSOA, ok2 := rrs[len(rrs)-1].(*dns.SOA)
-	if !ok1 || !ok2 || firstSOA.Serial != lastSOA.Serial {
-		return nil, fmt.Errorf("xfr %s: missing or mismatched bounding SOA", server)
+	return domains, newSerial, transferMode, nil
+}
+
+type ixfrStreamPhase uint8
+
+const (
+	ixfrPhaseNone ixfrStreamPhase = iota
+	ixfrPhaseInDelete
+	ixfrPhaseInAdd
+	ixfrPhaseMaybeClosingOrNextDelete
+)
+
+type xfrAccumulator struct {
+	zone                    string
+	useIXFR                 bool
+	localSerial             uint32
+	prevDomains             []string
+	recordCount             int
+	firstSOA                *dns.SOA
+	lastSOA                 *dns.SOA
+	lastRecordIsSOA         bool
+	isIncremental           bool
+	ixfrSecondWasSameSerial bool
+	ixfrPhase               ixfrStreamPhase
+	domainSet               map[string]struct{}
+}
+
+func newXFRAccumulator(zone string, useIXFR bool, localSerial uint32, prevDomains []string) *xfrAccumulator {
+	return &xfrAccumulator{
+		zone:        zone,
+		useIXFR:     useIXFR,
+		localSerial: localSerial,
+		prevDomains: prevDomains,
 	}
-	return rrs, nil
+}
+
+func (a *xfrAccumulator) add(rr dns.RR) error {
+	if a.recordCount >= maxXFRRecords {
+		return fmt.Errorf("zone exceeds the record limit (%d)", maxXFRRecords)
+	}
+
+	idx := a.recordCount
+	a.recordCount++
+
+	soa, isSOA := rr.(*dns.SOA)
+	a.lastSOA = soa
+	a.lastRecordIsSOA = isSOA
+
+	if idx == 0 {
+		if !isSOA {
+			return errors.New("rpz: transfer missing opening SOA")
+		}
+		a.firstSOA = soa
+		return nil
+	}
+
+	if idx == 1 {
+		if a.useIXFR && isSOA {
+			if soa.Serial == a.firstSOA.Serial {
+				a.ixfrSecondWasSameSerial = true
+				return nil
+			}
+			a.isIncremental = true
+			a.ixfrPhase = ixfrPhaseInDelete
+			a.domainSet = make(map[string]struct{}, len(a.prevDomains))
+			for _, d := range a.prevDomains {
+				a.domainSet[d] = struct{}{}
+			}
+			return nil
+		}
+		a.domainSet = make(map[string]struct{})
+		if !isSOA {
+			if dom, ok := extractRecordDomain(rr, a.zone); ok {
+				a.domainSet[dom] = struct{}{}
+			}
+		}
+		return nil
+	}
+
+	if a.ixfrSecondWasSameSerial {
+		return fmt.Errorf("rpz: malformed IXFR sequence: unexpected SOA serial %d at index 1", a.firstSOA.Serial)
+	}
+
+	if !a.isIncremental {
+		if dom, ok := extractRecordDomain(rr, a.zone); ok {
+			a.domainSet[dom] = struct{}{}
+		}
+		return nil
+	}
+
+	if a.ixfrPhase == ixfrPhaseMaybeClosingOrNextDelete {
+		a.ixfrPhase = ixfrPhaseInDelete
+	}
+
+	switch a.ixfrPhase {
+	case ixfrPhaseInDelete:
+		if isSOA {
+			a.ixfrPhase = ixfrPhaseInAdd
+			return nil
+		}
+		if dom, ok := extractRecordDomain(rr, a.zone); ok {
+			delete(a.domainSet, dom)
+		}
+	case ixfrPhaseInAdd:
+		if isSOA {
+			a.ixfrPhase = ixfrPhaseMaybeClosingOrNextDelete
+			return nil
+		}
+		if dom, ok := extractRecordDomain(rr, a.zone); ok {
+			a.domainSet[dom] = struct{}{}
+		}
+	}
+	return nil
+}
+
+func (a *xfrAccumulator) finish() ([]string, uint32, string, error) {
+	if a.recordCount < 2 {
+		return nil, 0, "", fmt.Errorf("rpz: incomplete transfer (%d records)", a.recordCount)
+	}
+	if a.firstSOA == nil {
+		return nil, 0, "", errors.New("rpz: transfer missing opening SOA")
+	}
+
+	if a.ixfrSecondWasSameSerial {
+		if a.recordCount != 2 {
+			return nil, 0, "", fmt.Errorf("rpz: malformed IXFR sequence: unexpected SOA serial %d at index 1", a.firstSOA.Serial)
+		}
+		if a.localSerial > 0 && a.firstSOA.Serial == a.localSerial {
+			return slices.Clone(a.prevDomains), a.localSerial, "noop", nil
+		}
+		return nil, 0, "", fmt.Errorf("rpz: unexpected 2-SOA IXFR response without delta records (local serial %d, remote serial %d)", a.localSerial, a.firstSOA.Serial)
+	}
+
+	if a.isIncremental {
+		if a.ixfrPhase == ixfrPhaseInDelete || a.ixfrPhase == ixfrPhaseInAdd {
+			if a.lastRecordIsSOA {
+				return nil, 0, "", errors.New("rpz: malformed IXFR sequence: missing add SOA")
+			}
+			return nil, 0, "", errors.New("rpz: missing or mismatched bounding SOA")
+		}
+		if !a.lastRecordIsSOA || a.firstSOA.Serial != a.lastSOA.Serial {
+			return nil, 0, "", errors.New("rpz: missing or mismatched bounding SOA")
+		}
+		domains := make([]string, 0, len(a.domainSet))
+		for dom := range a.domainSet {
+			domains = append(domains, dom)
+		}
+		slices.Sort(domains)
+		return domains, a.firstSOA.Serial, "ixfr", nil
+	}
+
+	if !a.lastRecordIsSOA || a.firstSOA.Serial != a.lastSOA.Serial {
+		return nil, 0, "", errors.New("rpz: missing or mismatched bounding SOA")
+	}
+
+	domains := make([]string, 0, len(a.domainSet))
+	for dom := range a.domainSet {
+		domains = append(domains, dom)
+	}
+	slices.Sort(domains)
+	return domains, a.firstSOA.Serial, "axfr", nil
 }
 
 func extractRecordDomain(rr dns.RR, zone string) (string, bool) {
@@ -859,96 +1025,13 @@ func extractRecordDomain(rr dns.RR, zone string) (string, bool) {
 }
 
 func applyTransferRecords(zone string, useIXFR bool, localSerial uint32, prevDomains []string, rrs []dns.RR) ([]string, uint32, string, error) {
-	if len(rrs) < 2 {
-		return nil, 0, "", fmt.Errorf("rpz: incomplete transfer (%d records)", len(rrs))
-	}
-	firstSOA, ok := rrs[0].(*dns.SOA)
-	if !ok {
-		return nil, 0, "", errors.New("rpz: transfer missing opening SOA")
-	}
-	newSerial := firstSOA.Serial
-
-	isIncremental := false
-	if useIXFR {
-		if len(rrs) == 2 {
-			secondSOA, ok := rrs[1].(*dns.SOA)
-			if !ok {
-				return nil, 0, "", errors.New("rpz: malformed 2-RR IXFR response: missing closing SOA")
-			}
-			if localSerial > 0 && newSerial == localSerial && secondSOA.Serial == newSerial {
-				return slices.Clone(prevDomains), localSerial, "noop", nil
-			}
-			return nil, 0, "", fmt.Errorf("rpz: unexpected 2-SOA IXFR response without delta records (local serial %d, remote serial %d)", localSerial, newSerial)
-		}
-		if secondSOA, ok := rrs[1].(*dns.SOA); ok {
-			if secondSOA.Serial != newSerial {
-				isIncremental = true
-			} else {
-				return nil, 0, "", fmt.Errorf("rpz: malformed IXFR sequence: unexpected SOA serial %d at index 1", secondSOA.Serial)
-			}
+	acc := newXFRAccumulator(zone, useIXFR, localSerial, prevDomains)
+	for _, rr := range rrs {
+		if err := acc.add(rr); err != nil {
+			return nil, 0, "", err
 		}
 	}
-
-	domainSet := make(map[string]struct{}, len(prevDomains)+len(rrs))
-	transferMode := "axfr"
-
-	if isIncremental {
-		transferMode = "ixfr"
-		for _, d := range prevDomains {
-			domainSet[d] = struct{}{}
-		}
-
-		// RFC 1995 IXFR delta sequences: [SOA(old) ...deletes... SOA(new) ...adds...]+
-		i := 1
-		end := len(rrs) - 1
-		for i < end {
-			if _, ok := rrs[i].(*dns.SOA); !ok {
-				return nil, 0, "", fmt.Errorf("rpz: malformed IXFR sequence at index %d: expected delete SOA", i)
-			}
-			i++
-
-			for i < end {
-				if _, isSOA := rrs[i].(*dns.SOA); isSOA {
-					break
-				}
-				if dom, ok := extractRecordDomain(rrs[i], zone); ok {
-					delete(domainSet, dom)
-				}
-				i++
-			}
-
-			if i >= end {
-				return nil, 0, "", errors.New("rpz: malformed IXFR sequence: missing add SOA")
-			}
-			if _, ok := rrs[i].(*dns.SOA); !ok {
-				return nil, 0, "", fmt.Errorf("rpz: malformed IXFR sequence at index %d: expected add SOA", i)
-			}
-			i++
-
-			for i < end {
-				if _, isSOA := rrs[i].(*dns.SOA); isSOA {
-					break
-				}
-				if dom, ok := extractRecordDomain(rrs[i], zone); ok {
-					domainSet[dom] = struct{}{}
-				}
-				i++
-			}
-		}
-	} else {
-		for _, rr := range rrs[1 : len(rrs)-1] {
-			if dom, ok := extractRecordDomain(rr, zone); ok {
-				domainSet[dom] = struct{}{}
-			}
-		}
-	}
-
-	domains := make([]string, 0, len(domainSet))
-	for dom := range domainSet {
-		domains = append(domains, dom)
-	}
-	slices.Sort(domains)
-	return domains, newSerial, transferMode, nil
+	return acc.finish()
 }
 
 func writeBundleAtomic(path string, serial uint32, domains []string) (string, error) {

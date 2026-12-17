@@ -18,6 +18,7 @@ import {
   ShieldBan,
   ShieldCheck,
   Sun,
+  Terminal,
   Users,
   X,
 } from 'lucide-react';
@@ -49,6 +50,7 @@ const CLUSTER_NAV_ITEMS: NavItem[] = [
   { id: 'users-audit', labelKey: 'nav.usersAudit', icon: Users },
   { id: 'alert-rules', labelKey: 'nav.alertRules', icon: Bell },
   { id: 'system-updates', labelKey: 'nav.systemUpdates', icon: ArrowUpCircle },
+  { id: 'terminal', labelKey: 'nav.terminal', icon: Terminal },
 ];
 
 export interface SidebarNodeItem {

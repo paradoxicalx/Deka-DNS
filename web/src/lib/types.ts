@@ -295,6 +295,14 @@ export interface ImportPreview {
   duplicate_count: number;
 }
 
+export interface OverrideImportPreview {
+  overrides: LocalOverrideSpec[];
+  whitelist_domains: string[];
+  invalid_count: number;
+  duplicate_count: number;
+  skipped_meta_count: number;
+}
+
 export interface BindImportResult {
   zone: ReverseZoneSpec;
   imported_ptr_count: number;
@@ -348,6 +356,10 @@ export interface UnboundConfig {
   qname_minimisation: boolean;
   serve_expired: boolean;
   serve_expired_ttl: number;
+  edns_buffer_size?: number;
+  disable_dnssec?: boolean;
+  forwarders?: string[];
+  forward_first?: boolean;
   root_hints_path: string;
   auto_trust_anchor_path: string;
 }

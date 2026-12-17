@@ -1,9 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import { Lock, Moon, Sun } from 'lucide-react';
+import { Eye, EyeOff, Lock, Moon, Sun } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { translate, type Lang } from '../lib/i18n';
 import type { AuthMeResponse } from '../lib/types';
-import { HelpTip } from '../components/HelpTip';
 import type { Theme } from '../components/Shell';
 import { Button } from '../components/ui/Button';
 import { Field, TextInput } from '../components/ui/Field';
@@ -38,6 +37,7 @@ export function AuthPage({
   const [username, setUsername] = useState(needsSetup ? 'admin' : '');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [totpCode, setTotpCode] = useState('');
   const [totpRequired, setTotpRequired] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -116,55 +116,40 @@ export function AuthPage({
 
   return (
     <div
-      className="flex min-h-screen flex-col"
+      className="relative flex min-h-screen flex-col items-center justify-center px-4 py-10"
       style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}
     >
-      <header
-        className="flex h-11 shrink-0 items-center justify-between gap-3 px-3 sm:px-5"
-        style={{ backgroundColor: 'var(--nav-bg)', color: 'var(--nav-ink)' }}
-      >
-        <span className="font-display text-lead font-semibold tracking-[-0.025em] text-white">Deka-DNS</span>
-        <div className="flex items-center gap-2">
-          <Segmented
-            tone="nav"
-            ariaLabel={translate(lang, 'shell.langAria')}
-            options={LANG_OPTIONS}
-            value={lang}
-            onChange={onLangChange}
-          />
-          <IconButton
-            tone="nav"
-            icon={theme === 'dark' ? Sun : Moon}
-            label={translate(lang, theme === 'dark' ? 'shell.themeLight' : 'shell.themeDark')}
-            onClick={onThemeToggle}
-          />
-        </div>
-      </header>
+      <div className="absolute top-4 right-4 flex items-center gap-2">
+        <Segmented
+          ariaLabel={translate(lang, 'shell.langAria')}
+          options={LANG_OPTIONS}
+          value={lang}
+          onChange={onLangChange}
+        />
+        <IconButton
+          icon={theme === 'dark' ? Sun : Moon}
+          label={translate(lang, theme === 'dark' ? 'shell.themeLight' : 'shell.themeDark')}
+          onClick={onThemeToggle}
+        />
+      </div>
 
-      <main className="flex flex-1 flex-col items-center justify-center px-4 py-12">
+      <main className="w-full max-w-[360px]">
         <div
-          className="w-full max-w-md rounded-card border p-8 sm:p-10"
+          className="rounded-card border p-7"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         >
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-label" style={{ color: 'var(--text-muted)' }}>
-              {translate(lang, 'app.subtitle')}
-            </span>
-            <HelpTip
-              lang={lang}
-              align="right"
-              text={translate(lang, needsSetup ? 'auth.helpSetupTip' : 'auth.helpLoginTip')}
-            />
+          <div className="text-center">
+            <h1 className="m-0 font-display text-xl font-semibold tracking-[-0.025em]">
+              Deka-DNS
+            </h1>
+            {needsSetup && (
+              <p className="m-0 mt-1.5 text-caption" style={{ color: 'var(--text-muted)' }}>
+                {translate(lang, 'auth.setupTitle')}
+              </p>
+            )}
           </div>
 
-          <h1 className="m-0 mt-4 font-display text-display font-semibold tracking-[-0.022em]">
-            {translate(lang, needsSetup ? 'auth.setupTitle' : 'auth.loginTitle')}
-          </h1>
-          <p className="m-0 mt-2 text-body" style={{ color: 'var(--text-secondary)' }}>
-            {translate(lang, needsSetup ? 'auth.setupDesc' : 'auth.loginDesc')}
-          </p>
-
-          <form onSubmit={handleSubmit} className="mt-7 space-y-5">
+          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
             {infoMsg && <Notice tone="info">{infoMsg}</Notice>}
             {errorMsg && <Notice tone="danger">{errorMsg}</Notice>}
 
@@ -173,6 +158,7 @@ export function AuthPage({
                 id="auth-username"
                 type="text"
                 autoComplete="username"
+                autoFocus={!needsSetup && !totpRequired}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder={translate(lang, 'auth.usernamePlaceholder')}
@@ -182,16 +168,26 @@ export function AuthPage({
             <Field
               label={translate(lang, 'auth.password')}
               htmlFor="auth-password"
-              hint={needsSetup ? translate(lang, 'auth.passwordHint') : undefined}
             >
-              <TextInput
-                id="auth-password"
-                type="password"
-                autoComplete={needsSetup ? 'new-password' : 'current-password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={translate(lang, 'auth.passwordPlaceholder')}
-              />
+              <div className="relative">
+                <input
+                  id="auth-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete={needsSetup ? 'new-password' : 'current-password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={translate(lang, 'auth.passwordPlaceholder')}
+                  className="h-9 w-full rounded-ctl border border-[var(--border-strong)] bg-[var(--bg-surface-2)] pl-3.5 pr-10 text-body text-[var(--text-primary)] placeholder:text-[var(--text-muted)] disabled:opacity-60"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute top-1/2 right-2.5 flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+                </button>
+              </div>
             </Field>
 
             {needsSetup && (
@@ -214,6 +210,7 @@ export function AuthPage({
                   type="text"
                   inputMode="numeric"
                   autoComplete="one-time-code"
+                  autoFocus
                   maxLength={6}
                   value={totpCode}
                   onChange={(e) => setTotpCode(e.target.value)}
@@ -222,17 +219,15 @@ export function AuthPage({
               </Field>
             )}
 
-            <Button type="submit" fullWidth icon={Lock} loading={submitting}>
-              {submitting
-                ? translate(lang, 'auth.submitting')
-                : translate(lang, needsSetup ? 'auth.createAdmin' : 'auth.signIn')}
-            </Button>
+            <div className="pt-1">
+              <Button type="submit" fullWidth icon={Lock} loading={submitting}>
+                {submitting
+                  ? translate(lang, 'auth.submitting')
+                  : translate(lang, needsSetup ? 'auth.createAdmin' : 'auth.signIn')}
+              </Button>
+            </div>
           </form>
         </div>
-
-        <p className="mt-6 max-w-md px-2 text-center text-caption" style={{ color: 'var(--text-muted)' }}>
-          {translate(lang, 'auth.architectureNote')}
-        </p>
       </main>
     </div>
   );

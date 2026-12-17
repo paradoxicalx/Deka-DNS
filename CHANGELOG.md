@@ -3,6 +3,10 @@
 All notable changes to **Deka-DNS** are documented in this file.
 Versioning follows **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH`).
 
+## [v0.6.1] - 2026-12-17
+### Changed
+- Simplified the login/setup screen (`AuthPage`) to a minimal centered card without the global header bar, help icon, or extra helper descriptions, and added a password visibility toggle.
+
 ## [v0.6.0] - 2026-12-17
 ### Added
 - **Cluster Backup & Restore** (`GET /api/v1/cluster/backup/export`, `POST /api/v1/cluster/backup/restore` with dry-run diff preview and selective key restore).

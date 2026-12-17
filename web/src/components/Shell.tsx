@@ -500,67 +500,7 @@ export function Shell({
           </div>
 
           <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-8">
-            <div className="mx-auto flex min-h-full max-w-[1320px] flex-col">
-              <div className="flex-1">{children}</div>
-              <footer
-                className="mt-10 flex flex-wrap items-center justify-between gap-3 border-t pt-4 pb-2"
-                style={{ borderColor: 'var(--divider-soft)' }}
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-caption font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    Deka-DNS
-                  </span>
-                  <span
-                    className="rounded-chip border px-2 py-0.5 font-mono-tabular text-caption font-semibold"
-                    style={{
-                      backgroundColor: 'var(--bg-surface-2)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    {versionDisplay}
-                  </span>
-                  <HelpTip lang={lang} text={translate(lang, 'help.appVersionFooter')} align="left" size="sm" />
-                  {!hasUpdate && latestVersion && (
-                    <StatusBadge variant="ok" dot>
-                      {translate(lang, 'shell.upToDate')}
-                    </StatusBadge>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2.5">
-                  {hasUpdate ? (
-                    <>
-                      <StatusBadge variant="warn" dot>
-                        {latestVersion
-                          ? `${translate(lang, 'shell.newVersionAvailable')}: ${latestVersion}`
-                          : translate(lang, 'shell.updateAvailable')}
-                        {` · ${outdatedNodesCount} ${translate(lang, 'shell.outdatedNodes')}`}
-                      </StatusBadge>
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        icon={ArrowUpCircle}
-                        onClick={() => handleNavClick('system-updates')}
-                      >
-                        {latestVersion
-                          ? `${translate(lang, 'shell.updateTo')} ${latestVersion}`
-                          : translate(lang, 'shell.updateNow')}
-                      </Button>
-                    </>
-                  ) : route !== 'system-updates' ? (
-                    <Button
-                      size="sm"
-                      variant="quiet"
-                      icon={ArrowUpCircle}
-                      onClick={() => handleNavClick('system-updates')}
-                    >
-                      {translate(lang, 'shell.checkUpdates')}
-                    </Button>
-                  ) : null}
-                </div>
-              </footer>
-            </div>
+            <div className="mx-auto max-w-[1320px]">{children}</div>
           </main>
         </div>
       </div>

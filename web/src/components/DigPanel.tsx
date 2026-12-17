@@ -181,7 +181,7 @@ export function DigPanel({
             value={domain}
             onChange={(e) => setDomain(e.target.value)}
             placeholder={translate(lang, 'dig.domainPlaceholder')}
-            className="h-11 min-w-[200px] flex-1 rounded-full border px-5 text-[14px] font-mono-tabular outline-none"
+            className="h-10 min-w-[200px] flex-1 rounded-full border px-5 text-[14px] font-mono-tabular outline-none"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border)',
@@ -194,7 +194,7 @@ export function DigPanel({
               aria-label={translate(lang, 'dig.qtype')}
               value={qtype}
               onChange={(e) => setQtype(e.target.value)}
-              className="h-11 appearance-none rounded-full border pl-4 pr-9 py-0 text-[13px] leading-[42px] font-mono-tabular outline-none cursor-pointer"
+              className="h-10 appearance-none rounded-full border pl-4 pr-9 py-0 text-[13px] leading-[38px] font-mono-tabular outline-none cursor-pointer"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border)',
@@ -215,7 +215,7 @@ export function DigPanel({
           </div>
 
           <label
-            className="inline-flex h-11 items-center gap-2 rounded-full border px-4 text-[13px] cursor-pointer select-none"
+            className="inline-flex h-10 items-center gap-2 rounded-full border px-4 text-[13px] cursor-pointer select-none"
             style={{
               backgroundColor: 'var(--bg-surface-2)',
               borderColor: 'var(--border)',
@@ -234,7 +234,7 @@ export function DigPanel({
           <button
             type="submit"
             disabled={loading || !domain.trim()}
-            className="apple-pressable inline-flex h-11 items-center gap-2 rounded-full px-6 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
+            className="apple-pressable inline-flex h-10 items-center gap-2 rounded-full px-6 text-[14px] font-normal disabled:opacity-50 cursor-pointer"
             style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
           >
             {loading ? (

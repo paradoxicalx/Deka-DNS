@@ -1154,16 +1154,16 @@ export function AccessedDomains({
             <label className="flex items-center gap-2" style={{ color: 'var(--text-muted)' }}>
               {translate(lang, 'explorer.rangeFrom')}
               <div className="w-[210px]">
-                <TextInput type="datetime-local" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} />
+                <TextInput uiSize="sm" type="datetime-local" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} />
               </div>
             </label>
             <label className="flex items-center gap-2" style={{ color: 'var(--text-muted)' }}>
               {translate(lang, 'explorer.rangeTo')}
               <div className="w-[210px]">
-                <TextInput type="datetime-local" value={customTo} onChange={(e) => setCustomTo(e.target.value)} />
+                <TextInput uiSize="sm" type="datetime-local" value={customTo} onChange={(e) => setCustomTo(e.target.value)} />
               </div>
             </label>
-            <Button icon={RefreshCw} loading={loading} onClick={() => void fetchHistorical()}>
+            <Button size="sm" icon={RefreshCw} loading={loading} onClick={() => void fetchHistorical()}>
               {translate(lang, 'explorer.applyFilters')}
             </Button>
           </div>

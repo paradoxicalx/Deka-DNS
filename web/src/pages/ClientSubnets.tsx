@@ -875,6 +875,7 @@ export function ClientSubnets({
                 />
                 <div className="w-40">
                   <Select
+                    uiSize="sm"
                     aria-label={translate(lang, 'explorer.scopeCluster')}
                     value={refusedScope}
                     onChange={(e) => setRefusedScope(e.target.value)}
@@ -896,6 +897,7 @@ export function ClientSubnets({
                 >
                   <div className="w-48">
                     <TextInput
+                      uiSize="sm"
                       type="text"
                       value={refusedSearchInput}
                       onChange={(e) => setRefusedSearchInput(e.target.value)}

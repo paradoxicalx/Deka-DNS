@@ -1682,7 +1682,7 @@ export function RpzBlocklist({
           </p>
 
           <div className="flex flex-wrap items-center gap-3">
-            <label className="apple-pressable inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1.5 rounded-chip border border-[var(--border)] bg-[var(--bg-surface-2)] px-3.5 text-label text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]">
+            <label className="apple-pressable inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-chip border border-[var(--border)] bg-[var(--bg-surface-2)] px-3.5 text-label text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]">
               <Upload className="h-4 w-4" aria-hidden="true" />
               <span>{translate(lang, 'rpz.bulkUploadFile')}</span>
               <input type="file" accept=".txt,.hosts,.zone,.rpz,.list,.db" onChange={(e) => void handleBulkFileUpload(e)} className="hidden" />

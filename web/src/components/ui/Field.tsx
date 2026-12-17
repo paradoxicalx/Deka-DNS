@@ -63,30 +63,45 @@ export function CheckboxField({ label, checked, onChange, disabled = false, help
   );
 }
 
-type TextInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'className' | 'style'>;
+export type ControlSize = 'sm' | 'md';
 
-export const TextInput = forwardRef<HTMLInputElement, TextInputProps>(function TextInput(props, ref) {
+type TextInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'className' | 'style'> & {
+  uiSize?: ControlSize;
+};
+
+export const TextInput = forwardRef<HTMLInputElement, TextInputProps>(function TextInput(
+  { uiSize = 'md', ...rest },
+  ref,
+) {
+  const sizeClass = uiSize === 'sm' ? 'h-8 px-3 text-label' : 'h-10 px-3.5 text-body';
   return (
     <input
-      {...props}
+      {...rest}
       ref={ref}
-      className="h-10 w-full rounded-ctl border border-[var(--border-strong)] bg-[var(--bg-surface-2)] px-3.5 text-body text-[var(--text-primary)] placeholder:text-[var(--text-muted)] disabled:opacity-60"
+      className={`${sizeClass} w-full rounded-ctl border border-[var(--border-strong)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] disabled:opacity-60`}
     />
   );
 });
 
-type SelectProps = Omit<SelectHTMLAttributes<HTMLSelectElement>, 'className' | 'style'>;
+type SelectProps = Omit<SelectHTMLAttributes<HTMLSelectElement>, 'className' | 'style'> & {
+  uiSize?: ControlSize;
+};
 
-export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select(props, ref) {
+export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select(
+  { uiSize = 'md', ...rest },
+  ref,
+) {
+  const selectSizeClass = uiSize === 'sm' ? 'h-8 pl-3 pr-9 text-label' : 'h-10 pl-3.5 pr-10 text-body';
+  const chevronClass = uiSize === 'sm' ? 'right-3 h-3.5 w-3.5' : 'right-3.5 h-4 w-4';
   return (
     <div className="relative w-full">
       <select
-        {...props}
+        {...rest}
         ref={ref}
-        className="h-10 w-full cursor-pointer appearance-none rounded-ctl border border-[var(--border-strong)] bg-[var(--bg-surface-2)] pl-3.5 pr-10 text-body text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-60"
+        className={`${selectSizeClass} w-full cursor-pointer appearance-none rounded-ctl border border-[var(--border-strong)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-60`}
       />
       <ChevronDown
-        className="pointer-events-none absolute top-1/2 right-3.5 h-4 w-4 -translate-y-1/2"
+        className={`pointer-events-none absolute top-1/2 -translate-y-1/2 ${chevronClass}`}
         style={{ color: 'var(--text-muted)' }}
         aria-hidden="true"
       />

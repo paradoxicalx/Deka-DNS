@@ -28,7 +28,7 @@ const IDLE = {
 
 export function Segmented<T extends string>({ options, value, onChange, ariaLabel, tone = 'surface' }: SegmentedProps<T>) {
   return (
-    <div role="group" aria-label={ariaLabel} className={`inline-flex items-center rounded-full p-0.5 ${TRACK[tone]}`}>
+    <div role="group" aria-label={ariaLabel} className={`inline-flex h-8 items-center rounded-full p-0.5 ${TRACK[tone]}`}>
       {options.map((opt) => {
         const active = opt.value === value;
         return (

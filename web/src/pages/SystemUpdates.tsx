@@ -400,7 +400,12 @@ export function SystemUpdates({
           },
           {
             label: translate(lang, 'updates.kpiSource'),
-            value: updateStatus?.repo || '-',
+            compact: true,
+            value: (
+              <span className="block truncate" title={updateStatus?.repo || undefined}>
+                {updateStatus?.repo || '-'}
+              </span>
+            ),
             sub: updateStatus?.checked_at
               ? `${translate(lang, 'updates.checkedAt')} ${formatDateTime(updateStatus.checked_at)}`
               : translate(lang, 'updates.neverChecked'),

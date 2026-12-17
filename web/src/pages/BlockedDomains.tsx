@@ -383,6 +383,7 @@ export function BlockedDomains({
             />
             <div className="w-44">
               <Select
+                uiSize="sm"
                 aria-label={translate(lang, 'explorer.scopeCluster')}
                 value={scopeNode}
                 onChange={(e) => {
@@ -523,6 +524,7 @@ export function BlockedDomains({
           >
             <div className="w-60">
               <TextInput
+                uiSize="sm"
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}

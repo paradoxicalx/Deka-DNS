@@ -12,6 +12,7 @@ export interface StatItem {
   /** Context line under the value. */
   sub?: ReactNode;
   tone?: StatTone;
+  compact?: boolean;
   help?: string;
 }
 
@@ -41,9 +42,13 @@ export function StatStrip({ items, lang = 'en' }: { items: ReadonlyArray<StatIte
             <span>{item.label}</span>
             {item.help && <HelpTip lang={lang} text={item.help} title={item.label} size="sm" />}
           </dt>
-          <dd className="m-0 flex flex-wrap items-baseline gap-x-2">
+          <dd className={`m-0 flex flex-wrap gap-x-2 ${item.compact ? 'min-h-[33px] items-center' : 'items-baseline'}`}>
             <span
-              className="font-display text-[30px] font-semibold leading-[1.1] tracking-[-0.025em] tabular-nums"
+              className={
+                item.compact
+                  ? 'block max-w-full truncate font-mono-tabular text-[15px] font-semibold leading-[1.35]'
+                  : 'font-display text-[30px] font-semibold leading-[1.1] tracking-[-0.025em] tabular-nums'
+              }
               style={{ color: TONE[item.tone ?? 'default'] }}
             >
               {item.value}

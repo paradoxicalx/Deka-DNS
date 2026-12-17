@@ -312,6 +312,7 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
       render: (u) => (
         <div className="w-[130px]">
           <Select
+            uiSize="sm"
             aria-label={`Role for ${u.username}`}
             disabled={mutatingUserId === u.id}
             value={u.role}

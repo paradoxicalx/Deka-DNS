@@ -34,9 +34,6 @@ const enMessages = {
   'shell.upToDate': 'Up to date',
   'shell.newVersionAvailable': 'New version',
   'shell.updateNow': 'Update',
-  'shell.updateTo': 'Update to',
-  'shell.checkUpdates': 'Check Updates',
-  'shell.outdatedNodes': 'outdated',
   'help.appVersionFooter':
     'Shows the currently running Deka-DNS release version/tag on this node. When a newer GitHub release is detected, an Update button appears here to open System Updates.',
   'shell.logout': 'Logout',
@@ -66,7 +63,7 @@ const enMessages = {
   'nav.usersAudit': 'Users & Audit Log',
   'nav.alertRules': 'Alert Rules & Webhooks',
   'nav.systemUpdates': 'System Updates',
-  'nav.terminal': 'VPS Terminal',
+  'nav.terminal': 'Terminal',
 
   // Roles & Node Roles
   'role.admin': 'admin',
@@ -1331,7 +1328,7 @@ const enMessages = {
 
   'node.openTerminal': 'Terminal',
   'terminal.pageDesc': 'Interactive root/service shell session inside any online VPS node over mTLS + WebSocket (Admin only).',
-  'terminal.adminOnly': 'Interactive VPS Terminal access is restricted to Admin accounts for security.',
+  'terminal.adminOnly': 'Interactive Terminal access is restricted to Admin accounts for security.',
   'terminal.selectNode': 'Target Node',
   'terminal.noOnlineNodes': 'No online nodes are currently available.',
   'terminal.statusConnected': 'Connected',
@@ -1371,9 +1368,6 @@ const idMessages = {
   'shell.upToDate': 'Versi terbaru',
   'shell.newVersionAvailable': 'Versi baru',
   'shell.updateNow': 'Update',
-  'shell.updateTo': 'Update ke',
-  'shell.checkUpdates': 'Cek Update',
-  'shell.outdatedNodes': 'perlu update',
   'help.appVersionFooter':
     'Menampilkan versi/tag rilis Deka-DNS yang sedang berjalan pada node ini. Jika rilis baru di GitHub terdeteksi, tombol Update akan muncul di sini untuk membuka halaman Update Sistem.',
   'shell.logout': 'Keluar',
@@ -1403,7 +1397,7 @@ const idMessages = {
   'nav.usersAudit': 'Users & Audit Log',
   'nav.alertRules': 'Alert Rules & Webhooks',
   'nav.systemUpdates': 'Update Sistem',
-  'nav.terminal': 'Terminal VPS',
+  'nav.terminal': 'Terminal',
 
   // Roles & Node Roles
   'role.admin': 'admin',
@@ -2668,7 +2662,7 @@ const idMessages = {
 
   'node.openTerminal': 'Terminal',
   'terminal.pageDesc': 'Sesi shell interaktif langsung di dalam VPS node mana pun melalui WebSocket + mTLS cluster (khusus Admin).',
-  'terminal.adminOnly': 'Akses Terminal VPS interaktif dibatasi hanya untuk akun Admin demi keamanan server.',
+  'terminal.adminOnly': 'Akses Terminal interaktif dibatasi hanya untuk akun Admin demi keamanan server.',
   'terminal.selectNode': 'Node Tujuan',
   'terminal.noOnlineNodes': 'Belum ada node online yang tersedia.',
   'terminal.statusConnected': 'Terhubung',

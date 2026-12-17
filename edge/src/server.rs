@@ -4,12 +4,13 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 
 use crate::pipeline::EdgeRuntime;
+use crate::tls::DynamicTlsAcceptor;
 
 /// Maximum UDP DNS datagram buffer size (supports EDNS0 up to 4096 bytes).
 const UDP_BUFFER_SIZE: usize = 4096;
@@ -20,8 +21,11 @@ const MAX_UDP_INFLIGHT: usize = 4096;
 /// Upper bound on concurrent active TCP DNS connections.
 const MAX_TCP_CONNECTIONS: usize = 1024;
 
-/// Idle read timeout per DNS-over-TCP query frame.
+/// Idle read timeout per DNS-over-TCP / DoT query frame.
 const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// TLS handshake timeout for incoming DNS-over-TLS (`:853`) connections.
+const DOT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Default cap on simultaneous TCP connections from one source IP. Generous enough for a CPE or
 /// a small NAT, small enough that one host cannot occupy the global slots.
@@ -132,13 +136,16 @@ impl DropLogThrottle {
 /// Maximum time to wait for active UDP/TCP tasks to drain during graceful shutdown.
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Async UDP and TCP DNS server backed by [`EdgeRuntime`].
+/// Async UDP, TCP, and optional DNS-over-TLS (`:853`) DNS server backed by [`EdgeRuntime`].
 #[derive(Debug)]
 pub struct DnsServer {
     udp_socket: Arc<UdpSocket>,
     tcp_listener: TcpListener,
     udp_addr: SocketAddr,
     tcp_addr: SocketAddr,
+    dot_listener: Option<TcpListener>,
+    dot_addr: Option<SocketAddr>,
+    dot_tls: Option<Arc<DynamicTlsAcceptor>>,
     runtime: Arc<EdgeRuntime>,
     tcp_limits: TcpLimits,
 }
@@ -160,9 +167,26 @@ impl DnsServer {
             tcp_listener,
             udp_addr,
             tcp_addr,
+            dot_listener: None,
+            dot_addr: None,
+            dot_tls: None,
             runtime,
             tcp_limits: TcpLimits::default(),
         })
+    }
+
+    /// Binds an optional DNS-over-TLS (`:853`) TCP+TLS listener using `tls`.
+    pub async fn with_dot(
+        mut self,
+        dot_addr: SocketAddr,
+        tls: Arc<DynamicTlsAcceptor>,
+    ) -> io::Result<Self> {
+        let dot_listener = TcpListener::bind(dot_addr).await?;
+        let bound = dot_listener.local_addr()?;
+        self.dot_listener = Some(dot_listener);
+        self.dot_addr = Some(bound);
+        self.dot_tls = Some(tls);
+        Ok(self)
     }
 
     /// Overrides the per-connection TCP limits.
@@ -182,20 +206,38 @@ impl DnsServer {
         self.tcp_addr
     }
 
-    /// Runs the UDP and TCP server loops concurrently until `shutdown` becomes `true`.
+    /// Returns the bound local DNS-over-TLS (`:853`) address if configured.
+    pub fn dot_local_addr(&self) -> Option<SocketAddr> {
+        self.dot_addr
+    }
+
+    /// Runs the UDP, TCP, and optional DoT server loops concurrently until `shutdown` becomes `true`.
     pub async fn serve(self, shutdown: watch::Receiver<bool>) {
         let Self {
             udp_socket,
             tcp_listener,
             udp_addr: _,
             tcp_addr: _,
+            dot_listener,
+            dot_addr: _,
+            dot_tls,
             runtime,
             tcp_limits,
         } = self;
 
         let udp_loop = run_udp_loop(udp_socket, Arc::clone(&runtime), shutdown.clone());
-        let tcp_loop = run_tcp_loop(tcp_listener, runtime, shutdown, tcp_limits);
-        tokio::join!(udp_loop, tcp_loop);
+        let tcp_loop = run_tcp_loop(
+            tcp_listener,
+            Arc::clone(&runtime),
+            shutdown.clone(),
+            tcp_limits,
+        );
+        let dot_loop = async move {
+            if let (Some(dl), Some(tls)) = (dot_listener, dot_tls) {
+                run_dot_loop(dl, tls, runtime, shutdown, tcp_limits).await;
+            }
+        };
+        tokio::join!(udp_loop, tcp_loop, dot_loop);
     }
 }
 
@@ -319,15 +361,105 @@ async fn run_tcp_loop(
     drain_tasks(&mut tasks).await;
 }
 
+async fn run_dot_loop(
+    dot_listener: TcpListener,
+    dot_tls: Arc<DynamicTlsAcceptor>,
+    runtime: Arc<EdgeRuntime>,
+    mut shutdown: watch::Receiver<bool>,
+    limits: TcpLimits,
+) {
+    let sem = Arc::new(Semaphore::new(MAX_TCP_CONNECTIONS));
+    let per_ip = Arc::new(PerIpConnections::default());
+    let mut tasks = JoinSet::new();
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = wait_for_shutdown(&mut shutdown) => {
+                break;
+            }
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
+            accept_res = dot_listener.accept() => {
+                match accept_res {
+                    Ok((stream, peer)) => match sem.clone().try_acquire_owned() {
+                        Ok(permit) => {
+                            let Some(ip_guard) = per_ip.try_acquire(peer.ip(), limits.max_per_ip) else {
+                                tracing::debug!("dot per-source limit reached; rejecting {peer}");
+                                drop(stream);
+                                continue;
+                            };
+                            let rt = Arc::clone(&runtime);
+                            let tls = Arc::clone(&dot_tls);
+                            let mut conn_shutdown = shutdown.clone();
+                            tasks.spawn(async move {
+                                let _permit = permit;
+                                let _ip_guard = ip_guard;
+                                let _ = stream.set_nodelay(true);
+                                let Some(acceptor) = tls.current() else {
+                                    tracing::debug!("dot connection closed (no TLS certificate loaded) for {peer}");
+                                    return;
+                                };
+                                let _ = tokio::time::timeout(limits.max_lifetime, async move {
+                                    let tls_stream = match tokio::select! {
+                                        biased;
+                                        _ = wait_for_shutdown(&mut conn_shutdown) => return,
+                                        res = tokio::time::timeout(DOT_HANDSHAKE_TIMEOUT, acceptor.accept(stream)) => res,
+                                    } {
+                                        Ok(Ok(s)) => s,
+                                        Ok(Err(err)) => {
+                                            tracing::debug!("dot tls handshake error for {peer}: {err}");
+                                            return;
+                                        }
+                                        Err(_) => {
+                                            tracing::debug!("dot tls handshake timeout for {peer}");
+                                            return;
+                                        }
+                                    };
+                                    handle_dns_stream(tls_stream, peer, rt, conn_shutdown, limits.max_queries).await;
+                                })
+                                .await;
+                            });
+                        }
+                        Err(_) => {
+                            tracing::warn!("dot connection limit reached; rejecting {peer}");
+                            drop(stream);
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!("dot accept error: {err}");
+                        tokio::select! {
+                            biased;
+                            _ = wait_for_shutdown(&mut shutdown) => break,
+                            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    drop(dot_listener);
+    drain_tasks(&mut tasks).await;
+}
+
 async fn handle_tcp_connection(
-    mut stream: TcpStream,
+    stream: TcpStream,
+    peer: SocketAddr,
+    runtime: Arc<EdgeRuntime>,
+    shutdown: watch::Receiver<bool>,
+    max_queries: usize,
+) {
+    let _ = stream.set_nodelay(true);
+    handle_dns_stream(stream, peer, runtime, shutdown, max_queries).await;
+}
+
+async fn handle_dns_stream<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
     peer: SocketAddr,
     runtime: Arc<EdgeRuntime>,
     mut shutdown: watch::Receiver<bool>,
     max_queries: usize,
 ) {
-    let _ = stream.set_nodelay(true);
-
     for _ in 0..max_queries {
         let mut len_buf = [0u8; 2];
         let read_len = tokio::select! {
@@ -591,5 +723,69 @@ mod tests {
         // The counter restarts after a report.
         assert_eq!(throttle.record(t0 + Duration::from_millis(1300)), None);
         assert_eq!(throttle.record(t0 + Duration::from_millis(2300)), Some(2));
+    }
+
+    #[tokio::test]
+    async fn dot_serves_dns_queries_over_tls() {
+        use hickory_proto::op::{Message, ResponseCode};
+        use tempfile::tempdir;
+        use tokio_rustls::TlsConnector;
+        use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+        use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+
+        let dir = tempdir().unwrap();
+        let rcgen_cert = rcgen::generate_simple_self_signed(vec!["dns.deka.test".into()]).unwrap();
+        let cert_path = dir.path().join("dot.crt");
+        let key_path = dir.path().join("dot.key");
+        std::fs::write(&cert_path, rcgen_cert.cert.pem()).unwrap();
+        std::fs::write(&key_path, rcgen_cert.key_pair.serialize_pem()).unwrap();
+
+        let dyn_tls = Arc::new(DynamicTlsAcceptor::from_pem_files(&cert_path, &key_path).unwrap());
+        let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let server = DnsServer::bind(bind_addr, bind_addr, make_empty_runtime())
+            .await
+            .unwrap()
+            .with_dot(bind_addr, dyn_tls)
+            .await
+            .unwrap();
+        let dot_addr = server.dot_local_addr().expect("dot bound address");
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let handle = tokio::spawn(server.serve(shutdown_rx));
+
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(CertificateDer::from(rcgen_cert.cert.der().to_vec()))
+            .unwrap();
+        let client_cfg = ClientConfig::builder_with_provider(crate::tls::ring_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(client_cfg));
+
+        let tcp = TcpStream::connect(dot_addr).await.unwrap();
+        let server_name = ServerName::try_from("dns.deka.test").unwrap();
+        let mut tls_stream = connector.connect(server_name, tcp).await.unwrap();
+
+        tls_stream
+            .write_all(&sample_query_frame(0x1234))
+            .await
+            .unwrap();
+        tls_stream.flush().await.unwrap();
+
+        let mut len_buf = [0u8; 2];
+        tokio::time::timeout(Duration::from_secs(2), tls_stream.read_exact(&mut len_buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let resp_len = usize::from(u16::from_be_bytes(len_buf));
+        let mut body = vec![0u8; resp_len];
+        tls_stream.read_exact(&mut body).await.unwrap();
+        let msg = Message::from_vec(&body).unwrap();
+        assert_eq!(msg.metadata.id, 0x1234);
+        assert_eq!(msg.metadata.response_code, ResponseCode::Refused);
+
+        let _ = shutdown_tx.send(true);
+        handle.await.unwrap();
     }
 }

@@ -27,8 +27,10 @@ const IDLE = {
 } as const;
 
 export function Segmented<T extends string>({ options, value, onChange, ariaLabel, tone = 'surface' }: SegmentedProps<T>) {
+  const trackSize = tone === 'nav' ? 'h-8 p-0.5' : 'h-9 p-[3px]';
+  const itemSize = tone === 'nav' ? 'h-[26px]' : 'h-[28px]';
   return (
-    <div role="group" aria-label={ariaLabel} className={`inline-flex h-8 items-center rounded-full p-0.5 ${TRACK[tone]}`}>
+    <div role="group" aria-label={ariaLabel} className={`inline-flex items-center rounded-full ${trackSize} ${TRACK[tone]}`}>
       {options.map((opt) => {
         const active = opt.value === value;
         return (
@@ -37,7 +39,7 @@ export function Segmented<T extends string>({ options, value, onChange, ariaLabe
             type="button"
             aria-pressed={active}
             onClick={() => onChange(opt.value)}
-            className={`apple-pressable h-[26px] cursor-pointer rounded-full px-3 text-caption font-semibold ${active ? ACTIVE[tone] : IDLE[tone]}`}
+            className={`apple-pressable ${itemSize} cursor-pointer rounded-full px-3 text-caption font-semibold ${active ? ACTIVE[tone] : IDLE[tone]}`}
           >
             {opt.label}
           </button>

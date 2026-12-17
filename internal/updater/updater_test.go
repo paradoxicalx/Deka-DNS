@@ -478,3 +478,77 @@ func TestApplyRejectsConcurrentJob(t *testing.T) {
 	close(release)
 	_ = waitJobDone(t, svc)
 }
+
+func TestLoadPersistedJobRecoversInterruptedAndUpgradedStates(t *testing.T) {
+	t.Parallel()
+
+	t.Run("interrupted_active_job_marks_failed_and_unblocks", func(t *testing.T) {
+		dataDir := t.TempDir()
+		installDir := t.TempDir()
+		stale := UpdateJob{
+			ID:            "upd_stale1",
+			TargetVersion: "v0.5.0",
+			Component:     "all",
+			State:         JobDownloading,
+			Message:       "Downloading deka-dns-linux-amd64...",
+			StartedAt:     1700000000,
+		}
+		raw, _ := json.Marshal(stale)
+		if err := os.WriteFile(filepath.Join(dataDir, updateStateFile), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		ghSrv := httptest.NewServer(http.NotFoundHandler())
+		defer ghSrv.Close()
+
+		svc := NewService(Config{
+			CurrentVersion: "v0.4.0",
+			DataDir:        dataDir,
+			InstallDir:     installDir,
+			Enabled:        true,
+			Arch:           "amd64",
+			OS:             "linux",
+			GitHub:         NewGitHubClient(ghSrv.URL, "paradoxicalx/Deka-DNS", "", ghSrv.Client()),
+		})
+
+		st := svc.Check(context.Background(), false, true)
+		if st.Job == nil || st.Job.State != JobFailed {
+			t.Fatalf("expected interrupted downloading job to recover as JobFailed, got %+v", st.Job)
+		}
+
+		if _, err := svc.StartApply(context.Background(), "v0.5.0", "all", "admin"); errors.Is(err, ErrUpdateInProgress) {
+			t.Fatalf("expected StartApply not to be blocked by ErrUpdateInProgress, got %v", err)
+		}
+	})
+
+	t.Run("restarting_job_with_newer_version_marks_completed", func(t *testing.T) {
+		dataDir := t.TempDir()
+		installDir := t.TempDir()
+		stale := UpdateJob{
+			ID:            "upd_stale2",
+			TargetVersion: "v0.5.0",
+			Component:     "all",
+			State:         JobRestarting,
+			Message:       "Restarting deka-dns into v0.5.0...",
+			StartedAt:     1700000000,
+		}
+		raw, _ := json.Marshal(stale)
+		if err := os.WriteFile(filepath.Join(dataDir, updateStateFile), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		svc := NewService(Config{
+			CurrentVersion: "v0.5.1",
+			DataDir:        dataDir,
+			InstallDir:     installDir,
+			Enabled:        true,
+			Arch:           "amd64",
+			OS:             "linux",
+		})
+
+		st := svc.Check(context.Background(), false, true)
+		if st.Job == nil || st.Job.State != JobCompleted {
+			t.Fatalf("expected restarting job on newer version v0.5.1 to recover as JobCompleted, got %+v", st.Job)
+		}
+	})
+}

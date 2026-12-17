@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/deka-dns/deka-dns/internal/auth"
 	"github.com/deka-dns/deka-dns/internal/store"
@@ -16,6 +17,7 @@ import (
 type credentialsRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+	TOTPCode string `json:"totp_code,omitempty"`
 }
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
@@ -138,6 +140,7 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	})
 
 	user.PasswordHash = ""
+	user.TOTPSecret = ""
 	writeJSON(w, http.StatusCreated, user)
 }
 
@@ -206,6 +209,21 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		fail()
 		return
 	}
+
+	if u.TOTPEnabled {
+		cleanCode := strings.TrimSpace(req.TOTPCode)
+		if cleanCode == "" {
+			writeError(w, http.StatusUnauthorized, "TOTP_REQUIRED", "two-factor authentication code is required")
+			return
+		}
+		if !auth.VerifyTOTP(u.TOTPSecret, cleanCode, time.Now().UTC()) {
+			s.ipLimiter.recordFailure(ipKey)
+			s.userLimiter.recordFailure(userKey)
+			writeError(w, http.StatusUnauthorized, "INVALID_TOTP", "invalid two-factor authentication code")
+			return
+		}
+	}
+
 	s.userLimiter.reset(userKey)
 
 	tok, err := s.tm.IssueWithFingerprint(u.ID, u.Username, auth.Role(u.Role), auth.SessionFingerprint(u.PasswordHash, u.TokenEpoch))
@@ -216,6 +234,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	s.tm.SetSessionCookie(w, tok)
 
 	u.PasswordHash = ""
+	u.TOTPSecret = ""
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": u,
 	})
@@ -243,9 +262,16 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "missing authentication claims")
 		return
 	}
+	totpEnabled := false
+	if claims.UserID != "" {
+		if u, err := s.store.GetUserByID(r.Context(), claims.UserID); err == nil {
+			totpEnabled = u.TOTPEnabled
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_id":  claims.UserID,
-		"username": claims.Username,
-		"role":     claims.Role,
+		"user_id":      claims.UserID,
+		"username":     claims.Username,
+		"role":         claims.Role,
+		"totp_enabled": totpEnabled,
 	})
 }

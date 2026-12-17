@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to **Deka-DNS** are documented in this file.
+Versioning follows **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH`).
+
+## [v0.6.0] - 2026-12-17
+### Added
+- **Cluster Backup & Restore** (`GET /api/v1/cluster/backup/export`, `POST /api/v1/cluster/backup/restore` with dry-run diff preview and selective key restore).
+- **DNS Policy Simulator** (`POST /api/v1/local/policy/simulate` tracing Reverse DNS, Client Subnet ACL, Local Overrides, Whitelists, Custom Blocklist, and streaming RPZ bundles).
+- **Telemetry & Disk Retention Settings UI** (`telemetry_config` editor inside Settings & Tools).
+- **Prometheus `/metrics` Endpoint** (`GET /api/v1/local/metrics/prometheus` including TLS certificate expiry & DoT metrics) and **Anycast/BGP Health Probe** (`GET /healthz`).
+- **Account Security & Automation:** Self-service password change, RFC 6238 TOTP 2FA setup/login verification, and Admin API Bearer Tokens (`deka_...`) with role scoping & revocation.
+- **Read-Only Service Log Viewer** (`GET /api/v1/local/logs`) inside Node Detail Logs tab for Operators and Admins.
+- **DNS Domain Name, Let's Encrypt ACME HTTP-01 & Custom TLS:** Node DNS domain configuration, automated Let's Encrypt HTTP-01 issuance/renewal (`< 30 days`), custom PEM certificate upload with zero-downtime Web UI (`:8443`) hot-reload, and TLS expiry alert (`tls_cert_expiring`).
+- **DNS-over-TLS (`DoT :853`) in `deka-edge`:** Built-in `tokio-rustls` `:853` listener sharing node certificates with live zero-downtime `RELOAD_TLS` Unix IPC hot-swap.
+
+### Changed
+- Standardized `v` release tag formatting across cluster UI views.
+
+## [v0.5.1] - 2026-12-17
+### Fixed
+- Unified all content-area buttons, inputs, dropdowns, segmented tabs, and icon buttons to `36px` (`h-9`).
+- Renamed `Terminal VPS` navigation label to `Terminal`.
+- Compacted Release Source KPI typography on System Updates.
+- Removed redundant main bottom footer and fixed sidebar Update button trigger + interrupted update job recovery.
+
+## [v0.5.0] - 2026-12-17
+### Added
+- P50/P95/P99 latency percentiles from Unbound histograms and security/incident timelines (`rrl_slips`, `refused_count`).
+- ECharts analytics charts across Cluster Overview, Node Detail, Accessed Domains, Blocked Domains, and Client Subnets.
+
+## [v0.4.0] - 2026-12-17
+### Added
+- BIND9 single-IP production parity: streaming AXFR/IXFR up to 35M records, 128 MiB / 1.5 GiB snapshots, CNAME chasing in `deka-edge`, SafeSearch presets & bulk RPZ override importer, and optional Unbound upstream forwarders.
+
+## [v0.3.0] - 2026-12-17
+### Added
+- Interactive WebSocket + PTY VPS Terminal (`Terminal` page) proxied securely over cluster mTLS.
+
+## [v0.2.0] - 2026-12-17
+### Added
+- Multi-node rolling System Updates UI, service restart / host reboot actions, Refused Clients monitor, Blocked Domains 30-day log + 1-click Whitelist, and full `<HelpTip>` coverage.
+
+## [v0.1.0] - 2026-12-16
+### Added
+- Initial release of Deka-DNS 3-layer hybrid architecture (`deka-edge` Rust data plane, Unbound recursive backend, `deka-dns` Go control plane + embedded Proxmox-style React Web UI) and Ubuntu 24.04 one-command installer.

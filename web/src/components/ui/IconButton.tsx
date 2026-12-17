@@ -17,13 +17,14 @@ const TONE = {
 } as const;
 
 export function IconButton({ icon: Icon, label, tone = 'surface', spin = false, type = 'button', ...rest }: IconButtonProps) {
+  const sizeClass = tone === 'nav' ? 'h-8 w-8' : 'h-9 w-9';
   return (
     <button
       {...rest}
       type={type}
       title={label}
       aria-label={label}
-      className={`apple-pressable inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center disabled:cursor-not-allowed disabled:opacity-50 ${TONE[tone]}`}
+      className={`apple-pressable inline-flex ${sizeClass} shrink-0 cursor-pointer items-center justify-center disabled:cursor-not-allowed disabled:opacity-50 ${TONE[tone]}`}
     >
       <Icon className={`h-4 w-4 ${spin ? 'animate-spin' : ''}`} aria-hidden="true" />
     </button>

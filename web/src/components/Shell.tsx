@@ -17,13 +17,15 @@ import {
   ShieldAlert,
   ShieldBan,
   ShieldCheck,
+  SlidersHorizontal,
   Sun,
   Terminal,
   Users,
   X,
 } from 'lucide-react';
 import { translate, type I18nKey, type Lang, type RouteId } from '../lib/i18n';
-import type { AuthMeResponse, ClusterOverview, Peer } from '../lib/types';
+import { formatVersion, type AuthMeResponse, type ClusterOverview, type Peer } from '../lib/types';
+import { AccountSecurityModal } from './AccountSecurityModal';
 import { HelpTip } from './HelpTip';
 import { StatusBadge } from './StatusBadge';
 import { Button } from './ui/Button';
@@ -50,6 +52,7 @@ const CLUSTER_NAV_ITEMS: NavItem[] = [
   { id: 'users-audit', labelKey: 'nav.usersAudit', icon: Users },
   { id: 'alert-rules', labelKey: 'nav.alertRules', icon: Bell },
   { id: 'system-updates', labelKey: 'nav.systemUpdates', icon: ArrowUpCircle },
+  { id: 'settings', labelKey: 'nav.settings', icon: SlidersHorizontal },
   { id: 'terminal', labelKey: 'nav.terminal', icon: Terminal },
 ];
 
@@ -132,10 +135,12 @@ interface ShellProps {
   appVersion?: string;
   refreshing?: boolean;
   onNavigate: (route: RouteId, nodeId?: string) => void;
+  onTriggerUpdate?: () => void;
   onLangChange: (lang: Lang) => void;
   onThemeToggle: () => void;
   onRefresh: () => void;
   onLogout: () => void;
+  onUserRefresh?: () => void;
   children: ReactNode;
 }
 
@@ -159,21 +164,24 @@ export function Shell({
   appVersion,
   refreshing = false,
   onNavigate,
+  onTriggerUpdate,
   onLangChange,
   onThemeToggle,
   onRefresh,
   onLogout,
+  onUserRefresh,
   children,
 }: ShellProps) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
 
   const sidebarNodes = buildSidebarNodes(overview, peers, nodeQpsMap);
   const onlineCount = overview?.online_nodes ?? sidebarNodes.filter((n) => n.status === 'online').length;
   const totalCount = overview?.total_nodes ?? sidebarNodes.length;
   const pendingSyncCount = sidebarNodes.filter((n) => n.policySyncStatus === 'pending_sync').length;
   const hasUpdate = outdatedNodesCount > 0;
-  const versionDisplay = appVersion || '—';
+  const versionDisplay = appVersion ? formatVersion(appVersion) : '—';
 
   const activeNavItem = CLUSTER_NAV_ITEMS.find((i) => i.id === route);
   const activeNodeItem =
@@ -191,6 +199,15 @@ export function Shell({
   const handleNavClick = (nextRoute: RouteId, nodeId?: string) => {
     onNavigate(nextRoute, nodeId);
     setMobileMenuOpen(false);
+  };
+
+  const handleUpdateClick = () => {
+    setMobileMenuOpen(false);
+    if (onTriggerUpdate) {
+      onTriggerUpdate();
+    } else {
+      onNavigate('system-updates');
+    }
   };
 
   const renderSidebarBody = (isMobileDrawer: boolean) => (
@@ -349,7 +366,7 @@ export function Shell({
             <HelpTip lang={lang} text={translate(lang, 'help.appVersionFooter')} align="left" size="sm" />
           </div>
           {hasUpdate ? (
-            <Button size="sm" variant="primary" icon={ArrowUpCircle} onClick={() => handleNavClick('system-updates')}>
+            <Button size="sm" variant="primary" icon={ArrowUpCircle} onClick={handleUpdateClick}>
               {translate(lang, 'shell.updateNow')}
             </Button>
           ) : latestVersion ? (
@@ -417,12 +434,20 @@ export function Shell({
             onClick={onThemeToggle}
           />
           <span className="mx-1 hidden h-4 w-px sm:block" style={{ backgroundColor: 'var(--nav-chip-hover)' }} aria-hidden="true" />
-          <div className="hidden min-w-0 text-right leading-tight sm:block" title={`${translate(lang, 'shell.account')} ${user.username}`}>
-            <div className="max-w-[160px] truncate text-caption font-semibold text-white">{user.username}</div>
+          <button
+            type="button"
+            onClick={() => setAccountModalOpen(true)}
+            className="apple-pressable hidden min-w-0 cursor-pointer rounded-ctl px-2 py-1 text-right leading-tight hover:bg-[var(--nav-chip-hover)] sm:block"
+            title={`${translate(lang, 'account.title')} · ${user.username}`}
+          >
+            <div className="max-w-[160px] truncate text-caption font-semibold text-white">
+              {user.username}
+              {user.totp_enabled ? ' · 2FA' : ''}
+            </div>
             <div className="text-micro" style={{ color: 'var(--nav-muted)' }}>
               {user.role}
             </div>
-          </div>
+          </button>
           <IconButton tone="nav" icon={LogOut} label={translate(lang, 'shell.logout')} onClick={onLogout} />
         </div>
       </header>
@@ -481,7 +506,7 @@ export function Shell({
                 </StatusBadge>
               </span>
               {outdatedNodesCount > 0 && (
-                <Button size="sm" variant="secondary" icon={ArrowUpCircle} onClick={() => handleNavClick('system-updates')}>
+                <Button size="sm" variant="secondary" icon={ArrowUpCircle} onClick={handleUpdateClick}>
                   {latestVersion ? `Update ${latestVersion}` : translate(lang, 'shell.updateAvailable')}
                 </Button>
               )}
@@ -504,6 +529,15 @@ export function Shell({
           </main>
         </div>
       </div>
+
+      {accountModalOpen && (
+        <AccountSecurityModal
+          lang={lang}
+          user={user}
+          onClose={() => setAccountModalOpen(false)}
+          onUserRefresh={() => onUserRefresh?.()}
+        />
+      )}
     </div>
   );
 }

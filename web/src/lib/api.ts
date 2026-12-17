@@ -1,4 +1,5 @@
 import type {
+  APIToken,
   ApiErrorEnvelope,
   AuditLog,
   AuthMeResponse,
@@ -7,6 +8,9 @@ import type {
   BlockPageConfig,
   ClusterAlertAckResponse,
   ClusterAlertsResponse,
+  ClusterBackupBundle,
+  ClusterBackupRestoreRequest,
+  ClusterBackupRestoreResponse,
   ClusterDigResponse,
   ClusterDomainRollupsResponse,
   ClusterOverview,
@@ -17,6 +21,8 @@ import type {
   ClusterTelemetrySummaryResponse,
   ClusterUpdateJob,
   ClusterUpdateStatusResponse,
+  CreateAPITokenRequest,
+  CreateAPITokenResponse,
   CreateJoinTokenRequest,
   CreateJoinTokenResponse,
   CreateUserRequest,
@@ -26,9 +32,13 @@ import type {
   DomainDrilldown,
   DomainRollupsResponse,
   EdgeStatsResponse,
+  HealthzResponse,
   HostRebootResponse,
   ImportPreview,
+  IssueLetsEncryptRequest,
   OverrideImportPreview,
+  PolicySimulateRequest,
+  PolicySimulateResponse,
   RpzSourcesResponse,
   RpzSyncResponse,
   JoinTokenMeta,
@@ -40,6 +50,7 @@ import type {
   LocalRefusedClientsResponse,
   LocalUpdateStatus,
   LoginResponse,
+  NodeTLSStatus,
   PatchUserRequest,
   Peer,
   PolicyDiff,
@@ -48,8 +59,12 @@ import type {
   QuickActionResponse,
   RestartServiceTarget,
   ServiceRestartResponse,
+  ServiceLogsResponse,
+  UploadCustomTLSRequest,
+  UpdateTLSConfigRequest,
   StreamFilter,
   SyncNodeResult,
+  TOTPSetupResponse,
   TelemetrySummary,
   TriggerUpdateRequest,
   UnboundConfig,
@@ -226,6 +241,41 @@ export const api = {
 
   authMe: () =>
     request<AuthMeResponse>('/api/v1/auth/me', { method: 'GET' }, { suppressAuthRedirect: true }),
+
+  authChangePassword: (currentPassword: string, newPassword: string) =>
+    request<{ ok: boolean }>('/api/v1/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    }),
+
+  authTOTPSetup: () =>
+    request<TOTPSetupResponse>('/api/v1/auth/totp/setup', { method: 'POST', body: '{}' }),
+
+  authTOTPEnable: (code: string) =>
+    request<{ totp_enabled: boolean }>('/api/v1/auth/totp/enable', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
+
+  authTOTPDisable: (password: string, code: string) =>
+    request<{ totp_enabled: boolean }>('/api/v1/auth/totp/disable', {
+      method: 'POST',
+      body: JSON.stringify({ password, code }),
+    }),
+
+  listAPITokens: () =>
+    request<APIToken[]>('/api/v1/cluster/api-tokens', { method: 'GET' }),
+
+  createAPIToken: (req: CreateAPITokenRequest) =>
+    request<CreateAPITokenResponse>('/api/v1/cluster/api-tokens', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  revokeAPIToken: (id: string) =>
+    request<{ ok: boolean; id: string }>(`/api/v1/cluster/api-tokens/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 
   // Cluster Overview & Peers
   clusterOverview: () =>
@@ -559,4 +609,58 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ confirm: true }),
     }),
+
+  clusterBackupExport: () =>
+    request<ClusterBackupBundle>('/api/v1/cluster/backup/export', { method: 'GET' }),
+
+  clusterBackupRestore: (req: ClusterBackupRestoreRequest) =>
+    request<ClusterBackupRestoreResponse>('/api/v1/cluster/backup/restore', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  nodePolicySimulate: (nodeId: string, req: PolicySimulateRequest) =>
+    request<PolicySimulateResponse>(`${nodeBase(nodeId)}/policy/simulate`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  nodeMetricsPrometheus: (nodeId: string) =>
+    request<string>(`${nodeBase(nodeId)}/metrics/prometheus`, {
+      method: 'GET',
+      headers: { Accept: 'text/plain' },
+    }),
+
+  healthz: () =>
+    request<HealthzResponse>('/healthz', { method: 'GET' }, { suppressAuthRedirect: true }),
+
+  nodeLogs: (nodeId: string, params?: { unit?: string; lines?: number; grep?: string }) =>
+    request<ServiceLogsResponse>(
+      `${nodeBase(nodeId)}/logs${buildQuery(params ? { ...params } : undefined)}`,
+      { method: 'GET' },
+    ),
+
+  nodeTLSStatus: (nodeId: string) =>
+    request<NodeTLSStatus>(`${nodeBase(nodeId)}/tls/status`, { method: 'GET' }),
+
+  nodeUpdateTLSConfig: (nodeId: string, req: UpdateTLSConfigRequest) =>
+    request<NodeTLSStatus>(`${nodeBase(nodeId)}/tls/config`, {
+      method: 'PUT',
+      body: JSON.stringify(req),
+    }),
+
+  nodeIssueLetsEncrypt: (nodeId: string, req: IssueLetsEncryptRequest) =>
+    request<NodeTLSStatus>(`${nodeBase(nodeId)}/tls/letsencrypt/issue`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  nodeUploadCustomTLS: (nodeId: string, req: UploadCustomTLSRequest) =>
+    request<NodeTLSStatus>(`${nodeBase(nodeId)}/tls/custom`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  nodeResetSelfSignedTLS: (nodeId: string) =>
+    request<NodeTLSStatus>(`${nodeBase(nodeId)}/tls/custom`, { method: 'DELETE' }),
 };

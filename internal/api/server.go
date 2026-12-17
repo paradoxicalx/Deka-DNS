@@ -26,6 +26,7 @@ import (
 	"github.com/deka-dns/deka-dns/internal/provisioner"
 	"github.com/deka-dns/deka-dns/internal/store"
 	"github.com/deka-dns/deka-dns/internal/terminal"
+	"github.com/deka-dns/deka-dns/internal/tlsmanager"
 	"github.com/deka-dns/deka-dns/internal/updater"
 	"github.com/deka-dns/deka-dns/web"
 )
@@ -68,6 +69,7 @@ type Server struct {
 	dnsSvc       atomic.Pointer[DNSServices]
 	telemetrySvc atomic.Pointer[TelemetryServices]
 	provJM       atomic.Pointer[provisioner.JobManager]
+	tlsMgr       atomic.Pointer[tlsmanager.Manager]
 
 	appVersion         string
 	dataDir            string
@@ -85,6 +87,12 @@ type Server struct {
 	termSpawner     terminal.Spawner
 	termActive      atomic.Int32
 	termMaxSessions int
+
+	healthzMu      sync.Mutex
+	healthzCache   *HealthzResponse
+	healthzCacheAt time.Time
+
+	logsReader func(ctx context.Context, unit string, lines int) ([]string, error)
 }
 
 // NewServer constructs an API Server wired with authentication, RBAC, mTLS proxy,
@@ -168,6 +176,7 @@ func (s *Server) registerRoutes() {
 	s.localMux.Handle("POST /api/v1/local/update/apply", requireAdmin(http.HandlerFunc(s.handleLocalUpdateApply)))
 	s.localMux.Handle("POST /api/v1/local/service/restart", requireAdmin(http.HandlerFunc(s.handleLocalServiceRestart)))
 	s.localMux.Handle("POST /api/v1/local/host/reboot", requireAdmin(http.HandlerFunc(s.handleLocalHostReboot)))
+	s.localMux.Handle("GET /api/v1/local/logs", requireOperator(http.HandlerFunc(s.handleLocalLogs)))
 	s.localMux.Handle("GET /api/v1/local/health", requireViewer(http.HandlerFunc(s.handleLocalHealth)))
 	s.localMux.Handle("GET /api/v1/local/ws/ping", requireViewer(http.HandlerFunc(s.handleLocalWSPing)))
 	s.localMux.Handle("GET /api/v1/local/ws/terminal", requireAdmin(http.HandlerFunc(s.handleLocalWSTerminal)))
@@ -176,6 +185,14 @@ func (s *Server) registerRoutes() {
 	s.localMux.Handle("GET /api/v1/local/rpz/sources", requireViewer(http.HandlerFunc(s.handleLocalRPZSources)))
 	s.localMux.Handle("GET /api/v1/local/policy-diff", requireViewer(http.HandlerFunc(s.handleLocalPolicyDiff)))
 	s.localMux.Handle("GET /api/v1/local/unbound/snapshots", requireViewer(http.HandlerFunc(s.handleLocalUnboundSnapshots)))
+	s.localMux.Handle("POST /api/v1/local/policy/simulate", requireViewer(http.HandlerFunc(s.handleLocalPolicySimulate)))
+	s.localMux.Handle("GET /api/v1/local/metrics/prometheus", requireViewer(http.HandlerFunc(s.handleLocalMetricsPrometheus)))
+	s.localMux.Handle("GET /api/v1/local/tls/status", requireViewer(http.HandlerFunc(s.handleLocalTLSStatus)))
+	s.localMux.Handle("PUT /api/v1/local/tls/config", requireAdmin(http.HandlerFunc(s.handleLocalTLSUpdateConfig)))
+	s.localMux.Handle("POST /api/v1/local/tls/letsencrypt/issue", requireAdmin(http.HandlerFunc(s.handleLocalTLSIssueLetsEncrypt)))
+	s.localMux.Handle("POST /api/v1/local/tls/custom", requireAdmin(http.HandlerFunc(s.handleLocalTLSUploadCustom)))
+	s.localMux.Handle("DELETE /api/v1/local/tls/custom", requireAdmin(http.HandlerFunc(s.handleLocalTLSResetSelfSigned)))
+	s.localMux.Handle("GET /api/v1/local/dig", requireViewer(http.HandlerFunc(s.handleNotFoundJSON)))
 	s.localMux.Handle("POST /api/v1/local/dig", requireViewer(http.HandlerFunc(s.handleLocalDig)))
 
 	s.localMux.Handle("POST /api/v1/local/sync-now", requireOperator(http.HandlerFunc(s.handleLocalSyncNow)))
@@ -206,6 +223,10 @@ func (s *Server) registerRoutes() {
 
 	authedMux.Handle("POST /api/v1/auth/logout", requireViewer(http.HandlerFunc(s.handleLogout)))
 	authedMux.Handle("GET /api/v1/auth/me", requireViewer(http.HandlerFunc(s.handleMe)))
+	authedMux.Handle("POST /api/v1/auth/change-password", requireViewer(http.HandlerFunc(s.handleChangePassword)))
+	authedMux.Handle("POST /api/v1/auth/totp/setup", requireViewer(http.HandlerFunc(s.handleTOTPSetup)))
+	authedMux.Handle("POST /api/v1/auth/totp/enable", requireViewer(http.HandlerFunc(s.handleTOTPEnable)))
+	authedMux.Handle("POST /api/v1/auth/totp/disable", requireViewer(http.HandlerFunc(s.handleTOTPDisable)))
 
 	authedMux.Handle("/api/v1/local/", s.localMux)
 
@@ -237,6 +258,9 @@ func (s *Server) registerRoutes() {
 	authedMux.Handle("POST /api/v1/cluster/join-tokens", requireAdmin(http.HandlerFunc(s.handleCreateJoinToken)))
 	authedMux.Handle("GET /api/v1/cluster/join-tokens", requireAdmin(http.HandlerFunc(s.handleListJoinTokens)))
 	authedMux.Handle("DELETE /api/v1/cluster/join-tokens/{id}", requireAdmin(http.HandlerFunc(s.handleRevokeJoinToken)))
+	authedMux.Handle("GET /api/v1/cluster/api-tokens", requireAdmin(http.HandlerFunc(s.handleListAPITokens)))
+	authedMux.Handle("POST /api/v1/cluster/api-tokens", requireAdmin(http.HandlerFunc(s.handleCreateAPIToken)))
+	authedMux.Handle("DELETE /api/v1/cluster/api-tokens/{id}", requireAdmin(http.HandlerFunc(s.handleRevokeAPIToken)))
 
 	authedMux.Handle("POST /api/v1/cluster/provision/preflight", requireAdmin(http.HandlerFunc(s.handleProvisionPreflight)))
 	authedMux.Handle("POST /api/v1/cluster/provision/start", requireAdmin(http.HandlerFunc(s.handleProvisionStart)))
@@ -252,6 +276,8 @@ func (s *Server) registerRoutes() {
 
 	authedMux.Handle("GET /api/v1/cluster/updates/status", requireViewer(http.HandlerFunc(s.handleClusterUpdatesStatus)))
 	authedMux.Handle("POST /api/v1/cluster/updates/apply", requireAdmin(http.HandlerFunc(s.handleClusterUpdatesApply)))
+	authedMux.Handle("GET /api/v1/cluster/backup/export", requireAdmin(http.HandlerFunc(s.handleClusterBackupExport)))
+	authedMux.Handle("POST /api/v1/cluster/backup/restore", requireAdmin(http.HandlerFunc(s.handleClusterBackupRestore)))
 
 	authedMux.Handle("/api/v1/nodes/{nodeId}/{rest...}", requireViewer(http.HandlerFunc(s.handleNodeProxy)))
 	authedMux.Handle("/api/v1/nodes/{nodeId}", requireViewer(http.HandlerFunc(s.handleNodeProxy)))
@@ -268,7 +294,9 @@ func (s *Server) registerRoutes() {
 	topMux.HandleFunc("POST /api/v1/internal/gossip", s.handleInternalGossip)
 	topMux.HandleFunc("GET /api/v1/internal/rpz/bundle", s.handleInternalRPZBundle)
 
-	authedHandler := auth.AuthenticateWithLookup(s.tm, s.isActivePeerMTLS, s.lookupSessionUser)(authedMux)
+	topMux.HandleFunc("GET /healthz", s.handleHealthz)
+
+	authedHandler := auth.AuthenticateWithLookups(s.tm, s.isActivePeerMTLS, s.lookupSessionUser, s.lookupAPIToken)(authedMux)
 	topMux.Handle("/api/", authedHandler)
 	topMux.Handle("/api", authedHandler)
 	topMux.HandleFunc("/", s.handleSPA)

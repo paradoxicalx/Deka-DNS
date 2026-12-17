@@ -585,6 +585,7 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range users {
 		users[i].PasswordHash = ""
+		users[i].TOTPSecret = ""
 	}
 	writeJSON(w, http.StatusOK, users)
 }
@@ -678,13 +679,15 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	})
 
 	user.PasswordHash = ""
+	user.TOTPSecret = ""
 	writeJSON(w, http.StatusCreated, user)
 }
 
 type patchUserRequest struct {
-	Role     *string `json:"role"`
-	Disabled *bool   `json:"disabled"`
-	Password *string `json:"password"`
+	Role        *string `json:"role"`
+	Disabled    *bool   `json:"disabled"`
+	Password    *string `json:"password"`
+	DisableTOTP *bool   `json:"disable_totp"`
 }
 
 func (s *Server) handlePatchUser(w http.ResponseWriter, r *http.Request) {
@@ -766,6 +769,10 @@ func (s *Server) handlePatchUser(w http.ResponseWriter, r *http.Request) {
 		}
 		u.PasswordHash = hash
 	}
+	if req.DisableTOTP != nil && *req.DisableTOTP {
+		u.TOTPSecret = ""
+		u.TOTPEnabled = false
+	}
 	lamport, err := s.store.NextLamport(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
@@ -788,6 +795,7 @@ func (s *Server) handlePatchUser(w http.ResponseWriter, r *http.Request) {
 	})
 
 	u.PasswordHash = ""
+	u.TOTPSecret = ""
 	writeJSON(w, http.StatusOK, u)
 }
 

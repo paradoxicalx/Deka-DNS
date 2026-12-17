@@ -611,11 +611,24 @@ func (s *Service) loadPersistedJob() {
 	}
 	curVer := NormalizeVersion(s.cfg.CurrentVersion)
 	targetVer := NormalizeVersion(job.TargetVersion)
-	if job.State == JobRestarting && curVer != "" && curVer == targetVer {
-		job.State = JobCompleted
-		job.FinishedAt = time.Now().UTC().Unix()
-		job.Message = fmt.Sprintf("Updated to %s", curVer)
-		job.Logs = append(job.Logs, "Control plane restarted on "+curVer)
+	if isActiveJobState(job.State) {
+		now := time.Now().UTC().Unix()
+		if curVer != "" && targetVer != "" && CompareSemver(curVer, targetVer) >= 0 {
+			job.State = JobCompleted
+			job.FinishedAt = now
+			job.Message = fmt.Sprintf("Updated to %s", curVer)
+			job.Logs = append(job.Logs, "Control plane restarted on "+curVer)
+		} else {
+			job.State = JobFailed
+			job.FinishedAt = now
+			job.Error = "update interrupted by service restart"
+			if targetVer != "" {
+				job.Message = "Update interrupted before reaching " + targetVer
+			} else {
+				job.Message = "Update interrupted by service restart"
+			}
+			job.Logs = append(job.Logs, "ERROR: update interrupted by service restart")
+		}
 		s.job = &job
 		s.persistJobLocked()
 		return

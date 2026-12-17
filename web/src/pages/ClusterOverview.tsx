@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Eye, Play, Power, RefreshCw, Server } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang, type RouteId } from '../lib/i18n';
-import type {
-  AuditLog,
-  AuthMeResponse,
+import {
+  formatVersion,
+  type AuditLog,
+  type AuthMeResponse,
   ClusterOverview as ClusterOverviewType,
   ClusterSyncAllResponse,
   EdgeStatsResponse,
@@ -495,7 +496,7 @@ export function ClusterOverview({
           </button>
           <div className="pl-[22px] font-mono-tabular text-caption" style={{ color: 'var(--text-muted)' }}>
             {row.node.role}
-            {row.kind === 'online' && row.node.version ? ` · ${row.node.version}` : ''}
+            {row.kind === 'online' && row.node.version ? ` · ${formatVersion(row.node.version)}` : ''}
           </div>
         </div>
       ),

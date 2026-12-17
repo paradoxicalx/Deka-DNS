@@ -328,3 +328,48 @@ func TestUpdateRBACAndClusterRollingUpdate(t *testing.T) {
 		t.Fatalf("expected reconciled cluster job completed, got %+v", finalStatus.ClusterJob)
 	}
 }
+
+func TestLoadClusterUpdateJobRecoversInterruptedState(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	staleJob := ClusterUpdateJob{
+		ID:            "cupd_stale1",
+		TargetVersion: "v0.5.0",
+		Component:     "all",
+		State:         "running",
+		StartedBy:     "admin",
+		StartedAt:     1700000000,
+		Nodes: []ClusterUpdateNodeStep{
+			{
+				NodeID:      "node-1",
+				Name:        "ns1",
+				IsSelf:      true,
+				FromVersion: "v0.4.0",
+				ToVersion:   "v0.5.0",
+				State:       "updating",
+				Message:     "Triggering update...",
+				StartedAt:   1700000000,
+			},
+		},
+	}
+	raw, _ := json.Marshal(staleJob)
+	if err := os.WriteFile(filepath.Join(dir, clusterUpdateStateFile), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{}
+	srv.SetAppVersion("v0.4.0")
+	srv.SetDataDir(dir)
+
+	snap := srv.reconcileAndSnapshotClusterJob("v0.4.0")
+	if snap == nil || snap.State == "running" {
+		t.Fatalf("expected stale cluster job not to stay running after restart, got %+v", snap)
+	}
+	if snap.State != "failed" {
+		t.Fatalf("expected stale cluster job state=failed, got %q (%+v)", snap.State, snap)
+	}
+	if len(snap.Nodes) != 1 || snap.Nodes[0].State != "failed" {
+		t.Fatalf("expected interrupted node step state=failed, got %+v", snap.Nodes)
+	}
+}

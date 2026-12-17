@@ -109,12 +109,23 @@ type compiledState struct {
 
 // Server serves the built-in walled-garden block page over HTTP and optional HTTPS.
 type Server struct {
-	state atomic.Pointer[compiledState]
+	state       atomic.Pointer[compiledState]
+	acmeHandler atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
 
 	startMu   sync.Mutex
 	addrMu    sync.RWMutex
 	httpAddr  string
 	httpsAddr string
+}
+
+// SetACMEChallengeHandler installs an optional HTTP-01 challenge handler invoked before rendering
+// the block page whenever a request path begins with /.well-known/acme-challenge/.
+func (s *Server) SetACMEChallengeHandler(fn func(http.ResponseWriter, *http.Request) bool) {
+	if fn == nil {
+		s.acmeHandler.Store(nil)
+		return
+	}
+	s.acmeHandler.Store(&fn)
 }
 
 // NewServer creates a Server with the provided Config after validating and compiling its template.
@@ -156,9 +167,15 @@ func (s *Server) RenderPreview(cfg Config, sampleDomain, sampleClientIP string) 
 	return renderState(st, domain, clientIP)
 }
 
-// Handler returns an http.Handler that renders the XSS-escaped block page for any request path.
+// Handler returns an http.Handler that renders the XSS-escaped block page for any request path,
+// delegating ACME HTTP-01 challenge requests if a handler is installed.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") {
+			if h := s.acmeHandler.Load(); h != nil && (*h)(w, r) {
+				return
+			}
+		}
 		st := s.state.Load()
 		domain := extractHostWithoutPort(r.Host)
 		clientIP := extractClientIP(r.RemoteAddr)

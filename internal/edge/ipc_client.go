@@ -59,6 +59,8 @@ type StatsResponse struct {
 	KomdigiSerial   uint32       `json:"komdigi_serial"`
 	RPZDomainCount  int          `json:"rpz_domain_count"`
 	CacheEntries    int          `json:"cache_entries"`
+	DotListening    bool         `json:"dot_listening"`
+	DotTLSLoaded    bool         `json:"dot_tls_loaded"`
 	Counters        EdgeCounters `json:"counters"`
 }
 
@@ -155,6 +157,22 @@ func (c *Client) FlushCache(ctx context.Context) error {
 	return c.doRequest(ctx, "FLUSH_CACHE", struct {
 		Cmd string `json:"cmd"`
 	}{Cmd: "FLUSH_CACHE"}, nil)
+}
+
+// ReloadTLS instructs deka-edge to validate and atomically hot-swap its DNS-over-TLS (:853) certificate.
+func (c *Client) ReloadTLS(ctx context.Context, certPath, keyPath string) error {
+	if strings.TrimSpace(certPath) == "" || strings.TrimSpace(keyPath) == "" {
+		return errors.New("edge ipc RELOAD_TLS: cert_path and key_path cannot be empty")
+	}
+	return c.doRequest(ctx, "RELOAD_TLS", struct {
+		Cmd      string `json:"cmd"`
+		CertPath string `json:"cert_path"`
+		KeyPath  string `json:"key_path"`
+	}{
+		Cmd:      "RELOAD_TLS",
+		CertPath: certPath,
+		KeyPath:  keyPath,
+	}, nil)
 }
 
 // DrainTelemetry drains up to max queued QueryEvent records from deka-edge's ring buffer.

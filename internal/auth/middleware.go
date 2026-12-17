@@ -150,6 +150,9 @@ type UserState struct {
 // UserLookup resolves the current state of userID. found=false means the user does not exist.
 type UserLookup func(ctx context.Context, userID string) (state UserState, found bool, err error)
 
+// APITokenLookup resolves a static Bearer API token ("deka_...") into Claims.
+type APITokenLookup func(ctx context.Context, rawToken string) (claims Claims, found bool, err error)
+
 // SessionFingerprint binds a session to both the stored password hash and the user's token epoch.
 // At epoch 0 it equals PasswordFingerprint, so sessions issued before the epoch existed stay valid;
 // every logout raises the epoch and thereby invalidates all sessions issued earlier.
@@ -166,12 +169,13 @@ func PasswordFingerprint(passwordHash string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:12])
 }
 
-// AuthenticateWithLookup behaves like Authenticate and, when lookup is non-nil, also re-checks
-// cookie or Bearer sessions against the live user record: disabled or deleted users, changed
-// passwords and tokens without a password fingerprint are rejected, and the role is taken from
-// the current record rather than the token. Signed peer actor headers skip the lookup because
-// the origin node already authenticated the user.
+// AuthenticateWithLookup behaves like Authenticate and delegates to AuthenticateWithLookups with nil apiTokenLookup.
 func AuthenticateWithLookup(tm *TokenManager, isPeerMTLS func(*http.Request) bool, lookup UserLookup) func(http.Handler) http.Handler {
+	return AuthenticateWithLookups(tm, isPeerMTLS, lookup, nil)
+}
+
+// AuthenticateWithLookups validates actor headers, session/JWT tokens, or static Bearer API tokens.
+func AuthenticateWithLookups(tm *TokenManager, isPeerMTLS func(*http.Request) bool, lookup UserLookup, apiLookup APITokenLookup) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if tm == nil {
@@ -185,12 +189,6 @@ func AuthenticateWithLookup(tm *TokenManager, isPeerMTLS func(*http.Request) boo
 					http.Error(w, "unauthorized", http.StatusUnauthorized)
 					return
 				}
-				// A signed header only proves the sender knows the shared secret. When this node
-				// already knows the acting user, its own record wins: disabled or deleted users
-				// are rejected and the stored role replaces the claimed one, so a header cannot
-				// raise privileges. A user this node has not replicated yet (gossip lags by up to
-				// one heartbeat, and the originating node already authenticated them) is accepted
-				// as claimed rather than failing every proxied request of a freshly created user.
 				if lookup != nil {
 					state, found, lookupErr := lookup(r.Context(), claims.UserID)
 					if lookupErr != nil {
@@ -215,6 +213,21 @@ func AuthenticateWithLookup(tm *TokenManager, isPeerMTLS func(*http.Request) boo
 			token := extractRequestToken(r)
 			if token == "" {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+
+			if strings.HasPrefix(token, "deka_") && apiLookup != nil {
+				claims, found, err := apiLookup(r.Context(), token)
+				if err != nil {
+					http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				if !found || !claims.Role.IsValid() {
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+				ctx := context.WithValue(r.Context(), claimsContextKey, claims)
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 

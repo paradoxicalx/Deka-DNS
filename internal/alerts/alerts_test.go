@@ -1059,3 +1059,25 @@ func TestWebhookSecretRedactionRedirectSSRFAnd429Retry(t *testing.T) {
 		t.Fatalf("unexpected telegram markdown escaping in %q", txt)
 	}
 }
+
+func TestEvaluatorTLSCertExpiryAlert(t *testing.T) {
+	rules := DefaultRulesConfig()
+	warnDays := 10
+	critDays := 2
+	okDays := 45
+
+	condWarn := evaluateRules(rules, NodeState{SelfNodeID: "ns1", CertExpiryDays: &warnDays}, false, time.Now())
+	if len(condWarn) != 1 || condWarn[0].key.ruleType != RuleTLSCertExpiring || condWarn[0].severity != SeverityWarning {
+		t.Fatalf("expected warning tls_cert_expiring for 10 days, got %+v", condWarn)
+	}
+
+	condCrit := evaluateRules(rules, NodeState{SelfNodeID: "ns1", CertExpiryDays: &critDays}, false, time.Now())
+	if len(condCrit) != 1 || condCrit[0].key.ruleType != RuleTLSCertExpiring || condCrit[0].severity != SeverityCritical {
+		t.Fatalf("expected critical tls_cert_expiring for 2 days, got %+v", condCrit)
+	}
+
+	condOK := evaluateRules(rules, NodeState{SelfNodeID: "ns1", CertExpiryDays: &okDays}, false, time.Now())
+	if len(condOK) != 0 {
+		t.Fatalf("expected no tls_cert_expiring for 45 days, got %+v", condOK)
+	}
+}

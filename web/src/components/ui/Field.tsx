@@ -73,7 +73,7 @@ export const TextInput = forwardRef<HTMLInputElement, TextInputProps>(function T
   { uiSize = 'md', ...rest },
   ref,
 ) {
-  const sizeClass = uiSize === 'sm' ? 'h-8 px-3 text-label' : 'h-10 px-3.5 text-body';
+  const sizeClass = uiSize === 'sm' ? 'h-9 px-3 text-label' : 'h-9 px-3.5 text-body';
   return (
     <input
       {...rest}
@@ -91,7 +91,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
   { uiSize = 'md', ...rest },
   ref,
 ) {
-  const selectSizeClass = uiSize === 'sm' ? 'h-8 pl-3 pr-9 text-label' : 'h-10 pl-3.5 pr-10 text-body';
+  const selectSizeClass = uiSize === 'sm' ? 'h-9 pl-3 pr-9 text-label' : 'h-9 pl-3.5 pr-10 text-body';
   const chevronClass = uiSize === 'sm' ? 'right-3 h-3.5 w-3.5' : 'right-3.5 h-4 w-4';
   return (
     <div className="relative w-full">

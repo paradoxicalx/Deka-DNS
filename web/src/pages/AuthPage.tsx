@@ -38,6 +38,8 @@ export function AuthPage({
   const [username, setUsername] = useState(needsSetup ? 'admin' : '');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [totpRequired, setTotpRequired] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
@@ -84,15 +86,23 @@ export function AuthPage({
           throw setupErr;
         }
       }
-      const loginRes = await api.authLogin({ username: trimmedUser, password });
+      const loginRes = await api.authLogin({
+        username: trimmedUser,
+        password,
+        totp_code: totpRequired || totpCode.trim() ? totpCode.trim() : undefined,
+      });
       const me = await api.authMe().catch(() => ({
         user_id: loginRes.user.id,
         username: loginRes.user.username,
         role: loginRes.user.role,
+        totp_enabled: loginRes.user.totp_enabled,
       }));
       onAuthenticated(me);
     } catch (err) {
       if (err instanceof ApiError) {
+        if (err.code === 'TOTP_REQUIRED' || err.code === 'INVALID_TOTP') {
+          setTotpRequired(true);
+        }
         setErrorMsg(`${err.code}: ${err.message}`);
       } else if (err instanceof Error) {
         setErrorMsg(err.message);
@@ -193,6 +203,21 @@ export function AuthPage({
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder={translate(lang, 'auth.confirmPasswordPlaceholder')}
+                />
+              </Field>
+            )}
+
+            {!needsSetup && totpRequired && (
+              <Field label={translate(lang, 'account.totpCode')} htmlFor="auth-totp-code">
+                <TextInput
+                  id="auth-totp-code"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value)}
+                  placeholder="123456"
                 />
               </Field>
             )}

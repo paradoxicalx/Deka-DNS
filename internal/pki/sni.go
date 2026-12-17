@@ -18,6 +18,30 @@ import (
 //   - *.deka.internal -> Cluster CA chain, RequireAndVerifyClientCert, HTTP/1.1
 //   - Browser IP/hostname -> custom UI cert (or node cert fallback), NoClientCert
 func NewSNITLSConfig(bundle *Bundle, customUICertPath, customUIKeyPath string) (*tls.Config, error) {
+	if (customUICertPath == "") != (customUIKeyPath == "") {
+		return nil, errors.New("custom UI cert and key paths must either both be set or both be empty")
+	}
+	var staticCert *tls.Certificate
+	if customUICertPath != "" {
+		c, err := tls.LoadX509KeyPair(customUICertPath, customUIKeyPath)
+		if err != nil {
+			return nil, fmt.Errorf("load custom UI TLS key pair: %w", err)
+		}
+		staticCert = &c
+	}
+	var getCert func(*tls.ClientHelloInfo) (*tls.Certificate, error)
+	if staticCert != nil {
+		getCert = func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			return staticCert, nil
+		}
+	}
+	return NewDynamicSNITLSConfig(bundle, getCert)
+}
+
+// NewDynamicSNITLSConfig builds the single-port :8443 TLS configuration where browser/UI requests
+// dynamically resolve their TLS certificate via getUICert (hot-reloading Let's Encrypt or custom certs
+// with zero downtime and falling back to the node certificate when getUICert returns nil).
+func NewDynamicSNITLSConfig(bundle *Bundle, getUICert func(*tls.ClientHelloInfo) (*tls.Certificate, error)) (*tls.Config, error) {
 	if bundle == nil {
 		return nil, errors.New("bundle must not be nil")
 	}
@@ -40,15 +64,17 @@ func NewSNITLSConfig(bundle *Bundle, customUICertPath, customUIKeyPath string) (
 		return nil, fmt.Errorf("load node key pair: %w", err)
 	}
 
-	if (customUICertPath == "") != (customUIKeyPath == "") {
-		return nil, errors.New("custom UI cert and key paths must either both be set or both be empty")
-	}
-	uiCert := nodeCertWithCA
-	if customUICertPath != "" {
-		uiCert, err = tls.LoadX509KeyPair(customUICertPath, customUIKeyPath)
-		if err != nil {
-			return nil, fmt.Errorf("load custom UI TLS key pair: %w", err)
+	resolveUICert := func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if getUICert != nil {
+			c, err := getUICert(chi)
+			if err != nil {
+				return nil, err
+			}
+			if c != nil {
+				return c, nil
+			}
 		}
+		return &nodeCertWithCA, nil
 	}
 
 	bootstrapCfg := &tls.Config{
@@ -65,14 +91,15 @@ func NewSNITLSConfig(bundle *Bundle, customUICertPath, customUIKeyPath string) (
 		NextProtos:   []string{"http/1.1"},
 	}
 	uiCfg := &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		Certificates: []tls.Certificate{uiCert},
-		ClientAuth:   tls.NoClientCert,
+		MinVersion:     tls.VersionTLS12,
+		Certificates:   []tls.Certificate{nodeCertWithCA},
+		GetCertificate: resolveUICert,
+		ClientAuth:     tls.NoClientCert,
 	}
 
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS12,
-		Certificates: []tls.Certificate{uiCert},
+		Certificates: []tls.Certificate{nodeCertWithCA},
 		GetConfigForClient: func(chi *tls.ClientHelloInfo) (*tls.Config, error) {
 			sni := strings.TrimSuffix(strings.ToLower(chi.ServerName), ".")
 			if sni == BootstrapSNI {

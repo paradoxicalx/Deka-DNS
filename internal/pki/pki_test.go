@@ -371,3 +371,68 @@ func TestSignNodeCSRRejectsForeignInternalSAN(t *testing.T) {
 		t.Fatal("expected SignNodeCSR to reject CSR containing foreign .deka.internal SAN")
 	}
 }
+
+func TestDynamicSNITLSConfigHotSwap(t *testing.T) {
+	dir := t.TempDir()
+	b, err := InitClusterCA(filepath.Join(dir, "n1"), "c1", "n1", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert1Path, key1Path := writeSelfSignedUICert(t, dir, "first.deka.net.id")
+	c1, err := tls.LoadX509KeyPair(cert1Path, key1Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var current = &c1
+
+	tlsCfg, err := NewDynamicSNITLSConfig(b, func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		return current, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", tlsCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	dialPeerCN := func(sni string) string {
+		conn, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{
+			InsecureSkipVerify: true,
+			ServerName:         sni,
+		})
+		if err != nil {
+			t.Fatalf("tls.Dial(%s): %v", sni, err)
+		}
+		defer conn.Close()
+		return conn.ConnectionState().PeerCertificates[0].Subject.CommonName
+	}
+
+	if cn := dialPeerCN("first.deka.net.id"); cn != "first.deka.net.id" {
+		t.Fatalf("expected first CN, got %q", cn)
+	}
+
+	// Swap active UI cert live.
+	cert2Dir := t.TempDir()
+	cert2Path, key2Path := writeSelfSignedUICert(t, cert2Dir, "second.deka.net.id")
+	c2, err := tls.LoadX509KeyPair(cert2Path, key2Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current = &c2
+
+	if cn := dialPeerCN("second.deka.net.id"); cn != "second.deka.net.id" {
+		t.Fatalf("expected hot-swapped second CN, got %q", cn)
+	}
+
+	// Bootstrap SNI still serves node cert.
+	if cn := dialPeerCN(BootstrapSNI); cn != "n1.deka.internal" {
+		t.Fatalf("expected bootstrap SNI to keep serving node cert, got %q", cn)
+	}
+}

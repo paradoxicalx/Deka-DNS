@@ -303,7 +303,7 @@ export function DomainDrilldown({
                 aria-label={translate(lang, 'common.node')}
                 value={scopeNode}
                 onChange={(e) => setScopeNode(e.target.value)}
-                className="appearance-none rounded-full border pl-3.5 pr-9 py-1.5 text-[12.5px] outline-none cursor-pointer"
+                className="h-9 appearance-none rounded-full border pl-3.5 pr-9 py-0 leading-[34px] text-[12.5px] outline-none cursor-pointer"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
                   borderColor: 'var(--border)',
@@ -330,7 +330,7 @@ export function DomainDrilldown({
                   type="button"
                   disabled={actionBusy !== null}
                   onClick={() => void handleQuickAction('block')}
-                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12.5px] font-semibold disabled:opacity-50 cursor-pointer"
+                  className="apple-pressable inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-[12.5px] font-semibold disabled:opacity-50 cursor-pointer"
                   style={{
                     backgroundColor: 'var(--danger-soft)',
                     borderColor: 'color-mix(in srgb, var(--danger) 30%, transparent)',
@@ -344,7 +344,7 @@ export function DomainDrilldown({
                   type="button"
                   disabled={actionBusy !== null}
                   onClick={() => void handleQuickAction('whitelist')}
-                  className="apple-pressable inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[12.5px] font-semibold disabled:opacity-50 cursor-pointer"
+                  className="apple-pressable inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-[12.5px] font-semibold disabled:opacity-50 cursor-pointer"
                   style={{
                     backgroundColor: 'var(--ok-soft)',
                     borderColor: 'color-mix(in srgb, var(--ok) 30%, transparent)',
@@ -364,7 +364,7 @@ export function DomainDrilldown({
               type="button"
               onClick={onClose}
               aria-label={translate(lang, 'common.close')}
-              className="apple-pressable rounded-full border p-2 hover:opacity-80 cursor-pointer"
+              className="apple-pressable inline-flex h-9 w-9 items-center justify-center rounded-full border p-0 hover:opacity-80 cursor-pointer"
               style={{
                 backgroundColor: 'var(--bg-surface-2)',
                 borderColor: 'var(--border)',

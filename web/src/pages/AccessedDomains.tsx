@@ -1456,7 +1456,7 @@ export function AccessedDomains({
             </div>
             <HelpTip lang={lang} text={translate(lang, 'help.explorerFilterAction')} size="sm" />
           </div>
-          <div className="flex h-10 items-center">
+          <div className="flex h-9 items-center">
             <CheckboxField
               label={translate(lang, 'explorer.onlyBlocked')}
               checked={draftFilters.onlyBlocked}

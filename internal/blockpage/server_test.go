@@ -511,3 +511,33 @@ func waitForAddresses(t *testing.T, srv *Server, needHTTPS bool) (string, string
 	t.Fatalf("timed out waiting for server addresses (http=%q https=%q)", srv.HTTPAddr(), srv.HTTPSAddr())
 	return "", ""
 }
+
+func TestHandler_ACMEHTTP01Delegation(t *testing.T) {
+	srv, err := NewServer(DefaultConfig())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	srv.SetACMEChallengeHandler(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/.well-known/acme-challenge/good-token" {
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("good-token.keyauth"))
+			return true
+		}
+		return false
+	})
+
+	reqGood := httptest.NewRequest(http.MethodGet, "http://dns.test/.well-known/acme-challenge/good-token", nil)
+	recGood := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recGood, reqGood)
+	if recGood.Code != http.StatusOK || recGood.Body.String() != "good-token.keyauth" {
+		t.Fatalf("expected ACME challenge response, got %d %q", recGood.Code, recGood.Body.String())
+	}
+
+	reqMiss := httptest.NewRequest(http.MethodGet, "http://blocked.test/.well-known/acme-challenge/unknown", nil)
+	recMiss := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recMiss, reqMiss)
+	if !strings.Contains(recMiss.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("expected non-matching challenge path to fall back to block page HTML, got %q", recMiss.Header().Get("Content-Type"))
+	}
+}

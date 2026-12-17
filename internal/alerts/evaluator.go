@@ -36,6 +36,8 @@ type NodeState struct {
 	// RPZSources holds the sync state of every enabled RPZ source on this node. When it is empty
 	// the single KomdigiState above is evaluated instead, which keeps older callers working.
 	RPZSources []RPZSourceState
+	// CertExpiryDays holds remaining validity days of the node's active UI/DoT TLS certificate when known.
+	CertExpiryDays *int
 }
 
 // RPZSourceState pairs one enabled RPZ source with its last recorded sync state.
@@ -60,6 +62,7 @@ type StoreStateProvider struct {
 	store      *store.Store
 	collector  *telemetry.Collector
 	sources    SourcesFunc
+	certExpiry func() (int, bool)
 }
 
 // NewStoreStateProvider constructs a StateProvider backed by SQLite store and telemetry.Collector.
@@ -71,6 +74,11 @@ func NewStoreStateProvider(selfNodeID string, st *store.Store, collector *teleme
 		collector:  collector,
 		sources:    sources,
 	}
+}
+
+// SetCertExpiryFunc sets a callback returning remaining days of the active UI/DoT TLS certificate.
+func (p *StoreStateProvider) SetCertExpiryFunc(fn func() (int, bool)) {
+	p.certExpiry = fn
 }
 
 // CurrentState gathers peers, latest collector snapshot, and Komdigi RPZ sync state.
@@ -110,6 +118,11 @@ func (p *StoreStateProvider) CurrentState(ctx context.Context) (NodeState, error
 				}
 				out.RPZSources = append(out.RPZSources, entry)
 			}
+		}
+	}
+	if p.certExpiry != nil {
+		if days, ok := p.certExpiry(); ok {
+			out.CertExpiryDays = &days
 		}
 	}
 	return out, nil
@@ -466,6 +479,26 @@ func evaluateRules(rules RulesConfig, state NodeState, komdigiEnabled bool, now 
 				ID: state.KomdigiState.Zone, Name: state.KomdigiState.Zone, State: state.KomdigiState, HasState: true,
 			}},
 		}, nowUnix, selfNodeID)...)
+	}
+
+	// 8. TLS certificate expiry warning/critical alert.
+	if state.CertExpiryDays != nil && *state.CertExpiryDays <= 14 {
+		days := *state.CertExpiryDays
+		sev := SeverityWarning
+		if days <= 3 {
+			sev = SeverityCritical
+		}
+		out = append(out, evaluatedCondition{
+			key:      alertKey{ruleType: RuleTLSCertExpiring, nodeID: selfNodeID},
+			severity: sev,
+			message: fmt.Sprintf(
+				"TLS certificate on %s expires in %d day(s)",
+				selfNodeID, days,
+			),
+			detailJSON: mustJSON(map[string]any{
+				"days_remaining": days,
+			}),
+		})
 	}
 
 	sort.Slice(out, func(i, j int) bool {

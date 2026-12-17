@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Check, Copy, KeyRound, Plus, RefreshCw, ShieldOff, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { translate, type Lang } from '../lib/i18n';
-import type { AuditLog, AuthMeResponse, Role, User } from '../lib/types';
+import type { APIToken, AuditLog, AuthMeResponse, Role, User } from '../lib/types';
 import { StatusBadge } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
 import { DataTable, type Column } from '../components/ui/DataTable';
@@ -66,6 +66,17 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
   // Delete Confirm Modal
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
   const [deleteSubmitting, setDeleteSubmitting] = useState(false);
+
+  // --- API Tokens State (Admin) ---
+  const [apiTokens, setApiTokens] = useState<APIToken[]>([]);
+  const [tokensLoading, setTokensLoading] = useState(false);
+  const [tokName, setTokName] = useState('');
+  const [tokRole, setTokRole] = useState<Role>('viewer');
+  const [tokTtlDays, setTokTtlDays] = useState(0);
+  const [tokBusy, setTokBusy] = useState(false);
+  const [tokErr, setTokErr] = useState<string | null>(null);
+  const [createdPlainToken, setCreatedPlainToken] = useState<string | null>(null);
+  const [tokCopied, setTokCopied] = useState(false);
 
   // --- Audit Logs State ---
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
@@ -133,9 +144,74 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
     }
   }, [isAdmin, loadUsers]);
 
+  const loadApiTokens = useCallback(async () => {
+    if (!isAdmin) return;
+    setTokensLoading(true);
+    try {
+      const list = await api.listAPITokens();
+      setApiTokens(Array.isArray(list) ? list : []);
+    } catch {
+      // ignore
+    } finally {
+      setTokensLoading(false);
+    }
+  }, [isAdmin]);
+
   useEffect(() => {
     void loadAuditLogs(auditLimit);
-  }, [auditLimit, loadAuditLogs]);
+    void loadApiTokens();
+  }, [auditLimit, loadAuditLogs, loadApiTokens]);
+
+  const handleCreateApiToken = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || tokBusy || !tokName.trim()) return;
+    setTokBusy(true);
+    setTokErr(null);
+    setCreatedPlainToken(null);
+    try {
+      const res = await api.createAPIToken({
+        name: tokName.trim(),
+        role: tokRole,
+        ttl_days: Number(tokTtlDays) || 0,
+      });
+      setCreatedPlainToken(res.token);
+      setTokName('');
+      await Promise.all([loadApiTokens(), loadAuditLogs(auditLimit)]);
+    } catch (err) {
+      setTokErr(err instanceof Error ? err.message : 'Failed to create token');
+    } finally {
+      setTokBusy(false);
+    }
+  };
+
+  const handleRevokeApiToken = async (id: string) => {
+    if (!isAdmin || tokBusy) return;
+    setTokBusy(true);
+    setTokErr(null);
+    try {
+      await api.revokeAPIToken(id);
+      await Promise.all([loadApiTokens(), loadAuditLogs(auditLimit)]);
+    } catch (err) {
+      setTokErr(err instanceof Error ? err.message : 'Failed to revoke token');
+    } finally {
+      setTokBusy(false);
+    }
+  };
+
+  const handleResetUser2FA = async (target: User) => {
+    if (!isAdmin || mutatingUserId) return;
+    setMutatingUserId(target.id);
+    setUserFeedback(null);
+    try {
+      await api.patchUser(target.id, { disable_totp: true });
+      await Promise.all([loadUsers(), loadAuditLogs(auditLimit)]);
+      setUserFeedback({ kind: 'ok', text: `2FA reset for ${target.username}` });
+    } catch (err) {
+      setUserFeedback({ kind: 'err', text: err instanceof Error ? err.message : 'Failed to reset 2FA' });
+    } finally {
+      setMutatingUserId(null);
+    }
+  };
 
   const handleCreateUser = async (e: FormEvent) => {
     e.preventDefault();
@@ -329,9 +405,12 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
       key: 'status',
       header: translate(lang, 'users.colStatus'),
       render: (u) => (
-        <StatusBadge variant={u.disabled ? 'danger' : 'ok'} dot>
-          {translate(lang, u.disabled ? 'users.disabled' : 'users.active')}
-        </StatusBadge>
+        <div className="inline-flex items-center gap-1.5">
+          <StatusBadge variant={u.disabled ? 'danger' : 'ok'} dot>
+            {translate(lang, u.disabled ? 'users.disabled' : 'users.active')}
+          </StatusBadge>
+          {u.totp_enabled && <StatusBadge variant="info">2FA</StatusBadge>}
+        </div>
       ),
     },
     { key: 'lamport', header: translate(lang, 'users.colLamport'), mono: true, align: 'right', render: (u) => u.updated_lamport },
@@ -363,6 +442,14 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
                 setResetError(null);
               }}
             />
+            {u.totp_enabled && (
+              <IconButton
+                icon={ShieldOff}
+                label={`${translate(lang, 'users.reset2fa')}: ${u.username}`}
+                disabled={busy}
+                onClick={() => void handleResetUser2FA(u)}
+              />
+            )}
             <IconButton icon={Trash2} label={`${translate(lang, 'common.delete')}: ${u.username}`} disabled={busy} onClick={() => setDeleteTarget(u)} />
           </div>
         );
@@ -514,6 +601,125 @@ export function UsersAudit({ lang, user }: UsersAuditProps) {
           </>
         )}
       </Panel>
+
+      {isAdmin && (
+        <Panel
+          flush
+          title={translate(lang, 'tokens.title')}
+          description={translate(lang, 'tokens.desc')}
+          actions={
+            <Button variant="secondary" size="sm" icon={RefreshCw} loading={tokensLoading} onClick={() => void loadApiTokens()}>
+              {translate(lang, 'shell.refresh')}
+            </Button>
+          }
+        >
+          <form onSubmit={(e) => void handleCreateApiToken(e)} className="grid grid-cols-1 items-end gap-3 border-b px-5 py-4 md:grid-cols-12" style={{ borderColor: 'var(--divider-soft)' }}>
+            <div className="md:col-span-5">
+              <Field label={translate(lang, 'tokens.name')} htmlFor="tok-name" lang={lang}>
+                <TextInput id="tok-name" type="text" value={tokName} onChange={(e) => setTokName(e.target.value)} placeholder={translate(lang, 'tokens.namePlaceholder')} />
+              </Field>
+            </div>
+            <div className="md:col-span-3">
+              <Field label={translate(lang, 'tokens.role')} htmlFor="tok-role" lang={lang}>
+                <Select id="tok-role" value={tokRole} onChange={(e) => setTokRole(e.target.value as Role)}>
+                  <option value="viewer">viewer</option>
+                  <option value="operator">operator</option>
+                  <option value="admin">admin</option>
+                </Select>
+              </Field>
+            </div>
+            <div className="md:col-span-2">
+              <Field label={translate(lang, 'tokens.ttlDays')} htmlFor="tok-ttl" lang={lang}>
+                <TextInput id="tok-ttl" type="number" min={0} max={3650} value={tokTtlDays} onChange={(e) => setTokTtlDays(Number(e.target.value) || 0)} />
+              </Field>
+            </div>
+            <div className="md:col-span-2">
+              <Button type="submit" fullWidth icon={Plus} loading={tokBusy} disabled={!tokName.trim()}>
+                {translate(lang, 'tokens.createBtn')}
+              </Button>
+            </div>
+          </form>
+
+          {tokErr && (
+            <div className="border-b px-5 py-3" style={{ borderColor: 'var(--divider-soft)' }}>
+              <Notice tone="danger">{tokErr}</Notice>
+            </div>
+          )}
+
+          {createdPlainToken && (
+            <div className="border-b px-5 py-4" style={{ borderColor: 'var(--divider-soft)' }}>
+              <Notice tone="ok">
+                <div className="space-y-2">
+                  <div>{translate(lang, 'tokens.createdNotice')}</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <code className="rounded-ctl border px-2.5 py-1 font-mono-tabular text-caption" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface-2)' }}>
+                      {createdPlainToken}
+                    </code>
+                    <Button
+                      size="sm"
+                      variant="quiet"
+                      icon={tokCopied ? Check : Copy}
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(createdPlainToken);
+                        setTokCopied(true);
+                        window.setTimeout(() => setTokCopied(false), 1500);
+                      }}
+                    >
+                      {translate(lang, tokCopied ? 'settings.monCopied' : 'settings.monCopy')}
+                    </Button>
+                  </div>
+                </div>
+              </Notice>
+            </div>
+          )}
+
+          <DataTable
+            caption={translate(lang, 'tokens.title')}
+            rowKey={(t) => t.id}
+            rows={apiTokens}
+            loading={tokensLoading && apiTokens.length === 0}
+            loadingLabel={translate(lang, 'common.loading')}
+            empty={{ title: translate(lang, 'tokens.empty') }}
+            columns={[
+              { key: 'name', header: translate(lang, 'tokens.colName'), render: (t) => <span className="font-semibold">{t.name}</span> },
+              { key: 'prefix', header: translate(lang, 'tokens.colPrefix'), mono: true, render: (t) => `${t.prefix}…` },
+              { key: 'role', header: translate(lang, 'tokens.role'), render: (t) => <StatusBadge variant="info">{t.role}</StatusBadge> },
+              {
+                key: 'status',
+                header: translate(lang, 'users.colStatus'),
+                render: (t) => (
+                  <StatusBadge variant={t.revoked ? 'danger' : 'ok'} dot>
+                    {translate(lang, t.revoked ? 'tokens.revoked' : 'tokens.active')}
+                  </StatusBadge>
+                ),
+              },
+              {
+                key: 'expires',
+                header: translate(lang, 'tokens.colExpires'),
+                mono: true,
+                render: (t) => (t.expires_at ? formatTs(t.expires_at) : translate(lang, 'tokens.never')),
+              },
+              {
+                key: 'lastUsed',
+                header: translate(lang, 'tokens.colLastUsed'),
+                mono: true,
+                render: (t) => (t.last_used_at ? formatTs(t.last_used_at) : translate(lang, 'tokens.never')),
+              },
+              {
+                key: 'actions',
+                header: translate(lang, 'common.actions'),
+                align: 'right',
+                render: (t) =>
+                  !t.revoked ? (
+                    <Button size="sm" variant="quiet" disabled={tokBusy} onClick={() => void handleRevokeApiToken(t.id)}>
+                      {translate(lang, 'tokens.revokeBtn')}
+                    </Button>
+                  ) : null,
+              },
+            ]}
+          />
+        </Panel>
+      )}
 
       <Panel flush title={translate(lang, 'audit.sectionTitle')} actions={
         <Button variant="secondary" size="sm" icon={RefreshCw} loading={auditLoading} onClick={() => void loadAuditLogs(auditLimit)}>

@@ -53,8 +53,8 @@ func TestMigration003TablesAndIdempotency(t *testing.T) {
 	if err := st2.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migrations); err != nil {
 		t.Fatal(err)
 	}
-	if migrations != 7 {
-		t.Fatalf("expected 7 applied migrations, got %d", migrations)
+	if migrations != 8 {
+		t.Fatalf("expected 8 applied migrations, got %d", migrations)
 	}
 }
 

@@ -29,6 +29,7 @@ import { ProvisionNode } from './pages/ProvisionNode';
 import { UsersAudit } from './pages/UsersAudit';
 import { AlertsWebhooks } from './pages/AlertsWebhooks';
 import { SystemUpdates } from './pages/SystemUpdates';
+import { SettingsTools } from './pages/SettingsTools';
 import { TerminalPage } from './pages/TerminalPage';
 
 function getInitialTheme(): Theme {
@@ -70,6 +71,7 @@ export function App() {
   const [nodeQpsMap, setNodeQpsMap] = useState<Record<string, number>>({});
   const [firingAlertsCount, setFiringAlertsCount] = useState(0);
   const [updateStatus, setUpdateStatus] = useState<ClusterUpdateStatusResponse | null>(null);
+  const [updatePromptNonce, setUpdatePromptNonce] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
@@ -231,6 +233,11 @@ export function App() {
     if ((nextRoute === 'node-detail' || nextRoute === 'terminal') && nodeId) {
       setSelectedNodeId(nodeId);
     }
+  };
+
+  const handleTriggerUpdatePrompt = () => {
+    setRoute('system-updates');
+    setUpdatePromptNonce((n) => n + 1);
   };
 
   const authBootError =
@@ -429,7 +436,21 @@ export function App() {
           lang={lang}
           user={user}
           updateStatus={updateStatus}
+          openUpdatePromptNonce={updatePromptNonce}
           onRefreshUpdateStatus={refreshUpdateStatus}
+          onRefreshCluster={refreshClusterState}
+        />
+      );
+    }
+
+    if (route === 'settings') {
+      return (
+        <SettingsTools
+          lang={lang}
+          user={user}
+          overview={overview}
+          peers={peers}
+          onNavigate={handleNavigate}
           onRefreshCluster={refreshClusterState}
         />
       );
@@ -485,6 +506,7 @@ export function App() {
       appVersion={appVersion}
       refreshing={refreshing}
       onNavigate={handleNavigate}
+      onTriggerUpdate={handleTriggerUpdatePrompt}
       onLangChange={handleLangChange}
       onThemeToggle={handleThemeToggle}
       onRefresh={() => {
@@ -492,6 +514,9 @@ export function App() {
         void refreshUpdateStatus(false);
       }}
       onLogout={() => void handleLogout()}
+      onUserRefresh={() => {
+        void api.authMe().then((me) => setUser(me)).catch(() => undefined);
+      }}
     >
       {renderMainContent()}
     </Shell>

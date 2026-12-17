@@ -17,6 +17,7 @@ export interface AuthStatusResponse {
 export interface CredentialsRequest {
   username: string;
   password: string;
+  totp_code?: string;
 }
 
 export interface User {
@@ -27,6 +28,7 @@ export interface User {
   updated_lamport: number;
   updated_by: string;
   deleted: boolean;
+  totp_enabled?: boolean;
 }
 
 export interface LoginResponse {
@@ -37,6 +39,7 @@ export interface AuthMeResponse {
   user_id: string;
   username: string;
   role: Role;
+  totp_enabled?: boolean;
 }
 
 export interface CreateUserRequest {
@@ -49,6 +52,7 @@ export interface PatchUserRequest {
   role?: Role;
   disabled?: boolean;
   password?: string;
+  disable_totp?: boolean;
 }
 
 export interface LocalInfo {
@@ -977,4 +981,166 @@ export interface HostRebootResponse {
   node_id: string;
   async: boolean;
   message: string;
+}
+
+export interface ClusterBackupBundle {
+  format: string;
+  exported_at: number;
+  cluster_id: string;
+  node_id: string;
+  node_name: string;
+  app_version?: string;
+  target_policy_version: number;
+  policies: Record<string, unknown>;
+}
+
+export interface ClusterBackupRestoreRequest {
+  dry_run: boolean;
+  keys?: string[];
+  policies: Record<string, unknown>;
+}
+
+export interface ClusterBackupRestoreItem {
+  key: string;
+  status: 'create' | 'update' | 'unchanged' | string;
+  old_version?: number;
+  new_version?: number;
+}
+
+export interface ClusterBackupRestoreResponse {
+  dry_run: boolean;
+  restored_count: number;
+  unchanged_count: number;
+  target_policy_version: number;
+  items: ClusterBackupRestoreItem[];
+}
+
+export interface PolicySimulateRequest {
+  domain: string;
+  client_ip: string;
+  qtype?: string;
+}
+
+export interface PolicySimulateStep {
+  step: string;
+  matched: boolean;
+  detail: string;
+}
+
+export interface PolicySimulateResponse {
+  domain: string;
+  client_ip: string;
+  qtype: string;
+  decision: 'allow' | 'block' | 'override' | 'refuse' | 'reverse_auth' | string;
+  action?: string;
+  matched_source: string;
+  matched_rule?: string;
+  matched_subnet?: string;
+  subnet_group?: string;
+  block_ipv4?: string;
+  block_ipv6?: string;
+  trace: PolicySimulateStep[];
+}
+
+export interface HealthzResponse {
+  ok: boolean;
+  node_id: string;
+  node_name: string;
+  version?: string;
+  edge_up: boolean;
+  unbound_up: boolean;
+  snapshot_version: number;
+  rpz_domain_count: number;
+  policy_in_sync: boolean;
+  checked_at: number;
+  error?: string;
+}
+
+export interface TOTPSetupResponse {
+  secret: string;
+  otpauth_uri: string;
+}
+
+export interface APIToken {
+  id: string;
+  name: string;
+  prefix: string;
+  role: Role;
+  created_by: string;
+  created_at: number;
+  expires_at: number;
+  last_used_at: number;
+  revoked: boolean;
+}
+
+export interface CreateAPITokenRequest {
+  name: string;
+  role: Role;
+  ttl_days?: number;
+}
+
+export interface CreateAPITokenResponse {
+  token: string;
+  meta: APIToken;
+}
+
+export interface ServiceLogsResponse {
+  node_id: string;
+  node_name: string;
+  unit: string;
+  lines: string[];
+  fetched_at: number;
+}
+
+export type TLSMode = 'self_signed' | 'letsencrypt' | 'custom' | string;
+
+export interface NodeTLSStatus {
+  mode: TLSMode;
+  domain: string;
+  acme_email: string;
+  acme_staging: boolean;
+  auto_renew: boolean;
+  dot_enabled: boolean;
+  last_renew_at: number;
+  last_error?: string;
+  using_custom_or_acme: boolean;
+  subject: string;
+  issuer: string;
+  dns_names: string[];
+  not_before: number;
+  not_after: number;
+  days_remaining: number;
+  cert_path: string;
+  key_path: string;
+  node_cert_not_after: number;
+  node_cert_days_remaining: number;
+  dot_listening: boolean;
+  dot_tls_loaded: boolean;
+}
+
+export interface UpdateTLSConfigRequest {
+  domain: string;
+  acme_email: string;
+  acme_staging: boolean;
+  auto_renew: boolean;
+  dot_enabled: boolean;
+}
+
+export interface IssueLetsEncryptRequest {
+  domain: string;
+  email: string;
+  staging: boolean;
+}
+
+export interface UploadCustomTLSRequest {
+  domain: string;
+  cert_pem: string;
+  key_pem: string;
+}
+
+export function formatVersion(v?: string | null): string {
+  const s = (v || '').trim();
+  if (!s) return '-';
+  if (/^[0-9]/.test(s)) return `v${s}`;
+  return s;
 }

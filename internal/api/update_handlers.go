@@ -762,7 +762,8 @@ func (s *Server) reconcileAndSnapshotClusterJob(selfVersion string) *ClusterUpda
 	changed := false
 	for i := range s.clusterUpdJob.Nodes {
 		n := &s.clusterUpdJob.Nodes[i]
-		if n.IsSelf && (n.State == "restarting" || n.State == "updating" || n.State == "waiting_reconnect") && selfNorm != "" && selfNorm == targetNorm {
+		if n.IsSelf && (n.State == "restarting" || n.State == "updating" || n.State == "waiting_reconnect") &&
+			selfNorm != "" && targetNorm != "" && updater.CompareSemver(selfNorm, targetNorm) >= 0 {
 			n.State = "completed"
 			n.Message = "Updated to " + selfNorm
 			n.FinishedAt = time.Now().UTC().Unix()
@@ -823,6 +824,47 @@ func (s *Server) loadClusterUpdateJobLocked() {
 		return
 	}
 	s.clusterUpdJob = &job
+	if job.State != "running" {
+		return
+	}
+
+	now := time.Now().UTC().Unix()
+	selfNorm := updater.NormalizeVersion(s.appVersion)
+	targetNorm := updater.NormalizeVersion(job.TargetVersion)
+	anyFailed := false
+	anyCompleted := false
+	for i := range s.clusterUpdJob.Nodes {
+		n := &s.clusterUpdJob.Nodes[i]
+		switch n.State {
+		case "queued", "updating", "restarting", "waiting_reconnect":
+			if n.IsSelf && selfNorm != "" && targetNorm != "" && updater.CompareSemver(selfNorm, targetNorm) >= 0 {
+				n.State = "completed"
+				n.Message = "Updated to " + selfNorm
+				n.FinishedAt = now
+				anyCompleted = true
+			} else {
+				n.State = "failed"
+				n.Error = "Interrupted by control-plane restart"
+				n.Message = "Interrupted by control-plane restart"
+				n.FinishedAt = now
+				anyFailed = true
+			}
+		case "completed":
+			anyCompleted = true
+		case "failed":
+			anyFailed = true
+		}
+	}
+	s.clusterUpdJob.FinishedAt = now
+	switch {
+	case anyFailed && anyCompleted:
+		s.clusterUpdJob.State = "completed_with_errors"
+	case anyFailed:
+		s.clusterUpdJob.State = "failed"
+	default:
+		s.clusterUpdJob.State = "completed"
+	}
+	s.persistClusterUpdateJobLocked()
 }
 
 func cloneClusterUpdateJob(src *ClusterUpdateJob) *ClusterUpdateJob {

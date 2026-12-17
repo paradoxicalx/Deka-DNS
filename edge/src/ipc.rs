@@ -12,6 +12,7 @@ use tokio::task::JoinSet;
 
 use crate::pipeline::{EdgeRuntime, FullEdgeStats};
 use crate::telemetry::{EdgeStatsSnapshot, QueryEvent};
+use crate::tls::DynamicTlsAcceptor;
 
 /// Maximum NDJSON request line length accepted over the IPC Unix socket (64 KiB).
 const MAX_IPC_LINE_BYTES: usize = 64 * 1024;
@@ -28,6 +29,7 @@ enum IpcRequest {
     Ping,
     Stats,
     ReloadSnapshot { path: String },
+    ReloadTls { cert_path: String, key_path: String },
     FlushCache,
     DrainTelemetry { max: usize },
 }
@@ -38,16 +40,20 @@ struct StatsPayload {
     komdigi_serial: u32,
     rpz_domain_count: usize,
     cache_entries: usize,
+    dot_listening: bool,
+    dot_tls_loaded: bool,
     counters: EdgeStatsSnapshot,
 }
 
-impl From<FullEdgeStats> for StatsPayload {
-    fn from(s: FullEdgeStats) -> Self {
+impl StatsPayload {
+    fn from_runtime(s: FullEdgeStats, dot_listening: bool, dot_tls_loaded: bool) -> Self {
         Self {
             snapshot_version: s.snapshot_version,
             komdigi_serial: s.komdigi_serial,
             rpz_domain_count: s.rpz_domain_count,
             cache_entries: s.cache_entries,
+            dot_listening,
+            dot_tls_loaded,
             counters: s.counters,
         }
     }
@@ -73,6 +79,9 @@ enum IpcResponse {
         komdigi_serial: u32,
         rpz_domain_count: usize,
         reload_ms: u64,
+    },
+    ReloadTls {
+        ok: bool,
     },
     Flush {
         ok: bool,
@@ -103,6 +112,8 @@ pub struct IpcServer {
     listener: UnixListener,
     socket_path: PathBuf,
     runtime: Arc<EdgeRuntime>,
+    dot_tls: Option<Arc<DynamicTlsAcceptor>>,
+    dot_listening: bool,
     reload_mu: Arc<Mutex<()>>,
     version: String,
     started_at: Instant,
@@ -151,10 +162,20 @@ impl IpcServer {
             listener,
             socket_path: socket_path.to_path_buf(),
             runtime,
+            dot_tls: None,
+            dot_listening: false,
             reload_mu: Arc::new(Mutex::new(())),
             version,
             started_at: Instant::now(),
         })
+    }
+
+    /// Attaches the hot-reloadable DNS-over-TLS (`:853`) certificate state for `RELOAD_TLS` and `STATS`.
+    #[must_use]
+    pub fn with_tls(mut self, tls: Arc<DynamicTlsAcceptor>, dot_listening: bool) -> Self {
+        self.dot_tls = Some(tls);
+        self.dot_listening = dot_listening;
+        self
     }
 
     /// Runs the IPC accept loop until `shutdown` becomes `true`, then drains active handlers
@@ -164,10 +185,21 @@ impl IpcServer {
             listener,
             socket_path,
             runtime,
+            dot_tls,
+            dot_listening,
             reload_mu,
             version,
             started_at,
         } = self;
+
+        let ctx = Arc::new(IpcContext {
+            runtime,
+            dot_tls,
+            dot_listening,
+            reload_mu,
+            version,
+            started_at,
+        });
 
         let mut tasks = JoinSet::new();
 
@@ -181,12 +213,10 @@ impl IpcServer {
                 accept_res = listener.accept() => {
                     match accept_res {
                         Ok((stream, _addr)) => {
-                            let rt = Arc::clone(&runtime);
-                            let mu = Arc::clone(&reload_mu);
-                            let ver = version.clone();
+                            let conn_ctx = Arc::clone(&ctx);
                             let conn_shutdown = shutdown.clone();
                             tasks.spawn(async move {
-                                handle_connection(stream, rt, mu, ver, started_at, conn_shutdown).await;
+                                handle_connection(stream, conn_ctx, conn_shutdown).await;
                             });
                         }
                         Err(err) => {
@@ -227,12 +257,18 @@ async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
     }
 }
 
-async fn handle_connection(
-    stream: UnixStream,
+struct IpcContext {
     runtime: Arc<EdgeRuntime>,
+    dot_tls: Option<Arc<DynamicTlsAcceptor>>,
+    dot_listening: bool,
     reload_mu: Arc<Mutex<()>>,
     version: String,
     started_at: Instant,
+}
+
+async fn handle_connection(
+    stream: UnixStream,
+    ctx: Arc<IpcContext>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let (read_half, mut write_half) = stream.into_split();
@@ -267,7 +303,7 @@ async fn handle_connection(
         }
 
         let response = match serde_json::from_slice::<IpcRequest>(trimmed) {
-            Ok(req) => dispatch_request(req, &runtime, &reload_mu, &version, started_at).await,
+            Ok(req) => dispatch_request(req, &ctx).await,
             Err(err) => IpcResponse::error(format!("invalid IPC request: {err}")),
         };
 
@@ -278,31 +314,29 @@ async fn handle_connection(
     }
 }
 
-async fn dispatch_request(
-    req: IpcRequest,
-    runtime: &Arc<EdgeRuntime>,
-    reload_mu: &Arc<Mutex<()>>,
-    version: &str,
-    started_at: Instant,
-) -> IpcResponse {
+async fn dispatch_request(req: IpcRequest, ctx: &IpcContext) -> IpcResponse {
     match req {
         IpcRequest::Ping => {
-            let stats = runtime.stats();
+            let stats = ctx.runtime.stats();
             IpcResponse::Ping {
                 ok: true,
-                version: version.to_string(),
+                version: ctx.version.clone(),
                 snapshot_version: stats.snapshot_version,
                 komdigi_serial: stats.komdigi_serial,
-                uptime_secs: started_at.elapsed().as_secs(),
+                uptime_secs: ctx.started_at.elapsed().as_secs(),
             }
         }
         IpcRequest::Stats => IpcResponse::Stats {
             ok: true,
-            stats: StatsPayload::from(runtime.stats()),
+            stats: StatsPayload::from_runtime(
+                ctx.runtime.stats(),
+                ctx.dot_listening,
+                ctx.dot_tls.as_ref().is_some_and(|t| t.is_loaded()),
+            ),
         },
         IpcRequest::ReloadSnapshot { path } => {
-            let _reload_guard = reload_mu.lock().await;
-            let rt = Arc::clone(runtime);
+            let _reload_guard = ctx.reload_mu.lock().await;
+            let rt = Arc::clone(&ctx.runtime);
             let path_buf = PathBuf::from(path);
             match tokio::task::spawn_blocking(move || rt.reload_snapshot(&path_buf)).await {
                 Ok(Ok(res)) => IpcResponse::Reload {
@@ -316,13 +350,33 @@ async fn dispatch_request(
                 Err(err) => IpcResponse::error(format!("snapshot reload task panicked: {err}")),
             }
         }
+        IpcRequest::ReloadTls {
+            cert_path,
+            key_path,
+        } => {
+            let _reload_guard = ctx.reload_mu.lock().await;
+            let Some(tls) = ctx.dot_tls.as_ref().cloned() else {
+                return IpcResponse::error(
+                    "DNS-over-TLS is not enabled on this deka-edge instance",
+                );
+            };
+            let cert_pb = PathBuf::from(cert_path);
+            let key_pb = PathBuf::from(key_path);
+            match tokio::task::spawn_blocking(move || tls.reload_from_pem_files(&cert_pb, &key_pb))
+                .await
+            {
+                Ok(Ok(())) => IpcResponse::ReloadTls { ok: true },
+                Ok(Err(err)) => IpcResponse::error(err),
+                Err(err) => IpcResponse::error(format!("tls reload task panicked: {err}")),
+            }
+        }
         IpcRequest::FlushCache => {
-            runtime.flush_cache();
+            ctx.runtime.flush_cache();
             IpcResponse::Flush { ok: true }
         }
         IpcRequest::DrainTelemetry { max } => {
             let capped = max.min(MAX_TELEMETRY_DRAIN);
-            let (events, dropped_events) = runtime.drain_telemetry(capped);
+            let (events, dropped_events) = ctx.runtime.drain_telemetry(capped);
             IpcResponse::DrainTelemetry {
                 ok: true,
                 dropped_events,
@@ -887,6 +941,69 @@ mod tests {
         drop(wp);
         drop(reader_p);
 
+        let _ = shutdown_tx.send(true);
+        serve_handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ipc_reload_tls_updates_stats_and_rejects_invalid_cert() {
+        let dir = tempdir().unwrap();
+        let sock_path = dir.path().join("edge.sock");
+        let (runtime, _) = make_runtime();
+        let dyn_tls = Arc::new(DynamicTlsAcceptor::new_empty());
+
+        let server = IpcServer::bind(&sock_path, runtime, "0.1.0-test".into())
+            .unwrap()
+            .with_tls(Arc::clone(&dyn_tls), true);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let serve_handle = tokio::spawn(server.serve(shutdown_rx));
+
+        let stream = UnixStream::connect(&sock_path).await.unwrap();
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+
+        let st1 = send_cmd(&mut write_half, &mut reader, r#"{"cmd":"STATS"}"#).await;
+        assert_eq!(st1["stats"]["dot_listening"], Value::Bool(true));
+        assert_eq!(st1["stats"]["dot_tls_loaded"], Value::Bool(false));
+
+        let cert = rcgen::generate_simple_self_signed(vec!["dot.deka.test".into()]).unwrap();
+        let cert_path = dir.path().join("tls-cert.pem");
+        let key_path = dir.path().join("tls-key.pem");
+        fs::write(&cert_path, cert.cert.pem()).unwrap();
+        fs::write(&key_path, cert.key_pair.serialize_pem()).unwrap();
+
+        let reload_ok = send_cmd(
+            &mut write_half,
+            &mut reader,
+            &serde_json::json!({
+                "cmd": "RELOAD_TLS",
+                "cert_path": cert_path.to_str().unwrap(),
+                "key_path": key_path.to_str().unwrap(),
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(reload_ok["ok"], Value::Bool(true));
+
+        let st2 = send_cmd(&mut write_half, &mut reader, r#"{"cmd":"STATS"}"#).await;
+        assert_eq!(st2["stats"]["dot_tls_loaded"], Value::Bool(true));
+
+        let reload_bad = send_cmd(
+            &mut write_half,
+            &mut reader,
+            &serde_json::json!({
+                "cmd": "RELOAD_TLS",
+                "cert_path": dir.path().join("missing.pem").to_str().unwrap(),
+                "key_path": key_path.to_str().unwrap(),
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(reload_bad["ok"], Value::Bool(false));
+        assert!(dyn_tls.is_loaded());
+
+        drop(write_half);
+        drop(reader);
         let _ = shutdown_tx.send(true);
         serve_handle.await.unwrap();
     }

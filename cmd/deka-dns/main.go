@@ -36,6 +36,7 @@ import (
 	"github.com/deka-dns/deka-dns/internal/syncer"
 	"github.com/deka-dns/deka-dns/internal/telemetry"
 	"github.com/deka-dns/deka-dns/internal/terminal"
+	"github.com/deka-dns/deka-dns/internal/tlsmanager"
 	"github.com/deka-dns/deka-dns/internal/unbound"
 	"github.com/deka-dns/deka-dns/internal/updater"
 	"gopkg.in/yaml.v3"
@@ -501,7 +502,49 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 		return nil, err
 	}
 
-	tlsCfg, err := pki.NewSNITLSConfig(bundle, cfg.CustomTLSCert, cfg.CustomTLSKey)
+	edgeClient := edge.NewClient(cfg.EdgeSocketPath, cfg.PeerTimeout)
+	komdigiSyncer := rpz.NewSyncer(cfg.DataDir, nodeID, st)
+	unboundMgr := unbound.NewManager(cfg.UnboundConfPath, cfg.UnboundControlAddr, cfg.UnboundAddr, st, nil, nil)
+	bpCfg := loadInitialBlockPageConfig(ctx, st)
+	bpSrv, err := blockpage.NewServer(bpCfg)
+	if err != nil {
+		bpCfg = blockpage.DefaultConfig()
+		bpSrv, err = blockpage.NewServer(bpCfg)
+		if err != nil {
+			return nil, fmt.Errorf("init block page server: %w", err)
+		}
+	}
+
+	fallbackPair, fbErr := buildNodeFallbackTLSCert(bundle)
+	var fallbackPtr *tls.Certificate
+	if fbErr == nil {
+		fallbackPtr = &fallbackPair
+	}
+	http01Addr := strings.TrimSpace(cfg.BlockPageHTTPAddr)
+	if http01Addr == "" {
+		http01Addr = ":80"
+	}
+	tlsMgr, err := tlsmanager.New(tlsmanager.Options{
+		DataDir:              cfg.DataDir,
+		FallbackCert:         fallbackPtr,
+		StaticCustomCertPath: cfg.CustomTLSCert,
+		StaticCustomKeyPath:  cfg.CustomTLSKey,
+		HTTP01Addr:           http01Addr,
+		ExternalHTTPActive: func() bool {
+			return bpSrv.HTTPAddr() != ""
+		},
+		OnCertUpdated: func(certPath, keyPath string) error {
+			rCtx, rCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer rCancel()
+			return edgeClient.ReloadTLS(rCtx, certPath, keyPath)
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("init TLS manager: %w", err)
+	}
+	bpSrv.SetACMEChallengeHandler(tlsMgr.HandleHTTP01)
+
+	tlsCfg, err := pki.NewDynamicSNITLSConfig(bundle, tlsMgr.GetCertificate)
 	if err != nil {
 		return nil, fmt.Errorf("build SNI TLS config: %w", err)
 	}
@@ -533,6 +576,7 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 	}
 	srv.SetAppVersion(Version)
 	srv.SetDataDir(cfg.DataDir)
+	srv.SetTLSManager(tlsMgr)
 	srv.SetUpdater(updater.NewService(updater.Config{
 		CurrentVersion: Version,
 		Repo:           cfg.UpdateRepo,
@@ -550,18 +594,6 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 	}))
 	srv.SetTerminalSpawner(terminal.NewLocalSpawner())
 
-	edgeClient := edge.NewClient(cfg.EdgeSocketPath, cfg.PeerTimeout)
-	komdigiSyncer := rpz.NewSyncer(cfg.DataDir, nodeID, st)
-	unboundMgr := unbound.NewManager(cfg.UnboundConfPath, cfg.UnboundControlAddr, cfg.UnboundAddr, st, nil, nil)
-	bpCfg := loadInitialBlockPageConfig(ctx, st)
-	bpSrv, err := blockpage.NewServer(bpCfg)
-	if err != nil {
-		bpCfg = blockpage.DefaultConfig()
-		bpSrv, err = blockpage.NewServer(bpCfg)
-		if err != nil {
-			return nil, fmt.Errorf("init block page server: %w", err)
-		}
-	}
 	coord := syncer.NewCoordinator(cfg.DataDir, st, mgr, bundle, edgeClient, komdigiSyncer, bpSrv, cfg.PeerTimeout)
 	srv.SetDNSServices(&api.DNSServices{
 		Edge:        edgeClient,
@@ -581,6 +613,7 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 	pipeline := telemetry.NewPipeline(edgeClient, agg, writer, hub, 2048, 250*time.Millisecond)
 	dispatcher := alerts.NewHTTPWebhookDispatcher(5*time.Second, cfg.WebhookAllowPrivate)
 	stateProv := alerts.NewStoreStateProvider(nodeID, st, collector, coord.ActiveRPZSources)
+	stateProv.SetCertExpiryFunc(tlsMgr.CertExpiryDays)
 	evaluator := alerts.NewEvaluator(st, stateProv, dispatcher)
 
 	coord.SetTelemetrySampler(sampler)
@@ -626,7 +659,7 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 		pipeline.Start(hbCtx)
 	}()
 
-	rn.wg.Add(7)
+	rn.wg.Add(8)
 	go func() {
 		defer rn.wg.Done()
 		if serveErr := hs.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && !errors.Is(serveErr, net.ErrClosed) {
@@ -657,6 +690,16 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 		defer rn.wg.Done()
 		writer.Start(flushCtx)
 	}()
+	go func() {
+		defer rn.wg.Done()
+		if stTLS := tlsMgr.Status(); stTLS.UsingCustomOrACME && stTLS.DoTEnabled {
+			cPath, kPath := tlsMgr.CertPaths()
+			rCtx, rCancel := context.WithTimeout(hbCtx, 3*time.Second)
+			_ = edgeClient.ReloadTLS(rCtx, cPath, kPath)
+			rCancel()
+		}
+		tlsMgr.RunRenewalLoop(hbCtx, 12*time.Hour)
+	}()
 
 	if cfg.BlockPageEnabled {
 		if preflightErr := preflightBlockPage(cfg, bpCfg); preflightErr != nil {
@@ -677,6 +720,19 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 	cleanupListener = false
 	cleanupStore = false
 	return rn, nil
+}
+
+func buildNodeFallbackTLSCert(bundle *pki.Bundle) (tls.Certificate, error) {
+	if bundle == nil {
+		return tls.Certificate{}, errors.New("pki bundle must not be nil")
+	}
+	chainPEM := make([]byte, 0, len(bundle.NodeCertPEM)+1+len(bundle.CACertPEM))
+	chainPEM = append(chainPEM, bundle.NodeCertPEM...)
+	if len(chainPEM) > 0 && chainPEM[len(chainPEM)-1] != '\n' {
+		chainPEM = append(chainPEM, '\n')
+	}
+	chainPEM = append(chainPEM, bundle.CACertPEM...)
+	return tls.X509KeyPair(chainPEM, bundle.NodeKeyPEM)
 }
 
 func loadInitialTelemetryConfig(ctx context.Context, st *store.Store, cfg config.Config) telemetry.Config {

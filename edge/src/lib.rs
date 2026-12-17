@@ -9,5 +9,6 @@ pub mod rrl;
 pub mod server;
 pub mod snapshot;
 pub mod telemetry;
+pub mod tls;
 pub mod trie;
 pub mod upstream;

@@ -29,7 +29,9 @@ type User struct {
 	Deleted        bool   `json:"deleted"`
 	// TokenEpoch counts logouts. Sessions are bound to it (see auth.SessionFingerprint); it only
 	// ever grows and merges with max() across the cluster, outside the LWW clock.
-	TokenEpoch int64 `json:"token_epoch,omitempty"`
+	TokenEpoch  int64  `json:"token_epoch,omitempty"`
+	TOTPSecret  string `json:"totp_secret,omitempty"`
+	TOTPEnabled bool   `json:"totp_enabled"`
 }
 
 // JoinToken represents a bootstrap token record stored on the issuing node.
@@ -41,6 +43,20 @@ type JoinToken struct {
 	ExpiresAt  int64  `json:"expires_at"`
 	MaxUses    int    `json:"max_uses"`
 	UsedCount  int    `json:"used_count"`
+	Revoked    bool   `json:"revoked"`
+}
+
+// APIToken represents a static Bearer token stored per node for automation/Prometheus access.
+type APIToken struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	TokenHash  string `json:"-"`
+	Prefix     string `json:"prefix"`
+	Role       string `json:"role"`
+	CreatedBy  string `json:"created_by"`
+	CreatedAt  int64  `json:"created_at"`
+	ExpiresAt  int64  `json:"expires_at"`
+	LastUsedAt int64  `json:"last_used_at"`
 	Revoked    bool   `json:"revoked"`
 }
 

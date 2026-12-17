@@ -13,6 +13,7 @@ use deka_edge::ipc::IpcServer;
 use deka_edge::pipeline::{CompiledSnapshot, EdgeRuntime};
 use deka_edge::server::DnsServer;
 use deka_edge::telemetry::TelemetryRing;
+use deka_edge::tls::DynamicTlsAcceptor;
 use deka_edge::upstream::UpstreamClient;
 
 const DEFAULT_UPSTREAM_TIMEOUT: Duration = Duration::from_secs(3);
@@ -31,6 +32,18 @@ struct Cli {
     /// TCP listen address for DNS traffic.
     #[arg(long, default_value = "0.0.0.0:53")]
     listen_tcp: SocketAddr,
+
+    /// Optional TCP listen address for DNS-over-TLS (`:853`) traffic.
+    #[arg(long)]
+    listen_dot: Option<SocketAddr>,
+
+    /// Path to DNS-over-TLS certificate chain (PEM).
+    #[arg(long, default_value = "/var/lib/deka-dns/certs/tls-cert.pem")]
+    dot_cert: PathBuf,
+
+    /// Path to DNS-over-TLS private key (PEM).
+    #[arg(long, default_value = "/var/lib/deka-dns/certs/tls-key.pem")]
+    dot_key: PathBuf,
 
     /// Local Unbound recursive backend address.
     #[arg(long, default_value = "127.0.0.1:5353")]
@@ -176,7 +189,7 @@ async fn main() -> ExitCode {
         telemetry,
     ));
 
-    let dns_server =
+    let mut dns_server =
         match DnsServer::bind(cli.listen_udp, cli.listen_tcp, Arc::clone(&runtime)).await {
             Ok(srv) => srv,
             Err(err) => {
@@ -189,7 +202,37 @@ async fn main() -> ExitCode {
             }
         };
 
-    let ipc_server = match IpcServer::bind(
+    let dot_tls = cli
+        .listen_dot
+        .map(|_| Arc::new(DynamicTlsAcceptor::new_empty()));
+    if let (Some(dot_addr), Some(tls)) = (cli.listen_dot, dot_tls.as_ref()) {
+        if cli.dot_cert.exists() && cli.dot_key.exists() {
+            match tls.reload_from_pem_files(&cli.dot_cert, &cli.dot_key) {
+                Ok(()) => tracing::info!(
+                    cert = %cli.dot_cert.display(),
+                    "loaded DNS-over-TLS certificate"
+                ),
+                Err(err) => tracing::warn!(
+                    "failed to load initial DoT certificate ({}): {err}",
+                    cli.dot_cert.display()
+                ),
+            }
+        } else {
+            tracing::info!(
+                "DoT listener enabled on {} (waiting for certificate via RELOAD_TLS)",
+                dot_addr
+            );
+        }
+        dns_server = match dns_server.with_dot(dot_addr, Arc::clone(tls)).await {
+            Ok(srv) => srv,
+            Err(err) => {
+                tracing::error!("failed to bind DoT listener ({dot_addr}): {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+    }
+
+    let mut ipc_server = match IpcServer::bind(
         &cli.ipc_socket,
         Arc::clone(&runtime),
         env!("CARGO_PKG_VERSION").to_string(),
@@ -203,10 +246,14 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(tls) = dot_tls {
+        ipc_server = ipc_server.with_tls(tls, dns_server.dot_local_addr().is_some());
+    }
 
     tracing::info!(
         udp = %dns_server.udp_local_addr(),
         tcp = %dns_server.tcp_local_addr(),
+        dot = ?dns_server.dot_local_addr(),
         upstream = %cli.upstream,
         ipc = %cli.ipc_socket.display(),
         "deka-edge listening"

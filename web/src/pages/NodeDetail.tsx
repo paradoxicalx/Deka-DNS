@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { ArrowLeft, CheckCircle2, Play, Power, RefreshCw, RotateCcw, Save, Terminal, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang } from '../lib/i18n';
-import type {
-  AlertEvent,
-  AuditLog,
+import {
+  formatVersion,
+  type AlertEvent,
+  type AuditLog,
   AuthMeResponse,
   ClusterOverview,
   ClusterPolicy,
@@ -141,6 +142,12 @@ export function NodeDetail({
   // Logs tab state
   const [expandedPolicyKey, setExpandedPolicyKey] = useState<string | null>(null);
   const [auditNodeOnly, setAuditNodeOnly] = useState(true);
+  const [svcLogUnit, setSvcLogUnit] = useState<'deka-dns' | 'deka-edge' | 'unbound'>('deka-dns');
+  const [svcLogLines, setSvcLogLines] = useState(150);
+  const [svcLogGrep, setSvcLogGrep] = useState('');
+  const [svcLogLoading, setSvcLogLoading] = useState(false);
+  const [svcLogErr, setSvcLogErr] = useState<string | null>(null);
+  const [svcLogs, setSvcLogs] = useState<string[] | null>(null);
 
   // Node config tab state
   const [cfgName, setCfgName] = useState('');
@@ -268,6 +275,30 @@ export function NodeDetail({
   useEffect(() => {
     void loadTabData();
   }, [loadTabData]);
+
+  const loadServiceLogs = useCallback(async () => {
+    if (!canMutate) return;
+    setSvcLogLoading(true);
+    setSvcLogErr(null);
+    try {
+      const res = await api.nodeLogs(nodeId, {
+        unit: svcLogUnit,
+        lines: svcLogLines,
+        grep: svcLogGrep.trim() || undefined,
+      });
+      setSvcLogs(res.lines);
+    } catch (err) {
+      setSvcLogErr(err instanceof Error ? err.message : 'Failed to load logs');
+    } finally {
+      setSvcLogLoading(false);
+    }
+  }, [canMutate, nodeId, svcLogUnit, svcLogLines, svcLogGrep]);
+
+  useEffect(() => {
+    if (tab === 'logs' && canMutate) {
+      void loadServiceLogs();
+    }
+  }, [tab, canMutate, loadServiceLogs]);
 
   useEffect(() => {
     if (!reconnectingMsg) return;
@@ -744,7 +775,7 @@ export function NodeDetail({
   return (
     <div className="space-y-5">
       <PageHeader
-        meta={`${nodeId} · ${displayRole} · ${displayAddr}`}
+        meta={`${nodeId} · ${displayRole} · ${displayAddr}${info?.version ? ` · ${formatVersion(info.version)}` : ''}`}
         description={translate(lang, 'node.pageDesc')}
         actions={
           <>
@@ -1292,6 +1323,64 @@ export function NodeDetail({
               />
             </div>
           </Panel>
+
+          {canMutate && (
+            <Panel
+              title={translate(lang, 'logs.title')}
+              actions={
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="w-36">
+                    <Select
+                      aria-label={translate(lang, 'logs.unit')}
+                      value={svcLogUnit}
+                      onChange={(e) => setSvcLogUnit(e.target.value as 'deka-dns' | 'deka-edge' | 'unbound')}
+                    >
+                      <option value="deka-dns">deka-dns</option>
+                      <option value="deka-edge">deka-edge</option>
+                      <option value="unbound">unbound</option>
+                    </Select>
+                  </div>
+                  <div className="w-24">
+                    <Select
+                      aria-label={translate(lang, 'logs.lines')}
+                      value={svcLogLines}
+                      onChange={(e) => setSvcLogLines(Number(e.target.value))}
+                    >
+                      {[50, 150, 300, 500].map((n) => (
+                        <option key={n} value={n}>{n}</option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="w-44">
+                    <TextInput
+                      type="text"
+                      aria-label={translate(lang, 'logs.grep')}
+                      value={svcLogGrep}
+                      onChange={(e) => setSvcLogGrep(e.target.value)}
+                      placeholder={translate(lang, 'logs.grepPlaceholder')}
+                    />
+                  </div>
+                  <Button size="sm" variant="secondary" icon={RefreshCw} loading={svcLogLoading} onClick={() => void loadServiceLogs()}>
+                    {translate(lang, 'logs.refresh')}
+                  </Button>
+                </div>
+              }
+            >
+              {svcLogErr && <Notice tone="danger">{svcLogErr}</Notice>}
+              {svcLogs && svcLogs.length > 0 ? (
+                <pre
+                  className="m-0 max-h-96 overflow-auto rounded-ctl border p-3 font-mono-tabular text-caption leading-[1.55]"
+                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-inset)', color: 'var(--text-primary)' }}
+                >
+                  {svcLogs.join('\n')}
+                </pre>
+              ) : (
+                <div className="text-label" style={{ color: 'var(--text-muted)' }}>
+                  {svcLogLoading ? translate(lang, 'common.loading') : translate(lang, 'logs.empty')}
+                </div>
+              )}
+            </Panel>
+          )}
         </div>
       )}
 

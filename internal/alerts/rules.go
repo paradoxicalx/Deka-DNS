@@ -16,14 +16,15 @@ const (
 
 // Supported built-in alert rule types.
 const (
-	RulePeerOffline   = "peer_offline"
-	RuleEdgeDown      = "edge_down"
-	RuleUnboundDown   = "unbound_down"
-	RuleKomdigiFailed = "komdigi_sync_failed"
-	RuleKomdigiStale  = "komdigi_stale"
-	RuleServfailSpike = "servfail_spike"
-	RuleRRLSpike      = "rrl_drop_spike"
-	RuleDiskHigh      = "disk_high"
+	RulePeerOffline     = "peer_offline"
+	RuleEdgeDown        = "edge_down"
+	RuleUnboundDown     = "unbound_down"
+	RuleKomdigiFailed   = "komdigi_sync_failed"
+	RuleKomdigiStale    = "komdigi_stale"
+	RuleServfailSpike   = "servfail_spike"
+	RuleRRLSpike        = "rrl_drop_spike"
+	RuleDiskHigh        = "disk_high"
+	RuleTLSCertExpiring = "tls_cert_expiring"
 )
 
 // Alert severity levels ordered from lowest to highest.
@@ -179,7 +180,7 @@ func DefaultRuleSeverity(ruleType string) string {
 	switch ruleType {
 	case RuleEdgeDown, RuleUnboundDown, RulePeerOffline, RuleDiskHigh, RuleKomdigiFailed:
 		return SeverityCritical
-	case RuleKomdigiStale, RuleServfailSpike, RuleRRLSpike:
+	case RuleKomdigiStale, RuleServfailSpike, RuleRRLSpike, RuleTLSCertExpiring:
 		return SeverityWarning
 	default:
 		return SeverityWarning

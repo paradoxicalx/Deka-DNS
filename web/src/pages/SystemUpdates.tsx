@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpCircle, ExternalLink, RefreshCw, Server } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type I18nKey, type Lang } from '../lib/i18n';
-import type {
-  AuthMeResponse,
-  ClusterUpdateNodeStatus,
-  ClusterUpdateStatusResponse,
+import {
+  formatVersion,
+  type AuthMeResponse,
+  type ClusterUpdateNodeStatus,
+  type ClusterUpdateStatusResponse,
 } from '../lib/types';
 import { HelpTip } from '../components/HelpTip';
 import { StatusBadge, type BadgeVariant } from '../components/StatusBadge';
@@ -21,6 +22,7 @@ interface SystemUpdatesProps {
   lang: Lang;
   user: AuthMeResponse;
   updateStatus: ClusterUpdateStatusResponse | null;
+  openUpdatePromptNonce?: number;
   onRefreshUpdateStatus: (force?: boolean) => Promise<ClusterUpdateStatusResponse | null>;
   onRefreshCluster: () => Promise<void>;
 }
@@ -75,6 +77,7 @@ export function SystemUpdates({
   lang,
   user,
   updateStatus,
+  openUpdatePromptNonce = 0,
   onRefreshUpdateStatus,
   onRefreshCluster,
 }: SystemUpdatesProps) {
@@ -90,6 +93,7 @@ export function SystemUpdates({
   const [confirmNode, setConfirmNode] = useState<ClusterUpdateNodeStatus | null>(null);
 
   const wasSelfRestartingRef = useRef(false);
+  const handledPromptNonceRef = useRef(0);
 
   const handleCheck = useCallback(
     async (force: boolean) => {
@@ -203,6 +207,19 @@ export function SystemUpdates({
   const rolloutBusy = clusterJob?.state === 'running';
   const outdatedCount = updateStatus?.outdated_nodes ?? 0;
 
+  useEffect(() => {
+    if (!openUpdatePromptNonce || openUpdatePromptNonce <= handledPromptNonceRef.current) {
+      return;
+    }
+    if (!updateStatus) {
+      return;
+    }
+    handledPromptNonceRef.current = openUpdatePromptNonce;
+    if (isAdmin && updateStatus.latest_version && outdatedCount > 0 && !rolloutBusy && !reconnectingSelf) {
+      setConfirmAllOpen(true);
+    }
+  }, [openUpdatePromptNonce, updateStatus, isAdmin, outdatedCount, rolloutBusy, reconnectingSelf]);
+
   const nodeColumns: Column<ClusterUpdateNodeStatus>[] = [
     {
       key: 'node',
@@ -234,7 +251,7 @@ export function SystemUpdates({
           </StatusBadge>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono-tabular font-semibold">{row.current_version || '-'}</span>
+            <span className="font-mono-tabular font-semibold">{formatVersion(row.current_version)}</span>
             {updateStatus?.latest_version && (
               <StatusBadge variant={row.update_available ? 'warn' : 'ok'} dot>
                 {row.update_available ? translate(lang, 'updates.needsUpdate') : translate(lang, 'updates.upToDate')}

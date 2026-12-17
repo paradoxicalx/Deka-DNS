@@ -100,6 +100,7 @@ jobs:
       - name: Build deka-edge (linux/${{ matrix.arch }})
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: ${{ matrix.linker_env }}
+          CC_aarch64_unknown_linux_gnu: ${{ matrix.linker_env }}
         run: |
           cargo build --release --target "${{ matrix.rust_target }}" --manifest-path edge/Cargo.toml
           cp "edge/target/${{ matrix.rust_target }}/release/deka-edge" "dist/deka-edge-linux-${{ matrix.arch }}"

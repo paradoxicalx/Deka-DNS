@@ -407,12 +407,14 @@ export function TerminalPage({
                   </Select>
                 </Field>
 
-                <div className="lg:col-span-2">
-                  <div className="mb-1.5 flex items-center gap-1.5 text-label font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    <span>{translate(lang, 'terminal.quickCmdsTitle')}</span>
+                <div className="flex h-full flex-col lg:col-span-2">
+                  <div className="mb-1.5 flex items-start gap-1">
+                    <span className="block text-label font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                      {translate(lang, 'terminal.quickCmdsTitle')}
+                    </span>
                     <HelpTip lang={lang} text={translate(lang, 'help.terminalQuickCmds')} size="sm" />
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="mt-auto flex flex-wrap gap-2">
                     {QUICK_COMMANDS.map((item) => (
                       <Button
                         key={item.label}

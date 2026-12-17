@@ -89,7 +89,7 @@ export function PendingSyncNotice({
             <button
               type="button"
               onClick={() => onNavigate('cluster-overview')}
-              className="apple-pressable rounded-full border px-4 py-2 text-[13px] font-normal cursor-pointer"
+              className="apple-pressable inline-flex h-9 items-center rounded-full border px-4 text-[13px] font-normal cursor-pointer"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--accent)',
@@ -103,7 +103,7 @@ export function PendingSyncNotice({
                 type="button"
                 disabled={syncing}
                 onClick={() => void handleSyncAll()}
-                className="apple-pressable inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[13px] font-normal disabled:opacity-50 cursor-pointer"
+                className="apple-pressable inline-flex h-9 items-center gap-1.5 rounded-full px-5 text-[13px] font-normal disabled:opacity-50 cursor-pointer"
                 style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
               >
                 {syncing ? (

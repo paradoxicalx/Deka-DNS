@@ -72,9 +72,11 @@ func TestIPCClientAllCommands(t *testing.T) {
 			case "PING":
 				_, _ = io.WriteString(conn, `{"ok":true,"version":"0.1.0","snapshot_version":17,"komdigi_serial":2026120601,"uptime_secs":99}`+"\n")
 			case "STATS":
-				_, _ = io.WriteString(conn, `{"ok":true,"stats":{"snapshot_version":17,"komdigi_serial":2026120601,"rpz_domain_count":3000123,"cache_entries":4200,"counters":{"total_queries":1000,"cache_hits":600,"cache_misses":400,"blocked_komdigi":55,"blocked_custom":12,"refused_count":9,"servfail_count":2,"rrl_drops":3,"rrl_slips":1,"reverse_auth_hits":18,"dropped_events":4}}}`+"\n")
+				_, _ = io.WriteString(conn, `{"ok":true,"stats":{"snapshot_version":17,"komdigi_serial":2026120601,"rpz_domain_count":3000123,"cache_entries":4200,"dot_listening":true,"dot_tls_loaded":true,"counters":{"total_queries":1000,"cache_hits":600,"cache_misses":400,"blocked_komdigi":55,"blocked_custom":12,"refused_count":9,"servfail_count":2,"rrl_drops":3,"rrl_slips":1,"reverse_auth_hits":18,"dropped_events":4}}}`+"\n")
 			case "RELOAD_SNAPSHOT":
 				_, _ = io.WriteString(conn, `{"ok":true,"snapshot_version":18,"komdigi_serial":2026120602,"rpz_domain_count":3000200,"reload_ms":145}`+"\n")
+			case "RELOAD_TLS":
+				_, _ = io.WriteString(conn, `{"ok":true}`+"\n")
 			case "FLUSH_CACHE":
 				_, _ = io.WriteString(conn, `{"ok":true}`+"\n")
 			case "DRAIN_TELEMETRY":
@@ -100,7 +102,7 @@ func TestIPCClientAllCommands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stats failed: %v", err)
 	}
-	if statsResp.SnapshotVersion != 17 || statsResp.KomdigiSerial != 2026120601 || statsResp.RPZDomainCount != 3000123 || statsResp.CacheEntries != 4200 {
+	if statsResp.SnapshotVersion != 17 || statsResp.KomdigiSerial != 2026120601 || statsResp.RPZDomainCount != 3000123 || statsResp.CacheEntries != 4200 || !statsResp.DotListening || !statsResp.DotTLSLoaded {
 		t.Fatalf("unexpected StatsResponse header: %+v", statsResp)
 	}
 	wantCounters := EdgeCounters{
@@ -131,6 +133,9 @@ func TestIPCClientAllCommands(t *testing.T) {
 	if err := client.FlushCache(ctx); err != nil {
 		t.Fatalf("FlushCache failed: %v", err)
 	}
+	if err := client.ReloadTLS(ctx, "/var/lib/deka-dns/certs/tls-cert.pem", "/var/lib/deka-dns/certs/tls-key.pem"); err != nil {
+		t.Fatalf("ReloadTLS failed: %v", err)
+	}
 
 	drainResp, err := client.DrainTelemetry(ctx, 50)
 	if err != nil {
@@ -146,14 +151,17 @@ func TestIPCClientAllCommands(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(seen) != 5 {
-		t.Fatalf("expected 5 requests, got %d", len(seen))
+	if len(seen) != 6 {
+		t.Fatalf("expected 6 requests, got %d", len(seen))
 	}
 	if seen[2]["path"] != "/var/lib/deka-dns/snapshots/active-edge.bin" {
 		t.Fatalf("RELOAD_SNAPSHOT path mismatch: %+v", seen[2])
 	}
-	if maxVal, ok := seen[4]["max"].(float64); !ok || int(maxVal) != 50 {
-		t.Fatalf("DRAIN_TELEMETRY max mismatch: %+v", seen[4])
+	if seen[4]["cmd"] != "RELOAD_TLS" || seen[4]["cert_path"] != "/var/lib/deka-dns/certs/tls-cert.pem" {
+		t.Fatalf("RELOAD_TLS payload mismatch: %+v", seen[4])
+	}
+	if maxVal, ok := seen[5]["max"].(float64); !ok || int(maxVal) != 50 {
+		t.Fatalf("DRAIN_TELEMETRY max mismatch: %+v", seen[5])
 	}
 }
 

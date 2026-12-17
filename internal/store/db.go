@@ -404,8 +404,8 @@ func (s *Store) UpdatePeerHeartbeat(ctx context.Context, nodeID, status, edgeVer
 func (s *Store) UpsertUser(ctx context.Context, u User) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO users (
-			id, username, password_hash, role, disabled, updated_lamport, updated_by, deleted, token_epoch
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			id, username, password_hash, role, disabled, updated_lamport, updated_by, deleted, token_epoch, totp_secret, totp_enabled
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			username = excluded.username,
 			password_hash = excluded.password_hash,
@@ -414,9 +414,12 @@ func (s *Store) UpsertUser(ctx context.Context, u User) error {
 			updated_lamport = excluded.updated_lamport,
 			updated_by = excluded.updated_by,
 			deleted = excluded.deleted,
-			token_epoch = MAX(users.token_epoch, excluded.token_epoch)`,
+			token_epoch = MAX(users.token_epoch, excluded.token_epoch),
+			totp_secret = excluded.totp_secret,
+			totp_enabled = excluded.totp_enabled`,
 		u.ID, u.Username, u.PasswordHash, u.Role,
 		boolToInt(u.Disabled), u.UpdatedLamport, u.UpdatedBy, boolToInt(u.Deleted), u.TokenEpoch,
+		u.TOTPSecret, boolToInt(u.TOTPEnabled),
 	)
 	if err != nil {
 		return fmt.Errorf("upsert user %q: %w", u.ID, err)
@@ -469,7 +472,7 @@ func (s *Store) GetUserByID(ctx context.Context, id string) (User, error) {
 
 func (s *Store) getUserBy(ctx context.Context, col, val string) (User, error) {
 	query := fmt.Sprintf(
-		`SELECT id, username, password_hash, role, disabled, updated_lamport, updated_by, deleted, token_epoch
+		`SELECT id, username, password_hash, role, disabled, updated_lamport, updated_by, deleted, token_epoch, totp_secret, totp_enabled
 		 FROM users WHERE %s = ?`,
 		col,
 	)
@@ -485,7 +488,7 @@ func (s *Store) getUserBy(ctx context.Context, col, val string) (User, error) {
 
 // ListUsers returns cluster users, optionally including soft-deleted tombstones.
 func (s *Store) ListUsers(ctx context.Context, includeDeleted bool) ([]User, error) {
-	query := `SELECT id, username, password_hash, role, disabled, updated_lamport, updated_by, deleted, token_epoch FROM users`
+	query := `SELECT id, username, password_hash, role, disabled, updated_lamport, updated_by, deleted, token_epoch, totp_secret, totp_enabled FROM users`
 	if !includeDeleted {
 		query += " WHERE deleted = 0"
 	}
@@ -1053,16 +1056,18 @@ func scanPeer(sc rowScanner) (Peer, error) {
 
 func scanUser(sc rowScanner) (User, error) {
 	var u User
-	var disabledInt, deletedInt int
+	var disabledInt, deletedInt, totpEnabledInt int
 	err := sc.Scan(
 		&u.ID, &u.Username, &u.PasswordHash, &u.Role,
 		&disabledInt, &u.UpdatedLamport, &u.UpdatedBy, &deletedInt, &u.TokenEpoch,
+		&u.TOTPSecret, &totpEnabledInt,
 	)
 	if err != nil {
 		return User{}, err
 	}
 	u.Disabled = disabledInt != 0
 	u.Deleted = deletedInt != 0
+	u.TOTPEnabled = totpEnabledInt != 0
 	return u, nil
 }
 

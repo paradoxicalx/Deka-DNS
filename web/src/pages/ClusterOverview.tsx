@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Eye, Play, RefreshCw, Server } from 'lucide-react';
+import { Eye, Play, Power, RefreshCw, Server } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang, type RouteId } from '../lib/i18n';
 import type {
@@ -17,6 +17,7 @@ import type {
 import { DigPanel } from '../components/DigPanel';
 import { HelpTip } from '../components/HelpTip';
 import { MetricsChart } from '../components/MetricsChart';
+import { NodeRestartModal, type NodeRestartSuccess } from '../components/NodeRestartModal';
 import type { Theme } from '../components/Shell';
 import { StatusBadge, variantForStatus } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
@@ -40,6 +41,8 @@ interface ClusterOverviewProps {
   overview: ClusterOverviewType | null;
   peers: Peer[];
   firingAlertsCount: number;
+  outdatedNodesCount?: number;
+  latestVersion?: string;
   onNavigate: (route: RouteId, nodeId?: string) => void;
   onRefreshCluster: () => Promise<void>;
 }
@@ -63,10 +66,13 @@ export function ClusterOverview({
   overview,
   peers,
   firingAlertsCount,
+  outdatedNodesCount = 0,
+  latestVersion,
   onNavigate,
   onRefreshCluster,
 }: ClusterOverviewProps) {
   const canMutate = user.role !== 'viewer';
+  const isAdmin = user.role === 'admin';
 
   const [metricsByNode, setMetricsByNode] = useState<Record<string, LocalMetricsResponse>>({});
   const [edgeStatsByNode, setEdgeStatsByNode] = useState<Record<string, EdgeStatsResponse>>({});
@@ -86,6 +92,9 @@ export function ClusterOverview({
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffErr, setDiffErr] = useState<string | null>(null);
   const [expandedPolicyKey, setExpandedPolicyKey] = useState<string | null>(null);
+
+  const [restartTarget, setRestartTarget] = useState<{ nodeId: string; name: string } | null>(null);
+  const [restartNotice, setRestartNotice] = useState<string | null>(null);
 
   const loadClusterTelemetry = useCallback(async () => {
     const onlineNodes = overview?.nodes ?? [];
@@ -333,6 +342,18 @@ export function ClusterOverview({
     }
   };
 
+  const handleRestartModalSuccess = async (res: NodeRestartSuccess) => {
+    const label = restartTarget?.name || restartTarget?.nodeId || '';
+    setRestartTarget(null);
+    setRestartNotice(`${label}: ${res.message}`);
+    await onRefreshCluster();
+    if (res.async) {
+      window.setTimeout(() => {
+        void onRefreshCluster();
+      }, 4000);
+    }
+  };
+
   const nodeRows: NodeRow[] = [
     ...(overview?.nodes ?? []).map((node): NodeRow => ({ kind: 'online', node })),
     ...offlineNodes.map((node): NodeRow => ({ kind: 'offline', node })),
@@ -358,6 +379,7 @@ export function ClusterOverview({
           </button>
           <div className="pl-[22px] font-mono-tabular text-caption" style={{ color: 'var(--text-muted)' }}>
             {row.node.role}
+            {row.kind === 'online' && row.node.version ? ` · ${row.node.version}` : ''}
           </div>
         </div>
       ),
@@ -449,6 +471,18 @@ export function ClusterOverview({
               label={translate(lang, 'overview.viewDiff')}
               onClick={() => void openDiffModal(row.node.node_id)}
             />
+            {isAdmin && (
+              <IconButton
+                icon={Power}
+                label={translate(lang, 'overview.restartNode')}
+                onClick={() =>
+                  setRestartTarget({
+                    nodeId: row.node.node_id,
+                    name: row.node.name || row.node.node_id,
+                  })
+                }
+              />
+            )}
             {canMutate && (
               <Button
                 size="sm"
@@ -555,6 +589,20 @@ export function ClusterOverview({
         </Notice>
       )}
 
+      {outdatedNodesCount > 0 && (
+        <Notice
+          tone="info"
+          title={`${translate(lang, 'updates.bannerOutdatedTitle')}${latestVersion ? ` (${latestVersion})` : ''}`}
+          action={
+            <Button size="sm" onClick={() => onNavigate('system-updates')}>
+              {translate(lang, 'updates.goToUpdates')}
+            </Button>
+          }
+        >
+          {outdatedNodesCount} {translate(lang, 'updates.bannerOutdatedDesc')}
+        </Notice>
+      )}
+
       {syncAllRes && (
         <Notice
           tone={syncAllFailed.length > 0 ? 'warn' : 'ok'}
@@ -582,6 +630,12 @@ export function ClusterOverview({
             {nodeSyncMsg.node_id}: {nodeSyncMsg.status} → v{nodeSyncMsg.applied_version} (RPZ{' '}
             {nodeSyncMsg.rpz_domain_count.toLocaleString()} domains, {nodeSyncMsg.reload_ms} ms)
           </span>
+        </Notice>
+      )}
+
+      {restartNotice && (
+        <Notice tone="ok" onDismiss={() => setRestartNotice(null)} dismissLabel={translate(lang, 'common.close')}>
+          <span className="font-mono-tabular">{restartNotice}</span>
         </Notice>
       )}
 
@@ -820,6 +874,16 @@ export function ClusterOverview({
             </>
           )}
         </Modal>
+      )}
+      {restartTarget && (
+        <NodeRestartModal
+          lang={lang}
+          nodeId={restartTarget.nodeId}
+          nodeName={restartTarget.name}
+          initialMode="service"
+          onClose={() => setRestartTarget(null)}
+          onSuccess={(res) => void handleRestartModalSuccess(res)}
+        />
       )}
     </div>
   );

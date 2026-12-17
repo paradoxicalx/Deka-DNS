@@ -15,6 +15,8 @@ import type {
   ClusterRefusedClientsResponse,
   ClusterSyncAllResponse,
   ClusterTelemetrySummaryResponse,
+  ClusterUpdateJob,
+  ClusterUpdateStatusResponse,
   CreateJoinTokenRequest,
   CreateJoinTokenResponse,
   CreateUserRequest,
@@ -24,6 +26,7 @@ import type {
   DomainDrilldown,
   DomainRollupsResponse,
   EdgeStatsResponse,
+  HostRebootResponse,
   ImportPreview,
   RpzSourcesResponse,
   RpzSyncResponse,
@@ -34,6 +37,7 @@ import type {
   LocalMetricsResponse,
   LocalQueriesResponse,
   LocalRefusedClientsResponse,
+  LocalUpdateStatus,
   LoginResponse,
   PatchUserRequest,
   Peer,
@@ -41,11 +45,15 @@ import type {
   ProvisionJob,
   ProvisionRequest,
   QuickActionResponse,
+  RestartServiceTarget,
+  ServiceRestartResponse,
   StreamFilter,
   SyncNodeResult,
   TelemetrySummary,
+  TriggerUpdateRequest,
   UnboundConfig,
   UnboundSnapshot,
+  UpdateJob,
   UpdateNodeConfigRequest,
   User,
   WebhookTarget,
@@ -498,4 +506,43 @@ export const api = {
 
   nodeWsQueriesUrl: (nodeId: string, filter?: StreamFilter) =>
     wsUrl(`${nodeBase(nodeId)}/ws/queries`, filter ? { ...filter } : undefined),
+
+  localHealth: () =>
+    request<LocalHealthResponse>('/api/v1/local/health', { method: 'GET' }, { suppressAuthRedirect: true }),
+
+  clusterUpdateStatus: (force = false) =>
+    request<ClusterUpdateStatusResponse>(
+      `/api/v1/cluster/updates/status${force ? '?force=1' : ''}`,
+      { method: 'GET' },
+    ),
+
+  clusterUpdateApply: (req?: TriggerUpdateRequest) =>
+    request<ClusterUpdateJob>('/api/v1/cluster/updates/apply', {
+      method: 'POST',
+      body: JSON.stringify(req ?? {}),
+    }),
+
+  nodeUpdateStatus: (nodeId: string, force = false) =>
+    request<LocalUpdateStatus>(
+      `${nodeBase(nodeId)}/update/status${force ? '?force=1' : ''}`,
+      { method: 'GET' },
+    ),
+
+  nodeUpdateApply: (nodeId: string, req?: TriggerUpdateRequest) =>
+    request<UpdateJob>(`${nodeBase(nodeId)}/update/apply`, {
+      method: 'POST',
+      body: JSON.stringify(req ?? {}),
+    }),
+
+  nodeRestartService: (nodeId: string, service: RestartServiceTarget) =>
+    request<ServiceRestartResponse>(`${nodeBase(nodeId)}/service/restart`, {
+      method: 'POST',
+      body: JSON.stringify({ service }),
+    }),
+
+  nodeRebootHost: (nodeId: string) =>
+    request<HostRebootResponse>(`${nodeBase(nodeId)}/host/reboot`, {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
+    }),
 };

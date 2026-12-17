@@ -30,6 +30,7 @@ type LocalInfo struct {
 	Name                 string                   `json:"name"`
 	Role                 string                   `json:"role"`
 	AdvertiseAddr        string                   `json:"advertise_addr"`
+	Version              string                   `json:"version,omitempty"`
 	EdgeVersion          string                   `json:"edge_version"`
 	Status               string                   `json:"status"`
 	AppliedPolicyVersion int64                    `json:"applied_policy_version"`
@@ -60,6 +61,7 @@ func (s *Server) localInfo(ctx context.Context) (LocalInfo, error) {
 		Name:                 s.mgr.NodeName(),
 		Role:                 string(s.mgr.Role()),
 		AdvertiseAddr:        s.mgr.AdvertiseAddr(),
+		Version:              s.getAppVersion(),
 		EdgeVersion:          s.mgr.EdgeVersion(),
 		Status:               "online",
 		AppliedPolicyVersion: appliedVer,

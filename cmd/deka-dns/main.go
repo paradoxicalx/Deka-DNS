@@ -36,6 +36,7 @@ import (
 	"github.com/deka-dns/deka-dns/internal/syncer"
 	"github.com/deka-dns/deka-dns/internal/telemetry"
 	"github.com/deka-dns/deka-dns/internal/unbound"
+	"github.com/deka-dns/deka-dns/internal/updater"
 	"gopkg.in/yaml.v3"
 )
 
@@ -529,6 +530,23 @@ func startNode(ctx context.Context, cfg config.Config) (*runningNode, error) {
 	if err != nil {
 		return nil, fmt.Errorf("init API server: %w", err)
 	}
+	srv.SetAppVersion(Version)
+	srv.SetDataDir(cfg.DataDir)
+	srv.SetUpdater(updater.NewService(updater.Config{
+		CurrentVersion: Version,
+		Repo:           cfg.UpdateRepo,
+		Token:          cfg.UpdateToken,
+		DataDir:        cfg.DataDir,
+		InstallDir:     cfg.UpdateInstallDir,
+		CheckTTL:       cfg.UpdateCheckInterval,
+		Enabled:        true,
+		OnSelfRestart: func() {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		},
+	}))
+	srv.SetPowerController(api.NewSystemdPowerController(func() {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+	}))
 
 	edgeClient := edge.NewClient(cfg.EdgeSocketPath, cfg.PeerTimeout)
 	komdigiSyncer := rpz.NewSyncer(cfg.DataDir, nodeID, st)
@@ -803,6 +821,22 @@ func applyConfigDefaults(cfg config.Config) config.Config {
 	}
 	if strings.TrimSpace(cfg.ProvisionArtifactsDir) == "" {
 		cfg.ProvisionArtifactsDir = def.ProvisionArtifactsDir
+	}
+	if strings.TrimSpace(cfg.UpdateRepo) == "" {
+		if envRepo := strings.TrimSpace(os.Getenv("DEKA_GH_REPO")); envRepo != "" {
+			cfg.UpdateRepo = envRepo
+		} else {
+			cfg.UpdateRepo = def.UpdateRepo
+		}
+	}
+	if strings.TrimSpace(cfg.UpdateToken) == "" {
+		cfg.UpdateToken = strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+	}
+	if strings.TrimSpace(cfg.UpdateInstallDir) == "" {
+		cfg.UpdateInstallDir = def.UpdateInstallDir
+	}
+	if cfg.UpdateCheckInterval <= 0 {
+		cfg.UpdateCheckInterval = def.UpdateCheckInterval
 	}
 	return cfg
 }

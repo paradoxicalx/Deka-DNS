@@ -47,6 +47,11 @@ type Config struct {
 	AlertEvalInterval       time.Duration `yaml:"alert_eval_interval"`
 	WebhookAllowPrivate     bool          `yaml:"webhook_allow_private"`
 	ProvisionArtifactsDir   string        `yaml:"provision_artifacts_dir"`
+
+	UpdateRepo          string        `yaml:"update_repo"`
+	UpdateToken         string        `yaml:"update_token"`
+	UpdateInstallDir    string        `yaml:"update_install_dir"`
+	UpdateCheckInterval time.Duration `yaml:"update_check_interval"`
 }
 
 // Default returns a Config populated with safe default values.
@@ -73,6 +78,9 @@ func Default() Config {
 		AlertEvalInterval:       10 * time.Second,
 		WebhookAllowPrivate:     false,
 		ProvisionArtifactsDir:   "/var/lib/deka-dns/artifacts",
+		UpdateRepo:              "paradoxicalx/Deka-DNS",
+		UpdateInstallDir:        "/usr/local/bin",
+		UpdateCheckInterval:     15 * time.Minute,
 	}
 }
 
@@ -135,6 +143,9 @@ func (c Config) Validate() error {
 	}
 	if c.AlertEvalInterval < 0 || (mode != "" && c.AlertEvalInterval == 0) {
 		return errors.New("alert_eval_interval must be > 0")
+	}
+	if c.UpdateCheckInterval < 0 {
+		return errors.New("update_check_interval must be >= 0")
 	}
 	return nil
 }

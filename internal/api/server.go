@@ -25,6 +25,7 @@ import (
 	"github.com/deka-dns/deka-dns/internal/pki"
 	"github.com/deka-dns/deka-dns/internal/provisioner"
 	"github.com/deka-dns/deka-dns/internal/store"
+	"github.com/deka-dns/deka-dns/internal/updater"
 	"github.com/deka-dns/deka-dns/web"
 )
 
@@ -66,6 +67,18 @@ type Server struct {
 	dnsSvc       atomic.Pointer[DNSServices]
 	telemetrySvc atomic.Pointer[TelemetryServices]
 	provJM       atomic.Pointer[provisioner.JobManager]
+
+	appVersion         string
+	dataDir            string
+	updaterSvc         atomic.Pointer[updater.Service]
+	clusterUpdMu       sync.Mutex
+	clusterUpdJob      *ClusterUpdateJob
+	updatePollInterval time.Duration
+	updateNodeTimeout  time.Duration
+
+	powerMu         sync.RWMutex
+	powerCtrl       NodePowerController
+	powerAsyncDelay time.Duration
 }
 
 // NewServer constructs an API Server wired with authentication, RBAC, mTLS proxy,
@@ -118,7 +131,10 @@ func NewServer(
 		userLimiter: newLoginLimiter(loginLimiterConfig{
 			Window: loginUserWindow, MaxFailures: loginUserMaxFailures, Block: loginUserBlock,
 		}),
-		loginSlots: make(chan struct{}, loginHashSlots),
+		loginSlots:         make(chan struct{}, loginHashSlots),
+		updatePollInterval: 2 * time.Second,
+		updateNodeTimeout:  180 * time.Second,
+		powerAsyncDelay:    500 * time.Millisecond,
 	}
 
 	// A session secret adopted through gossip (or rotated locally) takes effect immediately.
@@ -141,6 +157,10 @@ func (s *Server) registerRoutes() {
 	// Node-local endpoints (reached directly or via /api/v1/nodes/{nodeId}/{rest...}).
 	s.localMux.Handle("GET /api/v1/local/info", requireViewer(http.HandlerFunc(s.handleLocalInfo)))
 	s.localMux.Handle("PATCH /api/v1/local/config", requireAdmin(http.HandlerFunc(s.handleLocalUpdateConfig)))
+	s.localMux.Handle("GET /api/v1/local/update/status", requireViewer(http.HandlerFunc(s.handleLocalUpdateStatus)))
+	s.localMux.Handle("POST /api/v1/local/update/apply", requireAdmin(http.HandlerFunc(s.handleLocalUpdateApply)))
+	s.localMux.Handle("POST /api/v1/local/service/restart", requireAdmin(http.HandlerFunc(s.handleLocalServiceRestart)))
+	s.localMux.Handle("POST /api/v1/local/host/reboot", requireAdmin(http.HandlerFunc(s.handleLocalHostReboot)))
 	s.localMux.Handle("GET /api/v1/local/health", requireViewer(http.HandlerFunc(s.handleLocalHealth)))
 	s.localMux.Handle("GET /api/v1/local/ws/ping", requireViewer(http.HandlerFunc(s.handleLocalWSPing)))
 	s.localMux.Handle("GET /api/v1/local/edge/stats", requireViewer(http.HandlerFunc(s.handleLocalEdgeStats)))
@@ -220,6 +240,9 @@ func (s *Server) registerRoutes() {
 	authedMux.Handle("PATCH /api/v1/cluster/users/{id}", requireAdmin(http.HandlerFunc(s.handlePatchUser)))
 	authedMux.Handle("DELETE /api/v1/cluster/users/{id}", requireAdmin(http.HandlerFunc(s.handleDeleteUser)))
 	authedMux.Handle("DELETE /api/v1/cluster/peers/{nodeId}", requireAdmin(http.HandlerFunc(s.handleDeletePeer)))
+
+	authedMux.Handle("GET /api/v1/cluster/updates/status", requireViewer(http.HandlerFunc(s.handleClusterUpdatesStatus)))
+	authedMux.Handle("POST /api/v1/cluster/updates/apply", requireAdmin(http.HandlerFunc(s.handleClusterUpdatesApply)))
 
 	authedMux.Handle("/api/v1/nodes/{nodeId}/{rest...}", requireViewer(http.HandlerFunc(s.handleNodeProxy)))
 	authedMux.Handle("/api/v1/nodes/{nodeId}", requireViewer(http.HandlerFunc(s.handleNodeProxy)))

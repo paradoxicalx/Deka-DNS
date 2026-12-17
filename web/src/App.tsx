@@ -12,6 +12,7 @@ import {
 import type {
   AuthMeResponse,
   ClusterOverview,
+  ClusterUpdateStatusResponse,
   Peer,
 } from './lib/types';
 import { Shell, type Theme } from './components/Shell';
@@ -27,6 +28,7 @@ import { BlockPageEditor } from './pages/BlockPageEditor';
 import { ProvisionNode } from './pages/ProvisionNode';
 import { UsersAudit } from './pages/UsersAudit';
 import { AlertsWebhooks } from './pages/AlertsWebhooks';
+import { SystemUpdates } from './pages/SystemUpdates';
 
 function getInitialTheme(): Theme {
   try {
@@ -66,6 +68,7 @@ export function App() {
   const [peers, setPeers] = useState<Peer[]>([]);
   const [nodeQpsMap, setNodeQpsMap] = useState<Record<string, number>>({});
   const [firingAlertsCount, setFiringAlertsCount] = useState(0);
+  const [updateStatus, setUpdateStatus] = useState<ClusterUpdateStatusResponse | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
@@ -175,14 +178,34 @@ export function App() {
     }
   }, []);
 
+  const refreshUpdateStatus = useCallback(async (force = false): Promise<ClusterUpdateStatusResponse | null> => {
+    try {
+      const res = await api.clusterUpdateStatus(force);
+      setUpdateStatus(res);
+      return res;
+    } catch (err) {
+      if (force) {
+        throw err;
+      }
+      return null;
+    }
+  }, []);
+
   useEffect(() => {
     if (authPhase !== 'ready') return;
     void refreshClusterState();
+    void refreshUpdateStatus(false);
     const timer = window.setInterval(() => {
       void refreshClusterState();
     }, 15000);
-    return () => window.clearInterval(timer);
-  }, [authPhase, refreshClusterState]);
+    const updateTimer = window.setInterval(() => {
+      void refreshUpdateStatus(false);
+    }, 5 * 60 * 1000);
+    return () => {
+      window.clearInterval(timer);
+      window.clearInterval(updateTimer);
+    };
+  }, [authPhase, refreshClusterState, refreshUpdateStatus]);
 
   const handleLogout = async () => {
     try {
@@ -195,6 +218,7 @@ export function App() {
     setPeers([]);
     setNodeQpsMap({});
     setFiringAlertsCount(0);
+    setUpdateStatus(null);
     setRoute('cluster-overview');
     setSelectedNodeId(null);
     setNeedsSetup(false);
@@ -396,6 +420,18 @@ export function App() {
       );
     }
 
+    if (route === 'system-updates') {
+      return (
+        <SystemUpdates
+          lang={lang}
+          user={user}
+          updateStatus={updateStatus}
+          onRefreshUpdateStatus={refreshUpdateStatus}
+          onRefreshCluster={refreshClusterState}
+        />
+      );
+    }
+
     return (
       <ClusterOverviewPage
         lang={lang}
@@ -404,6 +440,8 @@ export function App() {
         overview={overview}
         peers={peers}
         firingAlertsCount={firingAlertsCount}
+        outdatedNodesCount={updateStatus?.outdated_nodes ?? 0}
+        latestVersion={updateStatus?.latest_version}
         onNavigate={handleNavigate}
         onRefreshCluster={refreshClusterState}
       />
@@ -421,11 +459,16 @@ export function App() {
       peers={peers}
       nodeQpsMap={nodeQpsMap}
       firingAlertsCount={firingAlertsCount}
+      outdatedNodesCount={updateStatus?.outdated_nodes ?? 0}
+      latestVersion={updateStatus?.latest_version}
       refreshing={refreshing}
       onNavigate={handleNavigate}
       onLangChange={handleLangChange}
       onThemeToggle={handleThemeToggle}
-      onRefresh={() => void refreshClusterState()}
+      onRefresh={() => {
+        void refreshClusterState();
+        void refreshUpdateStatus(false);
+      }}
       onLogout={() => void handleLogout()}
     >
       {renderMainContent()}

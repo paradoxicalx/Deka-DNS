@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, CheckCircle2, Play, RefreshCw, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Play, Power, RefreshCw, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang } from '../lib/i18n';
 import type {
@@ -16,6 +16,7 @@ import type {
   NodeRole,
   Peer,
   PolicyDiff,
+  RestartServiceTarget,
   RrlConfig,
   SyncNodeResult,
   UnboundConfig,
@@ -24,6 +25,7 @@ import type {
 import { DigPanel } from '../components/DigPanel';
 import { HelpTip } from '../components/HelpTip';
 import { MetricsChart } from '../components/MetricsChart';
+import { NodeRestartModal, type NodeRestartSuccess } from '../components/NodeRestartModal';
 import type { Theme } from '../components/Shell';
 import { StatusBadge, variantForStatus } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
@@ -137,6 +139,10 @@ export function NodeDetail({
   const [cfgRole, setCfgRole] = useState<NodeRole>('resolver');
   const [cfgAdvertise, setCfgAdvertise] = useState('');
 
+  // Power & restart state
+  const [restartModal, setRestartModal] = useState<{ mode: 'service' | 'vps'; service?: RestartServiceTarget } | null>(null);
+  const [reconnectingMsg, setReconnectingMsg] = useState<string | null>(null);
+
   const coreSeqRef = useRef(0);
   const tabSeqRef = useRef(0);
 
@@ -244,6 +250,8 @@ export function NodeDetail({
     setFeedback(null);
     setExpandedSnapId(null);
     setExpandedPolicyKey(null);
+    setRestartModal(null);
+    setReconnectingMsg(null);
     setUbConfig(DEFAULT_UNBOUND_CONFIG);
     void loadCore();
   }, [loadCore, nodeId]);
@@ -251,6 +259,55 @@ export function NodeDetail({
   useEffect(() => {
     void loadTabData();
   }, [loadTabData]);
+
+  useEffect(() => {
+    if (!reconnectingMsg) return;
+    let cancelled = false;
+    let pollTimer: number | undefined;
+    let sawDown = false;
+
+    const pollOnce = async () => {
+      if (cancelled) return;
+      try {
+        await api.nodeInfo(nodeId);
+        if (cancelled) return;
+        if (sawDown) {
+          setReconnectingMsg(null);
+          setFeedback({ kind: 'ok', text: translate(lang, 'node.powerBackOnline') });
+          await Promise.all([loadCore(), loadTabData(), onRefreshCluster()]);
+        }
+      } catch {
+        sawDown = true;
+      }
+    };
+
+    const startTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      sawDown = true;
+      void pollOnce();
+      pollTimer = window.setInterval(() => {
+        void pollOnce();
+      }, 3000);
+    }, 2500);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(startTimer);
+      if (pollTimer !== undefined) {
+        window.clearInterval(pollTimer);
+      }
+    };
+  }, [lang, loadCore, loadTabData, nodeId, onRefreshCluster, reconnectingMsg]);
+
+  const handleRestartSuccess = async (res: NodeRestartSuccess) => {
+    setRestartModal(null);
+    setFeedback({ kind: 'ok', text: `${translate(lang, 'node.powerTriggeredOk')}: ${res.message}` });
+    if (res.async) {
+      setReconnectingMsg(translate(lang, 'node.powerReconnecting'));
+      return;
+    }
+    await Promise.all([loadCore(), loadTabData(), onRefreshCluster()]);
+  };
 
   const handleSyncNow = async () => {
     if (!canMutate || actionBusy) return;
@@ -672,6 +729,26 @@ export function NodeDetail({
             ) : (
               <StatusBadge variant="neutral">{translate(lang, 'common.viewerReadOnly')}</StatusBadge>
             )}
+            {isAdmin && (
+              <>
+                <Button
+                  variant="secondary"
+                  icon={RotateCcw}
+                  disabled={busy || !isOnline}
+                  onClick={() => setRestartModal({ mode: 'service', service: 'deka-edge' })}
+                >
+                  {translate(lang, 'node.restartService')}
+                </Button>
+                <Button
+                  variant="danger"
+                  icon={Power}
+                  disabled={busy || !isOnline}
+                  onClick={() => setRestartModal({ mode: 'vps' })}
+                >
+                  {translate(lang, 'node.restartVps')}
+                </Button>
+              </>
+            )}
           </>
         }
       />
@@ -679,6 +756,12 @@ export function NodeDetail({
       {(infoError || peerMeta.unreachable) && (
         <Notice tone="danger" title={translate(lang, 'shell.unreachable')}>
           <span className="font-mono-tabular">{infoError || peerMeta.unreachable?.error}</span>
+        </Notice>
+      )}
+
+      {reconnectingMsg && (
+        <Notice tone="warn" title={translate(lang, 'updates.state.restarting')}>
+          {reconnectingMsg}
         </Notice>
       )}
 
@@ -787,6 +870,37 @@ export function NodeDetail({
                 {metrics?.latest?.last_unbound_error && (
                   <div className="font-mono-tabular text-caption" style={{ color: 'var(--danger)' }}>
                     unbound: {metrics.latest.last_unbound_error}
+                  </div>
+                )}
+                {isAdmin && (
+                  <div className="flex flex-wrap gap-2 border-t pt-3" style={{ borderColor: 'var(--divider-soft)' }}>
+                    <Button
+                      size="sm"
+                      variant="quiet"
+                      icon={RotateCcw}
+                      disabled={busy || !isOnline}
+                      onClick={() => setRestartModal({ mode: 'service', service: 'deka-edge' })}
+                    >
+                      deka-edge
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="quiet"
+                      icon={RotateCcw}
+                      disabled={busy || !isOnline}
+                      onClick={() => setRestartModal({ mode: 'service', service: 'unbound' })}
+                    >
+                      unbound
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="quiet"
+                      icon={RotateCcw}
+                      disabled={busy || !isOnline}
+                      onClick={() => setRestartModal({ mode: 'service', service: 'deka-dns' })}
+                    >
+                      deka-dns
+                    </Button>
                   </div>
                 )}
               </div>
@@ -1049,61 +1163,97 @@ export function NodeDetail({
       )}
 
       {tab === 'config' && (
-        <form onSubmit={(e) => void handleSaveNodeConfig(e)}>
+        <div className="space-y-5">
+          <form onSubmit={(e) => void handleSaveNodeConfig(e)}>
+            <Panel
+              title={translate(lang, 'node.configTitle')}
+              description={translate(lang, 'node.configDesc')}
+              actions={
+                isAdmin ? (
+                  <Button type="submit" size="sm" icon={Save} loading={actionBusy === 'node-config'} disabled={busy || !isOnline}>
+                    {actionBusy === 'node-config' ? translate(lang, 'node.configSaving') : translate(lang, 'node.configSave')}
+                  </Button>
+                ) : (
+                  <StatusBadge variant="neutral">{translate(lang, 'node.configAdminOnly')}</StatusBadge>
+                )
+              }
+            >
+              <div className="space-y-5">
+                {!isAdmin && <Notice tone="info">{translate(lang, 'node.configAdminOnly')}</Notice>}
+
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                  <Field label={translate(lang, 'node.configName')} htmlFor="nc-name" lang={lang} help={translate(lang, 'help.nodeName')}>
+                    <TextInput
+                      id="nc-name"
+                      type="text"
+                      disabled={!isAdmin}
+                      value={cfgName}
+                      onChange={(e) => setCfgName(e.target.value)}
+                      placeholder="ns1-jkt"
+                    />
+                  </Field>
+                  <Field label={translate(lang, 'node.configRole')} htmlFor="nc-role" lang={lang} help={translate(lang, 'help.nodeRole')}>
+                    <Select id="nc-role" disabled={!isAdmin} value={cfgRole} onChange={(e) => setCfgRole(e.target.value as NodeRole)}>
+                      <option value="rpz_puller">rpz_puller</option>
+                      <option value="rpz_mirror">rpz_mirror</option>
+                      <option value="resolver">resolver</option>
+                    </Select>
+                  </Field>
+                  <Field label={translate(lang, 'node.configAdvertise')} htmlFor="nc-adv" lang={lang} help={translate(lang, 'help.nodeAdvertise')}>
+                    <TextInput
+                      id="nc-adv"
+                      type="text"
+                      disabled={!isAdmin}
+                      value={cfgAdvertise}
+                      onChange={(e) => setCfgAdvertise(e.target.value)}
+                      placeholder="10.10.0.11:8443"
+                    />
+                  </Field>
+                </div>
+
+                <dl className="m-0 grid grid-cols-1 gap-x-8 border-t pt-4 sm:grid-cols-3" style={{ borderColor: 'var(--divider-soft)' }}>
+                  <KeyValue label={translate(lang, 'node.configNodeId')} value={info?.node_id ?? nodeId} lang={lang} help={translate(lang, 'help.nodeId')} />
+                  <KeyValue label={translate(lang, 'node.configClusterId')} value={info?.cluster_id ?? '-'} lang={lang} help={translate(lang, 'help.nodeClusterId')} />
+                  <KeyValue label={translate(lang, 'node.configEdgeVersion')} value={info?.edge_version || '-'} lang={lang} help={translate(lang, 'help.nodeEdgeVer')} />
+                </dl>
+              </div>
+            </Panel>
+          </form>
+
           <Panel
-            title={translate(lang, 'node.configTitle')}
-            description={translate(lang, 'node.configDesc')}
+            title={translate(lang, 'node.powerTitle')}
+            description={translate(lang, 'node.powerDesc')}
             actions={
-              isAdmin ? (
-                <Button type="submit" size="sm" icon={Save} loading={actionBusy === 'node-config'} disabled={busy || !isOnline}>
-                  {actionBusy === 'node-config' ? translate(lang, 'node.configSaving') : translate(lang, 'node.configSave')}
-                </Button>
-              ) : (
-                <StatusBadge variant="neutral">{translate(lang, 'node.configAdminOnly')}</StatusBadge>
-              )
+              <div className="inline-flex items-center gap-2">
+                <HelpTip lang={lang} text={translate(lang, 'help.powerRestartService')} />
+                <HelpTip lang={lang} text={translate(lang, 'help.powerRestartVps')} />
+              </div>
             }
           >
-            <div className="space-y-5">
-              {!isAdmin && <Notice tone="info">{translate(lang, 'node.configAdminOnly')}</Notice>}
-
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                <Field label={translate(lang, 'node.configName')} htmlFor="nc-name" lang={lang} help={translate(lang, 'help.nodeName')}>
-                  <TextInput
-                    id="nc-name"
-                    type="text"
-                    disabled={!isAdmin}
-                    value={cfgName}
-                    onChange={(e) => setCfgName(e.target.value)}
-                    placeholder="ns1-jkt"
-                  />
-                </Field>
-                <Field label={translate(lang, 'node.configRole')} htmlFor="nc-role" lang={lang} help={translate(lang, 'help.nodeRole')}>
-                  <Select id="nc-role" disabled={!isAdmin} value={cfgRole} onChange={(e) => setCfgRole(e.target.value as NodeRole)}>
-                    <option value="rpz_puller">rpz_puller</option>
-                    <option value="rpz_mirror">rpz_mirror</option>
-                    <option value="resolver">resolver</option>
-                  </Select>
-                </Field>
-                <Field label={translate(lang, 'node.configAdvertise')} htmlFor="nc-adv" lang={lang} help={translate(lang, 'help.nodeAdvertise')}>
-                  <TextInput
-                    id="nc-adv"
-                    type="text"
-                    disabled={!isAdmin}
-                    value={cfgAdvertise}
-                    onChange={(e) => setCfgAdvertise(e.target.value)}
-                    placeholder="10.10.0.11:8443"
-                  />
-                </Field>
+            {!isAdmin ? (
+              <Notice tone="info">{translate(lang, 'node.configAdminOnly')}</Notice>
+            ) : (
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  variant="secondary"
+                  icon={RotateCcw}
+                  disabled={busy || !isOnline}
+                  onClick={() => setRestartModal({ mode: 'service', service: 'deka-edge' })}
+                >
+                  {translate(lang, 'node.restartService')}
+                </Button>
+                <Button
+                  variant="danger"
+                  icon={Power}
+                  disabled={busy || !isOnline}
+                  onClick={() => setRestartModal({ mode: 'vps' })}
+                >
+                  {translate(lang, 'node.restartVps')}
+                </Button>
               </div>
-
-              <dl className="m-0 grid grid-cols-1 gap-x-8 border-t pt-4 sm:grid-cols-3" style={{ borderColor: 'var(--divider-soft)' }}>
-                <KeyValue label={translate(lang, 'node.configNodeId')} value={info?.node_id ?? nodeId} lang={lang} help={translate(lang, 'help.nodeId')} />
-                <KeyValue label={translate(lang, 'node.configClusterId')} value={info?.cluster_id ?? '-'} lang={lang} help={translate(lang, 'help.nodeClusterId')} />
-                <KeyValue label={translate(lang, 'node.configEdgeVersion')} value={info?.edge_version || '-'} lang={lang} help={translate(lang, 'help.nodeEdgeVer')} />
-              </dl>
-            </div>
+            )}
           </Panel>
-        </form>
+        </div>
       )}
 
       {expandedSnap && (
@@ -1120,6 +1270,17 @@ export function NodeDetail({
             {formatJsonPretty(expandedPolicy.payload_json)}
           </pre>
         </Modal>
+      )}
+      {restartModal && (
+        <NodeRestartModal
+          lang={lang}
+          nodeId={nodeId}
+          nodeName={displayName}
+          initialMode={restartModal.mode}
+          initialService={restartModal.service}
+          onClose={() => setRestartModal(null)}
+          onSuccess={(res) => void handleRestartSuccess(res)}
+        />
       )}
     </div>
   );

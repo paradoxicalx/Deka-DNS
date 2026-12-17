@@ -57,6 +57,7 @@ export interface LocalInfo {
   name: string;
   role: NodeRole | string;
   advertise_addr: string;
+  version?: string;
   edge_version: string;
   status: PeerStatus | string;
   applied_policy_version: number;
@@ -819,4 +820,139 @@ export interface UpdateNodeConfigRequest {
   name?: string;
   role?: NodeRole | string;
   advertise_addr?: string;
+}
+
+export interface ReleaseInfo {
+  tag_name: string;
+  name: string;
+  body: string;
+  html_url: string;
+  published_at: string;
+}
+
+export type UpdateJobState =
+  | 'idle'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'restarting'
+  | 'completed'
+  | 'failed';
+
+export interface UpdateJob {
+  id: string;
+  target_version: string;
+  component: string;
+  state: UpdateJobState | string;
+  message: string;
+  changed?: string[];
+  logs?: string[];
+  error?: string;
+  started_at: number;
+  finished_at?: number;
+  started_by?: string;
+}
+
+export interface LocalUpdateStatus {
+  node_id: string;
+  node_name: string;
+  current_version: string;
+  arch: string;
+  repo: string;
+  enabled: boolean;
+  can_self_update: boolean;
+  self_update_reason?: string;
+  latest_version?: string;
+  update_available: boolean;
+  release?: ReleaseInfo;
+  checked_at?: number;
+  check_error?: string;
+  job?: UpdateJob;
+}
+
+export interface ClusterUpdateNodeStatus {
+  node_id: string;
+  name: string;
+  role: string;
+  advertise_addr: string;
+  is_self: boolean;
+  status: 'online' | 'offline' | string;
+  current_version?: string;
+  arch?: string;
+  can_self_update: boolean;
+  self_update_reason?: string;
+  update_available: boolean;
+  job?: UpdateJob;
+  error?: string;
+}
+
+export interface ClusterUpdateNodeStep {
+  node_id: string;
+  name: string;
+  advertise_addr: string;
+  is_self: boolean;
+  from_version: string;
+  to_version: string;
+  state:
+    | 'queued'
+    | 'updating'
+    | 'restarting'
+    | 'waiting_reconnect'
+    | 'completed'
+    | 'skipped'
+    | 'failed'
+    | string;
+  message?: string;
+  error?: string;
+  started_at?: number;
+  finished_at?: number;
+}
+
+export interface ClusterUpdateJob {
+  id: string;
+  target_version: string;
+  component: string;
+  state: 'idle' | 'running' | 'completed' | 'completed_with_errors' | 'failed' | string;
+  started_by?: string;
+  started_at: number;
+  finished_at?: number;
+  nodes: ClusterUpdateNodeStep[];
+}
+
+export interface ClusterUpdateStatusResponse {
+  cluster_id: string;
+  repo: string;
+  latest_version?: string;
+  release?: ReleaseInfo;
+  checked_at?: number;
+  check_error?: string;
+  total_nodes: number;
+  online_nodes: number;
+  outdated_nodes: number;
+  nodes: ClusterUpdateNodeStatus[];
+  cluster_job?: ClusterUpdateJob;
+}
+
+export interface TriggerUpdateRequest {
+  target_version?: string;
+  component?: 'all' | 'deka-dns' | 'deka-edge';
+  node_ids?: string[];
+}
+
+export type RestartServiceTarget = 'deka-dns' | 'deka-edge' | 'unbound' | 'all';
+
+export interface ServiceRestartResponse {
+  ok: boolean;
+  node_id: string;
+  service: RestartServiceTarget | string;
+  restarted: string[];
+  async: boolean;
+  message: string;
+}
+
+export interface HostRebootResponse {
+  ok: boolean;
+  node_id: string;
+  async: boolean;
+  message: string;
 }

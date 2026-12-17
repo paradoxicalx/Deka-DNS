@@ -1169,7 +1169,7 @@ func (s *Server) callPeerJSONWithLimit(
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return &peerHTTPError{
 			Status: resp.StatusCode,

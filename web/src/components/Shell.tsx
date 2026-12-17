@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import {
   Activity,
+  ArrowUpCircle,
   Bell,
   Globe,
   HardDriveUpload,
@@ -47,6 +48,7 @@ const CLUSTER_NAV_ITEMS: NavItem[] = [
   { id: 'provision-node', labelKey: 'nav.provisionNode', icon: HardDriveUpload },
   { id: 'users-audit', labelKey: 'nav.usersAudit', icon: Users },
   { id: 'alert-rules', labelKey: 'nav.alertRules', icon: Bell },
+  { id: 'system-updates', labelKey: 'nav.systemUpdates', icon: ArrowUpCircle },
 ];
 
 export interface SidebarNodeItem {
@@ -123,6 +125,8 @@ interface ShellProps {
   peers: Peer[];
   nodeQpsMap: Record<string, number>;
   firingAlertsCount: number;
+  outdatedNodesCount?: number;
+  latestVersion?: string;
   refreshing?: boolean;
   onNavigate: (route: RouteId, nodeId?: string) => void;
   onLangChange: (lang: Lang) => void;
@@ -147,6 +151,8 @@ export function Shell({
   peers,
   nodeQpsMap,
   firingAlertsCount,
+  outdatedNodesCount = 0,
+  latestVersion,
   refreshing = false,
   onNavigate,
   onLangChange,
@@ -231,6 +237,14 @@ export function Shell({
                     style={{ backgroundColor: 'var(--danger)', color: '#ffffff' }}
                   >
                     {firingAlertsCount}
+                  </span>
+                )}
+                {item.id === 'system-updates' && outdatedNodesCount > 0 && (
+                  <span
+                    className="rounded-full px-1.5 py-0.5 text-micro font-semibold leading-none tabular-nums"
+                    style={{ backgroundColor: 'var(--warn)', color: '#ffffff' }}
+                  >
+                    {outdatedNodesCount}
                   </span>
                 )}
               </button>
@@ -428,6 +442,11 @@ export function Shell({
                   {onlineCount}/{totalCount} {translate(lang, 'shell.online')}
                 </StatusBadge>
               </span>
+              {outdatedNodesCount > 0 && (
+                <Button size="sm" variant="secondary" icon={ArrowUpCircle} onClick={() => handleNavClick('system-updates')}>
+                  {latestVersion ? `Update ${latestVersion}` : translate(lang, 'shell.updateAvailable')}
+                </Button>
+              )}
               {pendingSyncCount > 0 ? (
                 <Button size="sm" onClick={() => handleNavClick('cluster-overview')}>
                   {pendingSyncCount} {translate(lang, 'shell.pendingSync')}

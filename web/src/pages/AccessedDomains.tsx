@@ -15,6 +15,7 @@ import type {
   TelemetrySummary,
   UnreachablePeer,
 } from '../lib/types';
+import { DonutChart, HeatmapChart, HorizontalBarChart } from '../components/AnalyticsCharts';
 import { DomainDrilldown } from '../components/DomainDrilldown';
 import { HelpTip } from '../components/HelpTip';
 import { MetricsChart } from '../components/MetricsChart';
@@ -752,6 +753,158 @@ export function AccessedDomains({
     ];
   }, [lang, summary, theme]);
 
+  const latencyBlockSeries = useMemo(() => {
+    if (!summary || summary.hourly_series.length === 0) return [];
+    return [
+      {
+        name: `${translate(lang, 'explorer.colLatency')} (ms)`,
+        color: theme === 'dark' ? '#2997ff' : '#0066cc',
+        area: true,
+        yAxisIndex: 0,
+        data: summary.hourly_series.map((p) => [
+          p.hour_ts,
+          p.total_count > 0 ? p.latency_sum_us / p.total_count / 1000 : 0,
+        ] as [number, number]),
+      },
+      {
+        name: 'Block %',
+        color: '#c92a2a',
+        yAxisIndex: 1,
+        data: summary.hourly_series.map((p) => [
+          p.hour_ts,
+          p.total_count > 0 ? (p.blocked_count / p.total_count) * 100 : 0,
+        ] as [number, number]),
+      },
+    ];
+  }, [lang, summary, theme]);
+
+  const { rcodeSlices, qtypeSlices } = useMemo(() => {
+    if (!summary || summary.qtype_breakdown.length === 0) {
+      return { rcodeSlices: [], qtypeSlices: [] };
+    }
+    const rcodeMap = new Map<string, number>();
+    const qtypeMap = new Map<string, number>();
+    for (const row of summary.qtype_breakdown) {
+      const rcode = (row.rcode || 'OTHER').toUpperCase();
+      const qtype = (row.qtype || 'OTHER').toUpperCase();
+      rcodeMap.set(rcode, (rcodeMap.get(rcode) ?? 0) + row.total_count);
+      qtypeMap.set(qtype, (qtypeMap.get(qtype) ?? 0) + row.total_count);
+    }
+    const rcodeColor = (rc: string) => {
+      switch (rc) {
+        case 'NOERROR':
+          return '#1b7f4b';
+        case 'NXDOMAIN':
+          return '#a66200';
+        case 'REFUSED':
+          return '#e8590c';
+        case 'SERVFAIL':
+          return '#c92a2a';
+        default:
+          return '#64748b';
+      }
+    };
+    const rcodeSlicesOut = Array.from(rcodeMap.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([name, value]) => ({ name, value, color: rcodeColor(name) }));
+
+    const qPalette = ['#0066cc', '#1b7f4b', '#7950f2', '#0ca678', '#a66200', '#e8590c', '#c92a2a', '#64748b'];
+    const sortedQ = Array.from(qtypeMap.entries()).sort((a, b) => b[1] - a[1]);
+    const headQ = sortedQ.slice(0, 7);
+    const tailSum = sortedQ.slice(7).reduce((sum, [, val]) => sum + val, 0);
+    if (tailSum > 0) headQ.push(['OTHER', tailSum]);
+    const qtypeSlicesOut = headQ.map(([name, value], idx) => ({
+      name,
+      value,
+      color: qPalette[idx % qPalette.length],
+    }));
+
+    return { rcodeSlices: rcodeSlicesOut, qtypeSlices: qtypeSlicesOut };
+  }, [summary]);
+
+  const topClientBar = useMemo(() => {
+    const items = (summary?.top_clients ?? []).slice(0, 10);
+    return {
+      categories: items.map((c) => c.client_ip),
+      series: [
+        {
+          name: 'Allowed',
+          color: '#1b7f4b',
+          stack: 'total',
+          data: items.map((c) => Math.max(0, c.total_count - c.blocked_count - c.error_count)),
+        },
+        {
+          name: translate(lang, 'explorer.colBlocked'),
+          color: '#c92a2a',
+          stack: 'total',
+          data: items.map((c) => c.blocked_count),
+        },
+        {
+          name: translate(lang, 'explorer.colErrors'),
+          color: '#a66200',
+          stack: 'total',
+          data: items.map((c) => c.error_count),
+        },
+      ],
+    };
+  }, [lang, summary]);
+
+  const topSubnetBar = useMemo(() => {
+    const items = (summary?.top_subnets ?? []).slice(0, 10);
+    return {
+      categories: items.map((s) => s.subnet_group || '(none)'),
+      series: [
+        {
+          name: 'Allowed',
+          color: '#0066cc',
+          stack: 'total',
+          data: items.map((s) => Math.max(0, s.total_count - s.blocked_count - s.error_count)),
+        },
+        {
+          name: translate(lang, 'explorer.colBlocked'),
+          color: '#c92a2a',
+          stack: 'total',
+          data: items.map((s) => s.blocked_count),
+        },
+        {
+          name: translate(lang, 'explorer.colErrors'),
+          color: '#a66200',
+          stack: 'total',
+          data: items.map((s) => s.error_count),
+        },
+      ],
+    };
+  }, [lang, summary]);
+
+  const heatmapMatrix = useMemo(() => {
+    const dayLabels = [
+      translate(lang, 'explorer.dayMon'),
+      translate(lang, 'explorer.dayTue'),
+      translate(lang, 'explorer.dayWed'),
+      translate(lang, 'explorer.dayThu'),
+      translate(lang, 'explorer.dayFri'),
+      translate(lang, 'explorer.daySat'),
+      translate(lang, 'explorer.daySun'),
+    ];
+    if (!summary || summary.hourly_series.length === 0) {
+      return { dayLabels, cells: [] as Array<[number, number, number]> };
+    }
+    const grid = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
+    for (const p of summary.hourly_series) {
+      const dt = new Date(p.hour_ts * 1000);
+      const monDay = (dt.getDay() + 6) % 7; // 0 = Mon .. 6 = Sun
+      const hr = dt.getHours();
+      grid[monDay][hr] += p.total_count;
+    }
+    const cells: Array<[number, number, number]> = [];
+    for (let d = 0; d < 7; d++) {
+      for (let h = 0; h < 24; h++) {
+        cells.push([h, d, grid[d][h]]);
+      }
+    }
+    return { dayLabels, cells };
+  }, [lang, summary]);
+
   const wsBadgeVariant: BadgeVariant =
     wsStatus === 'open'
       ? wsPaused
@@ -1090,13 +1243,83 @@ export function AccessedDomains({
             ]}
           />
 
-          <MetricsChart
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            <MetricsChart
+              lang={lang}
+              theme={theme}
+              title={translate(lang, 'explorer.chartTitle')}
+              series={(summary.hourly_series.length ?? 0) < 2 ? [] : hourlyChartSeries}
+              emptyText={translate(lang, 'explorer.chartNeedsMore')}
+              height={210}
+              loading={loading}
+            />
+            <MetricsChart
+              lang={lang}
+              theme={theme}
+              title={translate(lang, 'explorer.chartLatencyBlock')}
+              helpTip={translate(lang, 'explorer.chartLatencyBlockHelp')}
+              series={(summary.hourly_series.length ?? 0) < 2 ? [] : latencyBlockSeries}
+              yAxes={[{ min: 0, unit: 'ms' }, { min: 0, max: 100, unit: '%' }]}
+              emptyText={translate(lang, 'explorer.chartNeedsMore')}
+              height={210}
+              loading={loading}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            <DonutChart
+              lang={lang}
+              theme={theme}
+              title={translate(lang, 'explorer.chartRcode')}
+              helpTip={translate(lang, 'explorer.chartRcodeHelp')}
+              slices={rcodeSlices}
+              centerLabel="RCODE"
+              height={230}
+              loading={loading}
+            />
+            <DonutChart
+              lang={lang}
+              theme={theme}
+              title={translate(lang, 'explorer.chartQtype')}
+              helpTip={translate(lang, 'explorer.chartQtypeHelp')}
+              slices={qtypeSlices}
+              centerLabel="QType"
+              height={230}
+              loading={loading}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            <HorizontalBarChart
+              lang={lang}
+              theme={theme}
+              title={translate(lang, 'explorer.chartTopClients')}
+              helpTip={translate(lang, 'explorer.chartTopClientsHelp')}
+              categories={topClientBar.categories}
+              series={topClientBar.series}
+              height={280}
+              loading={loading}
+            />
+            <HorizontalBarChart
+              lang={lang}
+              theme={theme}
+              title={translate(lang, 'explorer.chartTopSubnets')}
+              helpTip={translate(lang, 'explorer.chartTopSubnetsHelp')}
+              categories={topSubnetBar.categories}
+              series={topSubnetBar.series}
+              height={280}
+              loading={loading}
+            />
+          </div>
+
+          <HeatmapChart
             lang={lang}
             theme={theme}
-            title={translate(lang, 'explorer.chartTitle')}
-            series={(summary.hourly_series.length ?? 0) < 2 ? [] : hourlyChartSeries}
-            emptyText={translate(lang, 'explorer.chartNeedsMore')}
-            height={200}
+            title={translate(lang, 'explorer.chartHeatmap')}
+            helpTip={translate(lang, 'explorer.chartHeatmapHelp')}
+            dayLabels={heatmapMatrix.dayLabels}
+            cells={heatmapMatrix.cells}
+            height={235}
             loading={loading}
           />
 

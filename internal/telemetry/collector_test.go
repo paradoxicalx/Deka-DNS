@@ -823,3 +823,82 @@ func TestCollectorIdleTicksDoNotDiluteHitRatios(t *testing.T) {
 	assertApprox(t, "L1HitRatio", rollups[0].L1HitRatio, 0.90, 1e-6)
 	assertApprox(t, "UnboundHitRatio", rollups[0].UnboundHitRatio, 0.70, 1e-6)
 }
+
+func TestCollectorLatencyPercentilesAndIncidents(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	edgeMock := &mockEdgeStatsProvider{}
+	unboundMock := &mockUnboundStatsProvider{}
+	hostMock := &mockHostStatsReader{
+		metrics: HostMetrics{CPUPct: 15, MemUsedMB: 512, MemTotalMB: 2048, DiskUsedPct: 30},
+	}
+	c := NewCollector(t.TempDir(), st, edgeMock, unboundMock, hostMock, 5*time.Second)
+
+	t0 := time.Unix(1700002800, 0)
+	// Tick 1: baseline with 100 histogram queries in [0..10ms] and median fallback disabled.
+	edgeMock.Set(edge.StatsResponse{
+		Counters: edge.EdgeCounters{
+			TotalQueries: 100,
+			RrlDrops:     5,
+			RrlSlips:     2,
+			RefusedCount: 10,
+		},
+	}, nil)
+	unboundMock.Set(map[string]string{
+		"total.num.queries":                        "100",
+		"total.num.cachehits":                      "50",
+		"histogram.000000.000000.to.000000.010000": "80",
+		"histogram.000000.010000.to.000000.100000": "20",
+	}, nil)
+
+	m1, err := c.CollectOnce(ctx, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !(m1.P50LatencyMs > 0 && m1.P50LatencyMs <= m1.P95LatencyMs && m1.P95LatencyMs <= m1.P99LatencyMs) {
+		t.Fatalf("expected monotonic P50<=P95<=P99, got p50=%v p95=%v p99=%v", m1.P50LatencyMs, m1.P95LatencyMs, m1.P99LatencyMs)
+	}
+
+	// Tick 2 (+5s): delta histogram puts tail spike into [100ms..200ms] while cumulative counts grow,
+	// and edge reports RrlSlips +4, RefusedCount +15.
+	edgeMock.Set(edge.StatsResponse{
+		Counters: edge.EdgeCounters{
+			TotalQueries: 300,
+			RrlDrops:     9,
+			RrlSlips:     6,
+			RefusedCount: 25,
+		},
+	}, nil)
+	unboundMock.Set(map[string]string{
+		"total.num.queries":                        "200",
+		"total.num.cachehits":                      "100",
+		"histogram.000000.000000.to.000000.010000": "130", // +50
+		"histogram.000000.010000.to.000000.100000": "60",  // +40
+		"histogram.000000.100000.to.000000.200000": "10",  // +10 => delta 100 queries, p95/p99 inside 100..200ms!
+	}, nil)
+
+	m2, err := c.CollectOnce(ctx, t0.Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m2.RRLDrops != 4 || m2.RRLSlips != 4 || m2.RefusedCount != 15 {
+		t.Fatalf("unexpected incident deltas: %+v", m2)
+	}
+	if m2.P95LatencyMs < 100.0 || m2.P99LatencyMs < m2.P95LatencyMs || m2.P99LatencyMs > 200.0 {
+		t.Fatalf("expected delta histogram P95/P99 in [100,200]ms, got p50=%v p95=%v p99=%v", m2.P50LatencyMs, m2.P95LatencyMs, m2.P99LatencyMs)
+	}
+
+	// Verify 5m rollup keeps P50 avg, P95 max, P99 max, and sums RRLSlips & RefusedCount.
+	rollups, err := st.ListNodeMetrics5m(ctx, t0.Unix(), t0.Unix(), 10)
+	if err != nil || len(rollups) != 1 {
+		t.Fatalf("ListNodeMetrics5m = (%v, %v)", rollups, err)
+	}
+	b := rollups[0]
+	if b.RRLSlips != 4 || b.RefusedCount != 15 {
+		t.Fatalf("expected rolled-up RRLSlips=4 RefusedCount=15, got %+v", b)
+	}
+	assertApprox(t, "rollup.P50LatencyMs", b.P50LatencyMs, (m1.P50LatencyMs+m2.P50LatencyMs)/2.0, 1e-6)
+	assertApprox(t, "rollup.P95LatencyMs", b.P95LatencyMs, math.Max(m1.P95LatencyMs, m2.P95LatencyMs), 1e-6)
+	assertApprox(t, "rollup.P99LatencyMs", b.P99LatencyMs, math.Max(m1.P99LatencyMs, m2.P99LatencyMs), 1e-6)
+}

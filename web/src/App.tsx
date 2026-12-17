@@ -354,6 +354,7 @@ export function App() {
       return (
         <ClientSubnets
           lang={lang}
+          theme={theme}
           user={user}
           overview={overview}
           peers={peers}
@@ -463,6 +464,11 @@ export function App() {
     );
   };
 
+  const appVersion =
+    updateStatus?.nodes.find((n) => n.is_self)?.current_version ||
+    overview?.nodes.find((n) => n.version)?.version ||
+    undefined;
+
   return (
     <Shell
       user={user}
@@ -476,6 +482,7 @@ export function App() {
       firingAlertsCount={firingAlertsCount}
       outdatedNodesCount={updateStatus?.outdated_nodes ?? 0}
       latestVersion={updateStatus?.latest_version}
+      appVersion={appVersion}
       refreshing={refreshing}
       onNavigate={handleNavigate}
       onLangChange={handleLangChange}

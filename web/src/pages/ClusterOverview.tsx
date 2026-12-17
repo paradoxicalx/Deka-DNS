@@ -16,6 +16,7 @@ import type {
 } from '../lib/types';
 import { DigPanel } from '../components/DigPanel';
 import { HelpTip } from '../components/HelpTip';
+import { GroupedBarChart } from '../components/AnalyticsCharts';
 import { MetricsChart } from '../components/MetricsChart';
 import { NodeRestartModal, type NodeRestartSuccess } from '../components/NodeRestartModal';
 import type { Theme } from '../components/Shell';
@@ -187,34 +188,88 @@ export function ClusterOverview({
     };
   }, [edgeStatsByNode, metricsByNode, overview]);
 
-  const { qpsLatencySeries, cacheHitSeries } = useMemo(() => {
+  const { qpsLatencySeries, cacheHitSeries, incidentSeries } = useMemo(() => {
     const bucketMap = new Map<
       number,
-      { qps: number; latSum: number; l1Sum: number; ubSum: number; nodeCount: number }
+      {
+        qps: number;
+        latSum: number;
+        l1Sum: number;
+        ubSum: number;
+        blocked: number;
+        refused: number;
+        rrlDrops: number;
+        rrlSlips: number;
+        servfail: number;
+        nodeCount: number;
+      }
     >();
 
     for (const m of Object.values(metricsByNode)) {
       const nodeBuckets = new Map<
         number,
-        { qpsSum: number; latSum: number; l1Sum: number; ubSum: number; count: number }
+        {
+          qpsSum: number;
+          latSum: number;
+          l1Sum: number;
+          ubSum: number;
+          blocked: number;
+          refused: number;
+          rrlDrops: number;
+          rrlSlips: number;
+          servfail: number;
+          count: number;
+        }
       >();
       for (const pt of m.raw) {
         const bucket = Math.floor(pt.ts / 5) * 5;
-        const cur = nodeBuckets.get(bucket) ?? { qpsSum: 0, latSum: 0, l1Sum: 0, ubSum: 0, count: 0 };
+        const cur = nodeBuckets.get(bucket) ?? {
+          qpsSum: 0,
+          latSum: 0,
+          l1Sum: 0,
+          ubSum: 0,
+          blocked: 0,
+          refused: 0,
+          rrlDrops: 0,
+          rrlSlips: 0,
+          servfail: 0,
+          count: 0,
+        };
         cur.qpsSum += pt.qps;
         cur.latSum += pt.avg_latency_ms;
         cur.l1Sum += pt.l1_hit_ratio * 100;
         cur.ubSum += pt.unbound_hit_ratio * 100;
+        cur.blocked += pt.blocked_count;
+        cur.refused += pt.refused_count ?? 0;
+        cur.rrlDrops += pt.rrl_drops;
+        cur.rrlSlips += pt.rrl_slips ?? 0;
+        cur.servfail += pt.servfail_count;
         cur.count += 1;
         nodeBuckets.set(bucket, cur);
       }
 
       for (const [bucket, nb] of nodeBuckets.entries()) {
-        const cur = bucketMap.get(bucket) ?? { qps: 0, latSum: 0, l1Sum: 0, ubSum: 0, nodeCount: 0 };
+        const cur = bucketMap.get(bucket) ?? {
+          qps: 0,
+          latSum: 0,
+          l1Sum: 0,
+          ubSum: 0,
+          blocked: 0,
+          refused: 0,
+          rrlDrops: 0,
+          rrlSlips: 0,
+          servfail: 0,
+          nodeCount: 0,
+        };
         cur.qps += nb.qpsSum / nb.count;
         cur.latSum += nb.latSum / nb.count;
         cur.l1Sum += nb.l1Sum / nb.count;
         cur.ubSum += nb.ubSum / nb.count;
+        cur.blocked += nb.blocked / nb.count;
+        cur.refused += nb.refused / nb.count;
+        cur.rrlDrops += nb.rrlDrops / nb.count;
+        cur.rrlSlips += nb.rrlSlips / nb.count;
+        cur.servfail += nb.servfail / nb.count;
         cur.nodeCount += 1;
         bucketMap.set(bucket, cur);
       }
@@ -257,8 +312,69 @@ export function ClusterOverview({
                 data: sorted.map(([ts, v]) => [ts, v.nodeCount > 0 ? v.ubSum / v.nodeCount : 0] as [number, number]),
               },
             ],
+      incidentSeries:
+        sorted.length === 0
+          ? []
+          : [
+              {
+                name: 'Blocked',
+                color: '#c92a2a',
+                area: true,
+                data: sorted.map(([ts, v]) => [ts, v.blocked] as [number, number]),
+              },
+              {
+                name: 'Refused',
+                color: '#e8590c',
+                data: sorted.map(([ts, v]) => [ts, v.refused] as [number, number]),
+              },
+              {
+                name: 'RRL Drop',
+                color: '#7950f2',
+                data: sorted.map(([ts, v]) => [ts, v.rrlDrops] as [number, number]),
+              },
+              {
+                name: 'RRL Slip',
+                color: '#ae3ec9',
+                dashed: true,
+                data: sorted.map(([ts, v]) => [ts, v.rrlSlips] as [number, number]),
+              },
+              {
+                name: 'SERVFAIL',
+                color: '#a66200',
+                data: sorted.map(([ts, v]) => [ts, v.servfail] as [number, number]),
+              },
+            ],
     };
   }, [metricsByNode]);
+
+  const nodeComparison = useMemo(() => {
+    const onlineNodes = overview?.nodes ?? [];
+    if (onlineNodes.length === 0) return { categories: [], series: [], idByLabel: new Map<string, string>() };
+    const categories: string[] = [];
+    const qps: number[] = [];
+    const l1Hit: number[] = [];
+    const cpu: number[] = [];
+    const idByLabel = new Map<string, string>();
+    for (const n of onlineNodes) {
+      const m = metricsByNode[n.node_id];
+      const latest = m?.latest?.metrics ?? (m?.raw.length ? m.raw[m.raw.length - 1] : undefined);
+      const label = n.name || n.node_id;
+      categories.push(label);
+      idByLabel.set(label, n.node_id);
+      qps.push(latest?.qps ?? 0);
+      l1Hit.push((latest?.l1_hit_ratio ?? 0) * 100);
+      cpu.push(latest?.cpu_pct ?? 0);
+    }
+    return {
+      categories,
+      idByLabel,
+      series: [
+        { name: 'QPS', color: '#0066cc', yAxisIndex: 0, data: qps },
+        { name: 'L1 Hit %', color: '#1b7f4b', yAxisIndex: 1, data: l1Hit },
+        { name: 'CPU %', color: '#a66200', yAxisIndex: 1, data: cpu },
+      ],
+    };
+  }, [metricsByNode, overview]);
 
   const offlineNodes = useMemo(() => {
     const peerById = new Map(peers.map((p) => [p.node_id, p]));
@@ -667,6 +783,32 @@ export function ClusterOverview({
           title={translate(lang, 'overview.chartCacheTitle')}
           series={cacheHitSeries}
           yAxes={[{ min: 0, max: 100, unit: '%' }]}
+          loading={loadingDetails}
+        />
+      </div>
+
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <GroupedBarChart
+          lang={lang}
+          theme={theme}
+          title={translate(lang, 'overview.chartNodeCompare')}
+          helpTip={translate(lang, 'overview.chartNodeCompareHelp')}
+          categories={nodeComparison.categories}
+          series={nodeComparison.series}
+          yAxes={[{ min: 0 }, { min: 0, max: 100, unit: '%' }]}
+          loading={loadingDetails}
+          onBarClick={(label) => {
+            const targetId = nodeComparison.idByLabel.get(label);
+            if (targetId) onNavigate('node-detail', targetId);
+          }}
+        />
+        <MetricsChart
+          lang={lang}
+          theme={theme}
+          title={translate(lang, 'overview.chartIncidents')}
+          helpTip={translate(lang, 'overview.chartIncidentsHelp')}
+          series={incidentSeries}
+          yAxes={[{ min: 0 }]}
           loading={loadingDetails}
         />
       </div>

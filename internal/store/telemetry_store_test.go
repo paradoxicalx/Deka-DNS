@@ -53,8 +53,8 @@ func TestMigration003TablesAndIdempotency(t *testing.T) {
 	if err := st2.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migrations); err != nil {
 		t.Fatal(err)
 	}
-	if migrations != 6 {
-		t.Fatalf("expected 6 applied migrations, got %d", migrations)
+	if migrations != 7 {
+		t.Fatalf("expected 7 applied migrations, got %d", migrations)
 	}
 }
 
@@ -68,12 +68,14 @@ func TestNodeMetricsRawAnd5m(t *testing.T) {
 
 	raw1 := NodeMetricsRaw{
 		TS: 1000, QPS: 120.5, L1HitRatio: 0.72, UnboundHitRatio: 0.55,
-		AvgLatencyMs: 3.4, BlockedCount: 15, RRLDrops: 2, ServfailCount: 1,
+		AvgLatencyMs: 3.4, P50LatencyMs: 1.5, P95LatencyMs: 18.2, P99LatencyMs: 42.0,
+		BlockedCount: 15, RRLDrops: 2, RRLSlips: 1, RefusedCount: 4, ServfailCount: 1,
 		DroppedEvents: 0, CPUPct: 22.1, MemUsedMB: 512, MemTotalMB: 2048, DiskUsedPct: 35.5,
 	}
 	raw2 := NodeMetricsRaw{
 		TS: 1005, QPS: 200.0, L1HitRatio: 0.75, UnboundHitRatio: 0.58,
-		AvgLatencyMs: 2.9, BlockedCount: 20, RRLDrops: 0, ServfailCount: 0,
+		AvgLatencyMs: 2.9, P50LatencyMs: 1.2, P95LatencyMs: 14.0, P99LatencyMs: 35.5,
+		BlockedCount: 20, RRLDrops: 0, RRLSlips: 3, RefusedCount: 7, ServfailCount: 0,
 		DroppedEvents: 3, CPUPct: 25.0, MemUsedMB: 520, MemTotalMB: 2048, DiskUsedPct: 35.6,
 	}
 	if err := st.InsertNodeMetricsRaw(ctx, raw1); err != nil {
@@ -85,8 +87,9 @@ func TestNodeMetricsRawAnd5m(t *testing.T) {
 
 	m5a := NodeMetrics5m{
 		BucketTS: 900, QPSAvg: 160.25, QPSMax: 200.0, L1HitRatio: 0.735,
-		UnboundHitRatio: 0.565, AvgLatencyMs: 3.15, BlockedCount: 35,
-		RRLDrops: 2, ServfailCount: 1, CPUPct: 23.5, MemUsedMB: 516, DiskUsedPct: 35.5,
+		UnboundHitRatio: 0.565, AvgLatencyMs: 3.15, P50LatencyMs: 1.35, P95LatencyMs: 18.2, P99LatencyMs: 42.0,
+		BlockedCount: 35, RRLDrops: 2, RRLSlips: 4, RefusedCount: 11, ServfailCount: 1,
+		CPUPct: 23.5, MemUsedMB: 516, DiskUsedPct: 35.5,
 	}
 	if err := st.UpsertNodeMetrics5m(ctx, m5a); err != nil {
 		t.Fatal(err)
@@ -104,6 +107,9 @@ func TestNodeMetricsRawAnd5m(t *testing.T) {
 	if rawSeries.Resolution != "raw" || len(rawSeries.Raw) != 2 || rawSeries.Raw[1].QPS != 200.0 {
 		t.Fatalf("unexpected raw series: %+v", rawSeries)
 	}
+	if rawSeries.Raw[0].P95LatencyMs != 18.2 || rawSeries.Raw[0].P99LatencyMs != 42.0 || rawSeries.Raw[1].RRLSlips != 3 || rawSeries.Raw[1].RefusedCount != 7 {
+		t.Fatalf("missing percentile/incident fields in raw series: %+v", rawSeries.Raw)
+	}
 
 	rollupSeries, err := st.ListNodeMetrics(ctx, 900, 1200, "5m", 10)
 	if err != nil {
@@ -111,6 +117,9 @@ func TestNodeMetricsRawAnd5m(t *testing.T) {
 	}
 	if rollupSeries.Resolution != "5m" || len(rollupSeries.Rollup5m) != 1 || rollupSeries.Rollup5m[0].QPSMax != 240.0 {
 		t.Fatalf("unexpected 5m series: %+v", rollupSeries)
+	}
+	if rollupSeries.Rollup5m[0].P50LatencyMs != 1.35 || rollupSeries.Rollup5m[0].P99LatencyMs != 42.0 || rollupSeries.Rollup5m[0].RRLSlips != 4 || rollupSeries.Rollup5m[0].RefusedCount != 11 {
+		t.Fatalf("missing percentile/incident fields in 5m series: %+v", rollupSeries.Rollup5m[0])
 	}
 }
 

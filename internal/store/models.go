@@ -113,8 +113,13 @@ type NodeMetricsRaw struct {
 	L1HitRatio      float64 `json:"l1_hit_ratio"`
 	UnboundHitRatio float64 `json:"unbound_hit_ratio"`
 	AvgLatencyMs    float64 `json:"avg_latency_ms"`
+	P50LatencyMs    float64 `json:"p50_latency_ms"`
+	P95LatencyMs    float64 `json:"p95_latency_ms"`
+	P99LatencyMs    float64 `json:"p99_latency_ms"`
 	BlockedCount    int64   `json:"blocked_count"`
 	RRLDrops        int64   `json:"rrl_drops"`
+	RRLSlips        int64   `json:"rrl_slips"`
+	RefusedCount    int64   `json:"refused_count"`
 	ServfailCount   int64   `json:"servfail_count"`
 	DroppedEvents   int64   `json:"dropped_events"`
 	CPUPct          float64 `json:"cpu_pct"`
@@ -131,8 +136,13 @@ type NodeMetrics5m struct {
 	L1HitRatio      float64 `json:"l1_hit_ratio"`
 	UnboundHitRatio float64 `json:"unbound_hit_ratio"`
 	AvgLatencyMs    float64 `json:"avg_latency_ms"`
+	P50LatencyMs    float64 `json:"p50_latency_ms"`
+	P95LatencyMs    float64 `json:"p95_latency_ms"`
+	P99LatencyMs    float64 `json:"p99_latency_ms"`
 	BlockedCount    int64   `json:"blocked_count"`
 	RRLDrops        int64   `json:"rrl_drops"`
+	RRLSlips        int64   `json:"rrl_slips"`
+	RefusedCount    int64   `json:"refused_count"`
 	ServfailCount   int64   `json:"servfail_count"`
 	CPUPct          float64 `json:"cpu_pct"`
 	MemUsedMB       float64 `json:"mem_used_mb"`

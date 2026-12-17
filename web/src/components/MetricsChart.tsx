@@ -12,6 +12,7 @@ export interface ChartSeries {
   yAxisIndex?: number;
   dashed?: boolean;
   type?: 'line' | 'bar';
+  stack?: string;
 }
 
 export interface ChartAxis {
@@ -34,7 +35,7 @@ interface MetricsChartProps {
   emptyText?: string;
 }
 
-function readThemePalette(theme: Theme) {
+export function readThemePalette(theme: Theme) {
   if (typeof window !== 'undefined') {
     const cs = getComputedStyle(document.documentElement);
     const textPrimary = cs.getPropertyValue('--text-primary').trim();
@@ -178,6 +179,7 @@ export function MetricsChart({
       series: series.map((s) => ({
         name: s.name,
         type: s.type ?? 'line',
+        stack: s.stack,
         yAxisIndex: s.yAxisIndex ?? 0,
         smooth: s.type !== 'bar' && maxPoints > 2,
         showSymbol: maxPoints <= 2,
@@ -226,6 +228,44 @@ export function MetricsChart({
     };
   }, []);
 
+  return (
+    <ChartCard
+      lang={lang}
+      title={title}
+      subtitle={subtitle}
+      helpTip={helpTip}
+      height={height}
+      hasData={hasData}
+      loading={loading}
+      emptyText={emptyText}
+      containerRef={containerRef}
+    />
+  );
+}
+
+interface ChartCardProps {
+  lang: Lang;
+  title: string;
+  subtitle?: string;
+  helpTip?: string;
+  height?: number;
+  hasData: boolean;
+  loading?: boolean;
+  emptyText?: string;
+  containerRef: React.RefObject<HTMLDivElement | null>;
+}
+
+export function ChartCard({
+  lang,
+  title,
+  subtitle,
+  helpTip,
+  height = 210,
+  hasData,
+  loading = false,
+  emptyText,
+  containerRef,
+}: ChartCardProps) {
   return (
     <div
       className="overflow-hidden rounded-[18px] border"

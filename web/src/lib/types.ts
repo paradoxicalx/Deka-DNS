@@ -437,8 +437,13 @@ export interface NodeMetricsRaw {
   l1_hit_ratio: number;
   unbound_hit_ratio: number;
   avg_latency_ms: number;
+  p50_latency_ms?: number;
+  p95_latency_ms?: number;
+  p99_latency_ms?: number;
   blocked_count: number;
   rrl_drops: number;
+  rrl_slips?: number;
+  refused_count?: number;
   servfail_count: number;
   dropped_events: number;
   cpu_pct: number;
@@ -454,8 +459,13 @@ export interface NodeMetrics5m {
   l1_hit_ratio: number;
   unbound_hit_ratio: number;
   avg_latency_ms: number;
+  p50_latency_ms?: number;
+  p95_latency_ms?: number;
+  p99_latency_ms?: number;
   blocked_count: number;
   rrl_drops: number;
+  rrl_slips?: number;
+  refused_count?: number;
   servfail_count: number;
   cpu_pct: number;
   mem_used_mb: number;

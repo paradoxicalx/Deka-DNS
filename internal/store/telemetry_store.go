@@ -21,16 +21,22 @@ func (s *Store) InsertNodeMetricsRaw(ctx context.Context, m NodeMetricsRaw) erro
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO node_metrics_raw (
 			ts, qps, l1_hit_ratio, unbound_hit_ratio, avg_latency_ms,
-			blocked_count, rrl_drops, servfail_count, dropped_events,
+			p50_latency_ms, p95_latency_ms, p99_latency_ms,
+			blocked_count, rrl_drops, rrl_slips, refused_count, servfail_count, dropped_events,
 			cpu_pct, mem_used_mb, mem_total_mb, disk_used_pct
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(ts) DO UPDATE SET
 			qps = excluded.qps,
 			l1_hit_ratio = excluded.l1_hit_ratio,
 			unbound_hit_ratio = excluded.unbound_hit_ratio,
 			avg_latency_ms = excluded.avg_latency_ms,
+			p50_latency_ms = excluded.p50_latency_ms,
+			p95_latency_ms = excluded.p95_latency_ms,
+			p99_latency_ms = excluded.p99_latency_ms,
 			blocked_count = excluded.blocked_count,
 			rrl_drops = excluded.rrl_drops,
+			rrl_slips = excluded.rrl_slips,
+			refused_count = excluded.refused_count,
 			servfail_count = excluded.servfail_count,
 			dropped_events = excluded.dropped_events,
 			cpu_pct = excluded.cpu_pct,
@@ -38,7 +44,8 @@ func (s *Store) InsertNodeMetricsRaw(ctx context.Context, m NodeMetricsRaw) erro
 			mem_total_mb = excluded.mem_total_mb,
 			disk_used_pct = excluded.disk_used_pct`,
 		m.TS, m.QPS, m.L1HitRatio, m.UnboundHitRatio, m.AvgLatencyMs,
-		m.BlockedCount, m.RRLDrops, m.ServfailCount, m.DroppedEvents,
+		m.P50LatencyMs, m.P95LatencyMs, m.P99LatencyMs,
+		m.BlockedCount, m.RRLDrops, m.RRLSlips, m.RefusedCount, m.ServfailCount, m.DroppedEvents,
 		m.CPUPct, m.MemUsedMB, m.MemTotalMB, m.DiskUsedPct,
 	)
 	if err != nil {
@@ -52,22 +59,31 @@ func (s *Store) UpsertNodeMetrics5m(ctx context.Context, m NodeMetrics5m) error 
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO node_metrics_5m (
 			bucket_ts, qps_avg, qps_max, l1_hit_ratio, unbound_hit_ratio, avg_latency_ms,
-			blocked_count, rrl_drops, servfail_count, cpu_pct, mem_used_mb, disk_used_pct
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			p50_latency_ms, p95_latency_ms, p99_latency_ms,
+			blocked_count, rrl_drops, rrl_slips, refused_count, servfail_count,
+			cpu_pct, mem_used_mb, disk_used_pct
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(bucket_ts) DO UPDATE SET
 			qps_avg = excluded.qps_avg,
 			qps_max = excluded.qps_max,
 			l1_hit_ratio = excluded.l1_hit_ratio,
 			unbound_hit_ratio = excluded.unbound_hit_ratio,
 			avg_latency_ms = excluded.avg_latency_ms,
+			p50_latency_ms = excluded.p50_latency_ms,
+			p95_latency_ms = excluded.p95_latency_ms,
+			p99_latency_ms = excluded.p99_latency_ms,
 			blocked_count = excluded.blocked_count,
 			rrl_drops = excluded.rrl_drops,
+			rrl_slips = excluded.rrl_slips,
+			refused_count = excluded.refused_count,
 			servfail_count = excluded.servfail_count,
 			cpu_pct = excluded.cpu_pct,
 			mem_used_mb = excluded.mem_used_mb,
 			disk_used_pct = excluded.disk_used_pct`,
 		m.BucketTS, m.QPSAvg, m.QPSMax, m.L1HitRatio, m.UnboundHitRatio, m.AvgLatencyMs,
-		m.BlockedCount, m.RRLDrops, m.ServfailCount, m.CPUPct, m.MemUsedMB, m.DiskUsedPct,
+		m.P50LatencyMs, m.P95LatencyMs, m.P99LatencyMs,
+		m.BlockedCount, m.RRLDrops, m.RRLSlips, m.RefusedCount, m.ServfailCount,
+		m.CPUPct, m.MemUsedMB, m.DiskUsedPct,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert node_metrics_5m bucket=%d: %w", m.BucketTS, err)
@@ -85,7 +101,8 @@ func (s *Store) ListNodeMetricsRaw(ctx context.Context, fromTS, toTS int64, limi
 
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT ts, qps, l1_hit_ratio, unbound_hit_ratio, avg_latency_ms,
-			blocked_count, rrl_drops, servfail_count, dropped_events,
+			p50_latency_ms, p95_latency_ms, p99_latency_ms,
+			blocked_count, rrl_drops, rrl_slips, refused_count, servfail_count, dropped_events,
 			cpu_pct, mem_used_mb, mem_total_mb, disk_used_pct
 		 FROM node_metrics_raw`+where+` ORDER BY ts DESC LIMIT ?`,
 		args...,
@@ -100,7 +117,8 @@ func (s *Store) ListNodeMetricsRaw(ctx context.Context, fromTS, toTS int64, limi
 		var m NodeMetricsRaw
 		if err := rows.Scan(
 			&m.TS, &m.QPS, &m.L1HitRatio, &m.UnboundHitRatio, &m.AvgLatencyMs,
-			&m.BlockedCount, &m.RRLDrops, &m.ServfailCount, &m.DroppedEvents,
+			&m.P50LatencyMs, &m.P95LatencyMs, &m.P99LatencyMs,
+			&m.BlockedCount, &m.RRLDrops, &m.RRLSlips, &m.RefusedCount, &m.ServfailCount, &m.DroppedEvents,
 			&m.CPUPct, &m.MemUsedMB, &m.MemTotalMB, &m.DiskUsedPct,
 		); err != nil {
 			return nil, fmt.Errorf("scan node_metrics_raw: %w", err)
@@ -124,7 +142,9 @@ func (s *Store) ListNodeMetrics5m(ctx context.Context, fromTS, toTS int64, limit
 
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT bucket_ts, qps_avg, qps_max, l1_hit_ratio, unbound_hit_ratio, avg_latency_ms,
-			blocked_count, rrl_drops, servfail_count, cpu_pct, mem_used_mb, disk_used_pct
+			p50_latency_ms, p95_latency_ms, p99_latency_ms,
+			blocked_count, rrl_drops, rrl_slips, refused_count, servfail_count,
+			cpu_pct, mem_used_mb, disk_used_pct
 		 FROM node_metrics_5m`+where+` ORDER BY bucket_ts DESC LIMIT ?`,
 		args...,
 	)
@@ -138,7 +158,9 @@ func (s *Store) ListNodeMetrics5m(ctx context.Context, fromTS, toTS int64, limit
 		var m NodeMetrics5m
 		if err := rows.Scan(
 			&m.BucketTS, &m.QPSAvg, &m.QPSMax, &m.L1HitRatio, &m.UnboundHitRatio, &m.AvgLatencyMs,
-			&m.BlockedCount, &m.RRLDrops, &m.ServfailCount, &m.CPUPct, &m.MemUsedMB, &m.DiskUsedPct,
+			&m.P50LatencyMs, &m.P95LatencyMs, &m.P99LatencyMs,
+			&m.BlockedCount, &m.RRLDrops, &m.RRLSlips, &m.RefusedCount, &m.ServfailCount,
+			&m.CPUPct, &m.MemUsedMB, &m.DiskUsedPct,
 		); err != nil {
 			return nil, fmt.Errorf("scan node_metrics_5m: %w", err)
 		}

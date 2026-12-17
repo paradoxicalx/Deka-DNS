@@ -8,9 +8,12 @@ import type {
   ClusterOverview,
   DomainHourlyStat,
   Peer,
+  TelemetrySummary,
   UnreachablePeer,
 } from '../lib/types';
+import { HorizontalBarChart } from '../components/AnalyticsCharts';
 import { DomainDrilldown } from '../components/DomainDrilldown';
+import { MetricsChart } from '../components/MetricsChart';
 import type { Theme } from '../components/Shell';
 import { StatusBadge } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
@@ -66,6 +69,7 @@ export function BlockedDomains({
   const [offset, setOffset] = useState(0);
 
   const [domains, setDomains] = useState<DomainHourlyStat[]>([]);
+  const [summary, setSummary] = useState<TelemetrySummary | null>(null);
   const [total, setTotal] = useState(0);
   const [unreachable, setUnreachable] = useState<UnreachablePeer[]>([]);
   const [whitelist, setWhitelist] = useState<string[]>([]);
@@ -103,12 +107,17 @@ export function BlockedDomains({
         limit: PAGE_SIZE,
         offset,
       };
-      const [domRes, policies] = await Promise.all([
+      const [domRes, policies, summaryRes] = await Promise.all([
         scopeNode === 'cluster'
           ? api.clusterTelemetryDomains(params)
           : api.nodeTelemetryDomains(scopeNode, params),
         api.listPolicies().catch(() => []),
+        (scopeNode === 'cluster'
+          ? api.clusterTelemetrySummary({ from: bounds.from, to: bounds.to, top: 10 })
+          : api.nodeTelemetrySummary(scopeNode, { from: bounds.from, to: bounds.to, top: 10 })
+        ).catch(() => null),
       ]);
+      setSummary(summaryRes);
 
       if ('unreachable' in domRes) {
         const cl = domRes as ClusterDomainRollupsResponse;
@@ -223,6 +232,40 @@ export function BlockedDomains({
     () => domains.filter((d) => whitelistSet.has(normalizeDomain(d.domain))).length,
     [domains, whitelistSet],
   );
+
+  const blockedTrendSeries = useMemo(() => {
+    if (!summary || summary.hourly_series.length === 0) return [];
+    if (range === '24h') {
+      return [
+        {
+          name: translate(lang, 'explorer.colBlocked'),
+          color: '#c92a2a',
+          type: 'bar' as const,
+          data: summary.hourly_series.map((p) => [p.hour_ts, p.blocked_count] as [number, number]),
+        },
+      ];
+    }
+    const dayMap = new Map<number, number>();
+    for (const p of summary.hourly_series) {
+      const dt = new Date(p.hour_ts * 1000);
+      const dayStart = Math.floor(new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime() / 1000);
+      dayMap.set(dayStart, (dayMap.get(dayStart) ?? 0) + p.blocked_count);
+    }
+    const points = Array.from(dayMap.entries()).sort((a, b) => a[0] - b[0]);
+    return [
+      {
+        name: translate(lang, 'explorer.colBlocked'),
+        color: '#c92a2a',
+        type: 'bar' as const,
+        data: points,
+      },
+    ];
+  }, [lang, range, summary]);
+
+  const topBlockedList = useMemo(() => {
+    const src = summary?.top_blocked_domains?.length ? summary.top_blocked_domains : domains;
+    return src.slice(0, 10);
+  }, [domains, summary]);
 
   const columns: Column<DomainHourlyStat>[] = [
     {
@@ -435,6 +478,36 @@ export function BlockedDomains({
           },
         ]}
       />
+
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <MetricsChart
+          lang={lang}
+          theme={theme}
+          title={translate(lang, 'blocked.chartTrend')}
+          helpTip={translate(lang, 'blocked.chartTrendHelp')}
+          series={blockedTrendSeries}
+          yAxes={[{ min: 0 }]}
+          height={255}
+          loading={loading}
+        />
+        <HorizontalBarChart
+          lang={lang}
+          theme={theme}
+          title={translate(lang, 'blocked.chartTopBlocked')}
+          helpTip={translate(lang, 'blocked.chartTopBlockedHelp')}
+          categories={topBlockedList.map((d) => d.domain)}
+          series={[
+            {
+              name: translate(lang, 'explorer.colBlocked'),
+              color: '#c92a2a',
+              data: topBlockedList.map((d) => d.blocked_count || d.total_count),
+            },
+          ]}
+          height={255}
+          loading={loading}
+          onBarClick={(dom) => setDrilldownDomain(dom)}
+        />
+      </div>
 
       <Panel
         flush

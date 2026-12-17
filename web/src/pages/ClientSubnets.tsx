@@ -24,7 +24,9 @@ import type {
   SubnetPolicySpec,
   UnreachablePeer,
 } from '../lib/types';
+import { HorizontalBarChart } from '../components/AnalyticsCharts';
 import { HelpTip } from '../components/HelpTip';
+import type { Theme } from '../components/Shell';
 import { PendingSyncNotice } from '../components/PendingSyncNotice';
 import { StatusBadge } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
@@ -43,6 +45,7 @@ type RefusedRange = '24h' | '7d' | '30d';
 
 interface ClientSubnetsProps {
   lang: Lang;
+  theme: Theme;
   user: AuthMeResponse;
   overview: ClusterOverview | null;
   peers: Peer[];
@@ -117,6 +120,7 @@ function formatTs(ts: number): string {
 
 export function ClientSubnets({
   lang,
+  theme,
   user,
   overview,
   peers,
@@ -927,6 +931,26 @@ export function ClientSubnets({
                   <Notice tone="danger">
                     <span className="font-mono-tabular">{refusedError}</span>
                   </Notice>
+                </div>
+              )}
+              {refusedClients.length > 0 && (
+                <div className="border-b p-5" style={{ borderColor: 'var(--divider-soft)' }}>
+                  <HorizontalBarChart
+                    lang={lang}
+                    theme={theme}
+                    title={translate(lang, 'subnets.chartTopRefused')}
+                    helpTip={translate(lang, 'subnets.chartTopRefusedHelp')}
+                    height={Math.max(180, Math.min(refusedClients.length, 10) * 26 + 56)}
+                    categories={refusedClients.slice(0, 10).map((c) => c.client_ip)}
+                    series={[
+                      {
+                        name: 'REFUSED',
+                        color: '#e8590c',
+                        data: refusedClients.slice(0, 10).map((c) => c.refused_count),
+                      },
+                    ]}
+                    loading={refusedLoading}
+                  />
                 </div>
               )}
               <DataTable

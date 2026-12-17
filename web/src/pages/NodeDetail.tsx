@@ -24,6 +24,7 @@ import type {
 } from '../lib/types';
 import { DigPanel } from '../components/DigPanel';
 import { HelpTip } from '../components/HelpTip';
+import { DonutChart } from '../components/AnalyticsCharts';
 import { MetricsChart } from '../components/MetricsChart';
 import { NodeRestartModal, type NodeRestartSuccess } from '../components/NodeRestartModal';
 import type { Theme } from '../components/Shell';
@@ -454,11 +455,15 @@ export function NodeDetail({
     }
   };
 
-  const { trafficSeries, cacheSeries, resourceSeries } = useMemo(() => {
-    if (!metrics) return { trafficSeries: [], cacheSeries: [], resourceSeries: [] };
+  const { trafficSeries, cacheSeries, resourceSeries, percentileSeries, incidentSeries } = useMemo(() => {
+    if (!metrics) {
+      return { trafficSeries: [], cacheSeries: [], resourceSeries: [], percentileSeries: [], incidentSeries: [] };
+    }
     if (metrics.resolution === '5m') {
       const pts = metrics.rollup_5m;
-      if (pts.length === 0) return { trafficSeries: [], cacheSeries: [], resourceSeries: [] };
+      if (pts.length === 0) {
+        return { trafficSeries: [], cacheSeries: [], resourceSeries: [], percentileSeries: [], incidentSeries: [] };
+      }
       return {
         trafficSeries: [
           { name: 'QPS Avg', color: '#0066cc', area: true, yAxisIndex: 0, data: pts.map((p) => [p.bucket_ts, p.qps_avg] as [number, number]) },
@@ -473,11 +478,25 @@ export function NodeDetail({
           { name: 'CPU %', color: '#0066cc', area: true, data: pts.map((p) => [p.bucket_ts, p.cpu_pct] as [number, number]) },
           { name: 'Disk %', color: '#a66200', data: pts.map((p) => [p.bucket_ts, p.disk_used_pct] as [number, number]) },
         ],
+        percentileSeries: [
+          { name: 'P50 (ms)', color: '#1b7f4b', dashed: true, data: pts.map((p) => [p.bucket_ts, p.p50_latency_ms ?? p.avg_latency_ms] as [number, number]) },
+          { name: 'P95 (ms)', color: '#a66200', data: pts.map((p) => [p.bucket_ts, p.p95_latency_ms ?? p.avg_latency_ms] as [number, number]) },
+          { name: 'P99 (ms)', color: '#c92a2a', data: pts.map((p) => [p.bucket_ts, p.p99_latency_ms ?? p.avg_latency_ms] as [number, number]) },
+        ],
+        incidentSeries: [
+          { name: 'Blocked', color: '#c92a2a', area: true, data: pts.map((p) => [p.bucket_ts, p.blocked_count] as [number, number]) },
+          { name: 'Refused', color: '#e8590c', data: pts.map((p) => [p.bucket_ts, p.refused_count ?? 0] as [number, number]) },
+          { name: 'RRL Drop', color: '#7950f2', data: pts.map((p) => [p.bucket_ts, p.rrl_drops] as [number, number]) },
+          { name: 'RRL Slip', color: '#ae3ec9', dashed: true, data: pts.map((p) => [p.bucket_ts, p.rrl_slips ?? 0] as [number, number]) },
+          { name: 'SERVFAIL', color: '#a66200', data: pts.map((p) => [p.bucket_ts, p.servfail_count] as [number, number]) },
+        ],
       };
     }
 
     const pts = metrics.raw;
-    if (pts.length === 0) return { trafficSeries: [], cacheSeries: [], resourceSeries: [] };
+    if (pts.length === 0) {
+      return { trafficSeries: [], cacheSeries: [], resourceSeries: [], percentileSeries: [], incidentSeries: [] };
+    }
     return {
       trafficSeries: [
         { name: 'QPS', color: '#0066cc', area: true, yAxisIndex: 0, data: pts.map((p) => [p.ts, p.qps] as [number, number]) },
@@ -490,6 +509,18 @@ export function NodeDetail({
       resourceSeries: [
         { name: 'CPU %', color: '#0066cc', area: true, data: pts.map((p) => [p.ts, p.cpu_pct] as [number, number]) },
         { name: 'Disk %', color: '#a66200', data: pts.map((p) => [p.ts, p.disk_used_pct] as [number, number]) },
+      ],
+      percentileSeries: [
+        { name: 'P50 (ms)', color: '#1b7f4b', dashed: true, data: pts.map((p) => [p.ts, p.p50_latency_ms ?? p.avg_latency_ms] as [number, number]) },
+        { name: 'P95 (ms)', color: '#a66200', data: pts.map((p) => [p.ts, p.p95_latency_ms ?? p.avg_latency_ms] as [number, number]) },
+        { name: 'P99 (ms)', color: '#c92a2a', data: pts.map((p) => [p.ts, p.p99_latency_ms ?? p.avg_latency_ms] as [number, number]) },
+      ],
+      incidentSeries: [
+        { name: 'Blocked', color: '#c92a2a', area: true, data: pts.map((p) => [p.ts, p.blocked_count] as [number, number]) },
+        { name: 'Refused', color: '#e8590c', data: pts.map((p) => [p.ts, p.refused_count ?? 0] as [number, number]) },
+        { name: 'RRL Drop', color: '#7950f2', data: pts.map((p) => [p.ts, p.rrl_drops] as [number, number]) },
+        { name: 'RRL Slip', color: '#ae3ec9', dashed: true, data: pts.map((p) => [p.ts, p.rrl_slips ?? 0] as [number, number]) },
+        { name: 'SERVFAIL', color: '#a66200', data: pts.map((p) => [p.ts, p.servfail_count] as [number, number]) },
       ],
     };
   }, [metrics]);
@@ -863,6 +894,27 @@ export function NodeDetail({
             <MetricsChart lang={lang} theme={theme} title={translate(lang, 'node.chartCache')} series={cacheSeries} yAxes={[{ min: 0, max: 100, unit: '%' }]} loading={loadingTab} />
           </div>
 
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            <MetricsChart
+              lang={lang}
+              theme={theme}
+              title={translate(lang, 'node.chartPercentiles')}
+              helpTip={translate(lang, 'node.chartPercentilesHelp')}
+              series={percentileSeries}
+              yAxes={[{ min: 0, unit: 'ms' }]}
+              loading={loadingTab}
+            />
+            <MetricsChart
+              lang={lang}
+              theme={theme}
+              title={translate(lang, 'node.chartIncidents')}
+              helpTip={translate(lang, 'node.chartIncidentsHelp')}
+              series={incidentSeries}
+              yAxes={[{ min: 0 }]}
+              loading={loadingTab}
+            />
+          </div>
+
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
             <div className="lg:col-span-2">
               <MetricsChart lang={lang} theme={theme} title={translate(lang, 'node.chartResources')} series={resourceSeries} yAxes={[{ min: 0, max: 100, unit: '%' }]} height={185} loading={loadingTab} />
@@ -973,27 +1025,48 @@ export function NodeDetail({
                     { label: translate(lang, 'node.cacheEntries'), value: edgeStats.cache_entries.toLocaleString() },
                   ]}
                 />
-                <div>
-                  <h3 className="m-0 mb-1 text-label font-semibold">{translate(lang, 'node.countersTitle')}</h3>
-                  <dl className="m-0 grid grid-cols-1 gap-x-8 sm:grid-cols-2 lg:grid-cols-3">
-                    {(
-                      [
-                        ['total_queries', edgeStats.counters.total_queries],
-                        ['cache_hits', edgeStats.counters.cache_hits],
-                        ['cache_misses', edgeStats.counters.cache_misses],
-                        ['blocked_komdigi', edgeStats.counters.blocked_komdigi],
-                        ['blocked_custom', edgeStats.counters.blocked_custom],
-                        ['reverse_auth_hits', edgeStats.counters.reverse_auth_hits],
-                        ['rrl_drops', edgeStats.counters.rrl_drops],
-                        ['rrl_slips', edgeStats.counters.rrl_slips],
-                        ['refused_count', edgeStats.counters.refused_count],
-                        ['servfail_count', edgeStats.counters.servfail_count],
-                        ['dropped_events', edgeStats.counters.dropped_events],
-                      ] as const
-                    ).map(([k, v]) => (
-                      <KeyValue key={k} label={counterLabel(k)} value={v.toLocaleString()} />
-                    ))}
-                  </dl>
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
+                  <div className="lg:col-span-3">
+                    <h3 className="m-0 mb-1 text-label font-semibold">{translate(lang, 'node.countersTitle')}</h3>
+                    <dl className="m-0 grid grid-cols-1 gap-x-8 sm:grid-cols-2">
+                      {(
+                        [
+                          ['total_queries', edgeStats.counters.total_queries],
+                          ['cache_hits', edgeStats.counters.cache_hits],
+                          ['cache_misses', edgeStats.counters.cache_misses],
+                          ['blocked_komdigi', edgeStats.counters.blocked_komdigi],
+                          ['blocked_custom', edgeStats.counters.blocked_custom],
+                          ['reverse_auth_hits', edgeStats.counters.reverse_auth_hits],
+                          ['rrl_drops', edgeStats.counters.rrl_drops],
+                          ['rrl_slips', edgeStats.counters.rrl_slips],
+                          ['refused_count', edgeStats.counters.refused_count],
+                          ['servfail_count', edgeStats.counters.servfail_count],
+                          ['dropped_events', edgeStats.counters.dropped_events],
+                        ] as const
+                      ).map(([k, v]) => (
+                        <KeyValue key={k} label={counterLabel(k)} value={v.toLocaleString()} />
+                      ))}
+                    </dl>
+                  </div>
+                  <div className="lg:col-span-2">
+                    <DonutChart
+                      lang={lang}
+                      theme={theme}
+                      title={translate(lang, 'node.chartEdgeBreakdown')}
+                      helpTip={translate(lang, 'node.chartEdgeBreakdownHelp')}
+                      centerLabel="Edge"
+                      height={255}
+                      slices={[
+                        { name: counterLabel('cache_hits'), value: edgeStats.counters.cache_hits, color: '#1b7f4b' },
+                        { name: counterLabel('cache_misses'), value: edgeStats.counters.cache_misses, color: '#0066cc' },
+                        { name: counterLabel('blocked_komdigi'), value: edgeStats.counters.blocked_komdigi, color: '#c92a2a' },
+                        { name: counterLabel('blocked_custom'), value: edgeStats.counters.blocked_custom, color: '#e8590c' },
+                        { name: counterLabel('refused_count'), value: edgeStats.counters.refused_count, color: '#a66200' },
+                        { name: 'RRL Drop/Slip', value: edgeStats.counters.rrl_drops + edgeStats.counters.rrl_slips, color: '#7950f2' },
+                        { name: counterLabel('reverse_auth_hits'), value: edgeStats.counters.reverse_auth_hits, color: '#0ca678' },
+                      ]}
+                    />
+                  </div>
                 </div>
               </div>
             ) : (

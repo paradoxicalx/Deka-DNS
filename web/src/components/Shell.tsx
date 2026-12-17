@@ -129,6 +129,7 @@ interface ShellProps {
   firingAlertsCount: number;
   outdatedNodesCount?: number;
   latestVersion?: string;
+  appVersion?: string;
   refreshing?: boolean;
   onNavigate: (route: RouteId, nodeId?: string) => void;
   onLangChange: (lang: Lang) => void;
@@ -155,6 +156,7 @@ export function Shell({
   firingAlertsCount,
   outdatedNodesCount = 0,
   latestVersion,
+  appVersion,
   refreshing = false,
   onNavigate,
   onLangChange,
@@ -170,6 +172,8 @@ export function Shell({
   const onlineCount = overview?.online_nodes ?? sidebarNodes.filter((n) => n.status === 'online').length;
   const totalCount = overview?.total_nodes ?? sidebarNodes.length;
   const pendingSyncCount = sidebarNodes.filter((n) => n.policySyncStatus === 'pending_sync').length;
+  const hasUpdate = outdatedNodesCount > 0;
+  const versionDisplay = appVersion || '—';
 
   const activeNavItem = CLUSTER_NAV_ITEMS.find((i) => i.id === route);
   const activeNodeItem =
@@ -328,6 +332,38 @@ export function Shell({
           )}
         </div>
       </div>
+
+      <div className="shrink-0 border-t px-3 py-2.5" style={{ borderColor: 'var(--divider-soft)' }}>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="text-caption" style={{ color: 'var(--text-muted)' }}>
+              {translate(lang, 'shell.appVersion')}
+            </span>
+            <span
+              className="truncate font-mono-tabular text-caption font-semibold"
+              style={{ color: 'var(--text-primary)' }}
+              title={versionDisplay}
+            >
+              {versionDisplay}
+            </span>
+            <HelpTip lang={lang} text={translate(lang, 'help.appVersionFooter')} align="left" size="sm" />
+          </div>
+          {hasUpdate ? (
+            <Button size="sm" variant="primary" icon={ArrowUpCircle} onClick={() => handleNavClick('system-updates')}>
+              {translate(lang, 'shell.updateNow')}
+            </Button>
+          ) : latestVersion ? (
+            <StatusBadge variant="ok" dot>
+              {translate(lang, 'shell.upToDate')}
+            </StatusBadge>
+          ) : null}
+        </div>
+        {hasUpdate && latestVersion && (
+          <div className="mt-1 px-0.5 font-mono-tabular text-micro" style={{ color: 'var(--warn)' }}>
+            {translate(lang, 'shell.newVersionAvailable')}: {latestVersion}
+          </div>
+        )}
+      </div>
     </div>
   );
 
@@ -464,7 +500,67 @@ export function Shell({
           </div>
 
           <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-8">
-            <div className="mx-auto max-w-[1320px]">{children}</div>
+            <div className="mx-auto flex min-h-full max-w-[1320px] flex-col">
+              <div className="flex-1">{children}</div>
+              <footer
+                className="mt-10 flex flex-wrap items-center justify-between gap-3 border-t pt-4 pb-2"
+                style={{ borderColor: 'var(--divider-soft)' }}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-caption font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    Deka-DNS
+                  </span>
+                  <span
+                    className="rounded-chip border px-2 py-0.5 font-mono-tabular text-caption font-semibold"
+                    style={{
+                      backgroundColor: 'var(--bg-surface-2)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    {versionDisplay}
+                  </span>
+                  <HelpTip lang={lang} text={translate(lang, 'help.appVersionFooter')} align="left" size="sm" />
+                  {!hasUpdate && latestVersion && (
+                    <StatusBadge variant="ok" dot>
+                      {translate(lang, 'shell.upToDate')}
+                    </StatusBadge>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {hasUpdate ? (
+                    <>
+                      <StatusBadge variant="warn" dot>
+                        {latestVersion
+                          ? `${translate(lang, 'shell.newVersionAvailable')}: ${latestVersion}`
+                          : translate(lang, 'shell.updateAvailable')}
+                        {` · ${outdatedNodesCount} ${translate(lang, 'shell.outdatedNodes')}`}
+                      </StatusBadge>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        icon={ArrowUpCircle}
+                        onClick={() => handleNavClick('system-updates')}
+                      >
+                        {latestVersion
+                          ? `${translate(lang, 'shell.updateTo')} ${latestVersion}`
+                          : translate(lang, 'shell.updateNow')}
+                      </Button>
+                    </>
+                  ) : route !== 'system-updates' ? (
+                    <Button
+                      size="sm"
+                      variant="quiet"
+                      icon={ArrowUpCircle}
+                      onClick={() => handleNavClick('system-updates')}
+                    >
+                      {translate(lang, 'shell.checkUpdates')}
+                    </Button>
+                  ) : null}
+                </div>
+              </footer>
+            </div>
           </main>
         </div>
       </div>

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os/exec"
 	"strconv"
@@ -258,4 +259,130 @@ func (s *Server) handleLocalWSTerminal(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// TerminalDiagnosticsResponse reports Linux capability diagnostics for a node's Web Terminal.
+type TerminalDiagnosticsResponse struct {
+	NodeID string `json:"node_id"`
+	terminal.CapabilityDiagnostics
+}
+
+// TerminalRepairCapabilitiesResponse summarizes the outcome of a terminal capability repair request.
+type TerminalRepairCapabilitiesResponse struct {
+	OK      bool   `json:"ok"`
+	NodeID  string `json:"node_id"`
+	Changed bool   `json:"changed"`
+	Async   bool   `json:"async"`
+	Message string `json:"message"`
+}
+
+// SetTerminalCapabilityHooks overrides capability inspection and repair for unit tests.
+func (s *Server) SetTerminalCapabilityHooks(
+	diagFn func(context.Context) terminal.CapabilityDiagnostics,
+	repairFn func(context.Context) (terminal.CapabilityRepairResult, error),
+) {
+	s.termMu.Lock()
+	s.termDiagFn = diagFn
+	s.termRepairFn = repairFn
+	s.termMu.Unlock()
+}
+
+func (s *Server) inspectTerminalCapabilities(ctx context.Context) terminal.CapabilityDiagnostics {
+	s.termMu.RLock()
+	fn := s.termDiagFn
+	s.termMu.RUnlock()
+	if fn != nil {
+		return fn(ctx)
+	}
+	return terminal.InspectHostCapabilities()
+}
+
+func (s *Server) repairTerminalCapabilities(ctx context.Context) (terminal.CapabilityRepairResult, error) {
+	s.termMu.RLock()
+	fn := s.termRepairFn
+	s.termMu.RUnlock()
+	if fn != nil {
+		return fn(ctx)
+	}
+	return terminal.RepairHostSystemdUnitCapabilities(ctx)
+}
+
+func (s *Server) handleLocalTerminalDiagnostics(w http.ResponseWriter, r *http.Request) {
+	diag := s.inspectTerminalCapabilities(r.Context())
+	writeJSON(w, http.StatusOK, TerminalDiagnosticsResponse{
+		NodeID:                s.mgr.SelfID(),
+		CapabilityDiagnostics: diag,
+	})
+}
+
+func (s *Server) handleLocalTerminalRepairCapabilities(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	diag := s.inspectTerminalCapabilities(ctx)
+	if !diag.CapabilitiesRestricted {
+		writeJSON(w, http.StatusOK, TerminalRepairCapabilitiesResponse{
+			OK:      true,
+			NodeID:  s.mgr.SelfID(),
+			Changed: false,
+			Async:   false,
+			Message: "Terminal capabilities are already healthy",
+		})
+		return
+	}
+	if !diag.CanAutoRepair {
+		msg := strings.TrimSpace(diag.Reason)
+		if msg == "" {
+			msg = "automatic capability repair is unavailable on this node"
+		}
+		if diag.ManualCommand != "" {
+			msg += "; manual command: " + diag.ManualCommand
+		}
+		writeError(w, http.StatusConflict, "REPAIR_UNAVAILABLE", msg)
+		return
+	}
+
+	ctrl := s.getPowerController()
+	if ctrl == nil {
+		writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "node power controller is not configured")
+		return
+	}
+
+	res, err := s.repairTerminalCapabilities(ctx)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "REPAIR_FAILED", err.Error())
+		return
+	}
+
+	claims, _ := auth.ClaimsFromContext(ctx)
+	s.recordAudit(ctx, claims, s.mgr.SelfID(), "node.terminal_capabilities_repair", s.mgr.SelfID(), map[string]any{
+		"unit_path":          res.UnitPath,
+		"changed":            res.Changed,
+		"cap_bnd_before":     diag.CapBnd,
+		"needs_restart_only": diag.NeedsRestartOnly,
+	})
+
+	msg := "Scheduled deka-dns restart after systemd reload to apply CAP_NET_RAW"
+	if res.Changed {
+		msg = "Removed restrictive capability bounds from deka-dns.service and scheduled control-plane restart"
+	}
+
+	writeJSON(w, http.StatusAccepted, TerminalRepairCapabilitiesResponse{
+		OK:      true,
+		NodeID:  s.mgr.SelfID(),
+		Changed: res.Changed,
+		Async:   true,
+		Message: msg,
+	})
+
+	delay := s.powerAsyncDelay
+	if delay <= 0 {
+		delay = 500 * time.Millisecond
+	}
+	go func() {
+		time.Sleep(delay)
+		bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := ctrl.RestartService(bgCtx, "deka-dns"); err != nil {
+			log.Printf("terminal: async restart deka-dns after capability repair failed: %v", err)
+		}
+	}()
 }

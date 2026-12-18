@@ -153,6 +153,7 @@ export function NodeDetail({
   const [cfgName, setCfgName] = useState('');
   const [cfgRole, setCfgRole] = useState<NodeRole>('resolver');
   const [cfgAdvertise, setCfgAdvertise] = useState('');
+  const [cfgDirty, setCfgDirty] = useState(false);
 
   // Power & restart state
   const [restartModal, setRestartModal] = useState<{ mode: 'service' | 'vps'; service?: RestartServiceTarget } | null>(null);
@@ -160,6 +161,7 @@ export function NodeDetail({
 
   const coreSeqRef = useRef(0);
   const tabSeqRef = useRef(0);
+  const svcLogSeqRef = useRef(0);
 
   const peerMeta = useMemo(() => {
     const ovNode = overview?.nodes.find((n) => n.node_id === nodeId);
@@ -253,6 +255,7 @@ export function NodeDetail({
   useEffect(() => {
     coreSeqRef.current += 1;
     tabSeqRef.current += 1;
+    svcLogSeqRef.current += 1;
     setInfo(null);
     setInfoError(null);
     setMetrics(null);
@@ -269,6 +272,7 @@ export function NodeDetail({
     setRestartModal(null);
     setReconnectingMsg(null);
     setUbConfig(DEFAULT_UNBOUND_CONFIG);
+    setCfgDirty(false);
     void loadCore();
   }, [loadCore, nodeId]);
 
@@ -278,6 +282,7 @@ export function NodeDetail({
 
   const loadServiceLogs = useCallback(async () => {
     if (!canMutate) return;
+    const seq = ++svcLogSeqRef.current;
     setSvcLogLoading(true);
     setSvcLogErr(null);
     try {
@@ -286,18 +291,24 @@ export function NodeDetail({
         lines: svcLogLines,
         grep: svcLogGrep.trim() || undefined,
       });
+      if (svcLogSeqRef.current !== seq) return;
       setSvcLogs(res.lines);
     } catch (err) {
+      if (svcLogSeqRef.current !== seq) return;
       setSvcLogErr(err instanceof Error ? err.message : 'Failed to load logs');
     } finally {
-      setSvcLogLoading(false);
+      if (svcLogSeqRef.current === seq) {
+        setSvcLogLoading(false);
+      }
     }
   }, [canMutate, nodeId, svcLogUnit, svcLogLines, svcLogGrep]);
 
   useEffect(() => {
-    if (tab === 'logs' && canMutate) {
+    if (tab !== 'logs' || !canMutate) return;
+    const timer = window.setTimeout(() => {
       void loadServiceLogs();
-    }
+    }, 300);
+    return () => window.clearTimeout(timer);
   }, [tab, canMutate, loadServiceLogs]);
 
   useEffect(() => {
@@ -578,16 +589,21 @@ export function NodeDetail({
   const isOnline = Boolean(info) && !infoError;
   const isAdmin = user.role === 'admin';
 
+  const resolvedCfgName = info?.name || peerMeta.ovNode?.name || peerMeta.peer?.name || '';
+  const resolvedRawRole = info?.role || peerMeta.ovNode?.role || peerMeta.peer?.role || 'resolver';
+  const resolvedCfgRole: NodeRole =
+    resolvedRawRole === 'rpz_puller' || resolvedRawRole === 'rpz_mirror' || resolvedRawRole === 'resolver'
+      ? resolvedRawRole
+      : 'resolver';
+  const resolvedCfgAdvertise =
+    info?.advertise_addr || peerMeta.ovNode?.advertise_addr || peerMeta.peer?.advertise_addr || '';
+
   useEffect(() => {
-    const nextName = info?.name || peerMeta.ovNode?.name || peerMeta.peer?.name || '';
-    const rawRole = info?.role || peerMeta.ovNode?.role || peerMeta.peer?.role || 'resolver';
-    const nextRole: NodeRole =
-      rawRole === 'rpz_puller' || rawRole === 'rpz_mirror' || rawRole === 'resolver' ? rawRole : 'resolver';
-    const nextAdv = info?.advertise_addr || peerMeta.ovNode?.advertise_addr || peerMeta.peer?.advertise_addr || '';
-    setCfgName(nextName);
-    setCfgRole(nextRole);
-    setCfgAdvertise(nextAdv);
-  }, [info, peerMeta.ovNode, peerMeta.peer]);
+    if (cfgDirty) return;
+    setCfgName(resolvedCfgName);
+    setCfgRole(resolvedCfgRole);
+    setCfgAdvertise(resolvedCfgAdvertise);
+  }, [nodeId, cfgDirty, resolvedCfgName, resolvedCfgRole, resolvedCfgAdvertise]);
 
   const handleSaveNodeConfig = async (e: FormEvent) => {
     e.preventDefault();
@@ -604,7 +620,15 @@ export function NodeDetail({
         role: cfgRole,
         advertise_addr: cfgAdvertise.trim(),
       });
+      const savedRole: NodeRole =
+        updated.role === 'rpz_puller' || updated.role === 'rpz_mirror' || updated.role === 'resolver'
+          ? updated.role
+          : 'resolver';
       setInfo(updated);
+      setCfgName(updated.name);
+      setCfgRole(savedRole);
+      setCfgAdvertise(updated.advertise_addr);
+      setCfgDirty(false);
       setFeedback({ kind: 'ok', text: `${translate(lang, 'node.configSaved')} (${updated.name} · ${updated.role})` });
       await onRefreshCluster();
     } catch (err) {
@@ -1410,12 +1434,23 @@ export function NodeDetail({
                       type="text"
                       disabled={!isAdmin}
                       value={cfgName}
-                      onChange={(e) => setCfgName(e.target.value)}
+                      onChange={(e) => {
+                        setCfgName(e.target.value);
+                        setCfgDirty(true);
+                      }}
                       placeholder="ns1-jkt"
                     />
                   </Field>
                   <Field label={translate(lang, 'node.configRole')} htmlFor="nc-role" lang={lang} help={translate(lang, 'help.nodeRole')}>
-                    <Select id="nc-role" disabled={!isAdmin} value={cfgRole} onChange={(e) => setCfgRole(e.target.value as NodeRole)}>
+                    <Select
+                      id="nc-role"
+                      disabled={!isAdmin}
+                      value={cfgRole}
+                      onChange={(e) => {
+                        setCfgRole(e.target.value as NodeRole);
+                        setCfgDirty(true);
+                      }}
+                    >
                       <option value="rpz_puller">rpz_puller</option>
                       <option value="rpz_mirror">rpz_mirror</option>
                       <option value="resolver">resolver</option>
@@ -1427,7 +1462,10 @@ export function NodeDetail({
                       type="text"
                       disabled={!isAdmin}
                       value={cfgAdvertise}
-                      onChange={(e) => setCfgAdvertise(e.target.value)}
+                      onChange={(e) => {
+                        setCfgAdvertise(e.target.value);
+                        setCfgDirty(true);
+                      }}
                       placeholder="10.10.0.11:8443"
                     />
                   </Field>

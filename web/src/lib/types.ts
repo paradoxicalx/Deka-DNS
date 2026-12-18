@@ -1138,6 +1138,29 @@ export interface UploadCustomTLSRequest {
   key_pem: string;
 }
 
+export interface TerminalDiagnosticsResponse {
+  node_id: string;
+  capabilities_restricted: boolean;
+  has_cap_net_raw: boolean;
+  cap_bnd?: string;
+  cap_eff?: string;
+  unit_path: string;
+  unit_exists: boolean;
+  unit_restricts_cap_net_raw: boolean;
+  needs_restart_only: boolean;
+  can_auto_repair: boolean;
+  reason?: string;
+  manual_command?: string;
+}
+
+export interface TerminalRepairCapabilitiesResponse {
+  ok: boolean;
+  node_id: string;
+  changed: boolean;
+  async: boolean;
+  message: string;
+}
+
 export function formatVersion(v?: string | null): string {
   const s = (v || '').trim();
   if (!s) return '-';

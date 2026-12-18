@@ -330,3 +330,253 @@ func TestTerminalRBACOriginProxyCapAndAudit(t *testing.T) {
 	_ = errors.New("")
 	var _ atomic.Int32
 }
+
+func TestTerminalCapabilityDiagnosticsAndRepair(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	jwtSecret := []byte("0123456789abcdef0123456789abcdef")
+
+	st1, _ := store.Open(filepath.Join(dir, "n1.db"))
+	defer st1.Close()
+	_ = st1.SetMeta(ctx, "jwt_secret", string(jwtSecret))
+	b1, err := pki.InitClusterCA(filepath.Join(dir, "pki1"), "c1", "n1", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tls1, _ := pki.NewSNITLSConfig(b1, "", "")
+	ln1, _ := tls.Listen("tcp", "127.0.0.1:0", tls1)
+	defer ln1.Close()
+
+	csr2, key2, _ := pki.GenerateNodeCSR("n2", "127.0.0.1")
+	leaf2, _ := pki.SignNodeCSR(b1.CACertPEM, b1.CAKeyPEM, csr2, "n2")
+	b2 := &pki.Bundle{CACertPEM: b1.CACertPEM, CAKeyPEM: b1.CAKeyPEM, NodeCertPEM: leaf2, NodeKeyPEM: key2, CASHA256: b1.CASHA256}
+	st2, _ := store.Open(filepath.Join(dir, "n2.db"))
+	defer st2.Close()
+	_ = st2.SetMeta(ctx, "jwt_secret", string(jwtSecret))
+	tls2, _ := pki.NewSNITLSConfig(b2, "", "")
+	ln2, _ := tls.Listen("tcp", "127.0.0.1:0", tls2)
+	defer ln2.Close()
+
+	addr1, addr2 := ln1.Addr().String(), ln2.Addr().String()
+	mgr1 := cluster.NewManager(st1, b1, "n1", "c1", "ns1", addr1, config.RoleRPZPuller, 800*time.Millisecond)
+	mgr2 := cluster.NewManager(st2, b2, "n2", "c1", "ns2", addr2, config.RoleRPZMirror, 800*time.Millisecond)
+
+	for _, p := range []store.Peer{
+		{NodeID: "n1", Name: "ns1", AdvertiseAddr: addr1, Role: "rpz_puller", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"},
+		{NodeID: "n2", Name: "ns2", AdvertiseAddr: addr2, Role: "rpz_mirror", Status: "online", LastSeenAt: time.Now().Unix(), UpdatedLamport: 1, UpdatedBy: "n1"},
+	} {
+		_ = st1.UpsertPeer(ctx, p)
+		_ = st2.UpsertPeer(ctx, p)
+	}
+
+	tm := auth.NewTokenManager(jwtSecret, time.Hour)
+	srv1, _ := NewServer(st1, b1, tm, mgr1, 800*time.Millisecond)
+	srv2, _ := NewServer(st2, b2, tm, mgr2, 800*time.Millisecond)
+	srv1.powerAsyncDelay = 20 * time.Millisecond
+	srv2.powerAsyncDelay = 20 * time.Millisecond
+
+	pc1 := &fakePowerController{}
+	pc2 := &fakePowerController{}
+	srv1.SetPowerController(pc1)
+	srv2.SetPowerController(pc2)
+
+	var n1Diag atomic.Value
+	n1Diag.Store(terminal.CapabilityDiagnostics{
+		CapabilitiesRestricted: false,
+		HasCapNetRaw:           true,
+		CapBnd:                 "000001ffffffffff",
+		CapEff:                 "000001ffffffffff",
+		UnitPath:               terminal.DefaultControlUnitPath,
+		UnitExists:             true,
+	})
+	srv1.SetTerminalCapabilityHooks(
+		func(context.Context) terminal.CapabilityDiagnostics {
+			return n1Diag.Load().(terminal.CapabilityDiagnostics)
+		},
+		func(context.Context) (terminal.CapabilityRepairResult, error) {
+			return terminal.CapabilityRepairResult{UnitPath: terminal.DefaultControlUnitPath, Changed: false}, nil
+		},
+	)
+
+	var n2Mu sync.Mutex
+	n2Restricted := true
+	n2CanAutoRepair := false
+	n2RepairCalls := 0
+	srv2.SetTerminalCapabilityHooks(
+		func(context.Context) terminal.CapabilityDiagnostics {
+			n2Mu.Lock()
+			defer n2Mu.Unlock()
+			if !n2Restricted {
+				return terminal.CapabilityDiagnostics{
+					CapabilitiesRestricted: false,
+					HasCapNetRaw:           true,
+					CapBnd:                 "000001ffffffffff",
+					UnitPath:               terminal.DefaultControlUnitPath,
+					UnitExists:             true,
+				}
+			}
+			return terminal.CapabilityDiagnostics{
+				CapabilitiesRestricted: true,
+				HasCapNetRaw:           false,
+				CapBnd:                 "0000000000000400",
+				CapEff:                 "0000000000000400",
+				UnitPath:               terminal.DefaultControlUnitPath,
+				UnitExists:             true,
+				UnitRestrictsCapNetRaw: true,
+				CanAutoRepair:          n2CanAutoRepair,
+				Reason:                 "restricted",
+				ManualCommand:          terminal.ManualRepairCommand,
+			}
+		},
+		func(context.Context) (terminal.CapabilityRepairResult, error) {
+			n2Mu.Lock()
+			defer n2Mu.Unlock()
+			n2RepairCalls++
+			n2Restricted = false
+			return terminal.CapabilityRepairResult{UnitPath: terminal.DefaultControlUnitPath, Changed: true}, nil
+		},
+	)
+
+	hs1 := &http.Server{Handler: srv1.Handler()}
+	hs2 := &http.Server{Handler: srv2.Handler()}
+	go hs1.Serve(ln1)
+	go hs2.Serve(ln2)
+	defer hs1.Close()
+	defer hs2.Close()
+
+	seedFirstAdmin(t, st1)
+	opHash, _ := auth.HashPassword("operator-pass-123")
+	_ = st1.UpsertUser(ctx, store.User{ID: "u-op", Username: "op", PasswordHash: opHash, Role: string(auth.RoleOperator), UpdatedLamport: 1, UpdatedBy: "n1"})
+	vHash, _ := auth.HashPassword("viewer-pass-123")
+	_ = st1.UpsertUser(ctx, store.User{ID: "u-view", Username: "viewer", PasswordHash: vHash, Role: string(auth.RoleViewer), UpdatedLamport: 1, UpdatedBy: "n1"})
+
+	loginClient := func(user, pass string) *http.Client {
+		jar, _ := cookiejar.New(nil)
+		c := &http.Client{Jar: jar, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+		resp, err := c.Post("https://"+addr1+"/api/v1/auth/login", "application/json", bytes.NewReader([]byte(`{"username":"`+user+`","password":"`+pass+`"}`)))
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("login %s failed: err=%v resp=%v", user, err, resp)
+		}
+		resp.Body.Close()
+		return c
+	}
+
+	// 1. Viewer and operator must get 403 Forbidden on diagnostics and repair.
+	for _, tc := range []struct{ user, pass string }{
+		{"viewer", "viewer-pass-123"},
+		{"op", "operator-pass-123"},
+	} {
+		c := loginClient(tc.user, tc.pass)
+		r1, err := c.Get("https://" + addr1 + "/api/v1/nodes/n1/terminal/diagnostics")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r1.Body.Close()
+		if r1.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for %s on diagnostics, got %d", tc.user, r1.StatusCode)
+		}
+		r2, err := c.Post("https://"+addr1+"/api/v1/nodes/n1/terminal/repair-capabilities", "application/json", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r2.Body.Close()
+		if r2.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for %s on repair, got %d", tc.user, r2.StatusCode)
+		}
+	}
+
+	adminClient := loginClient("admin", "strong-password-123")
+
+	// 2. Local healthy node diagnostics & idempotent repair (200 OK, changed=false, async=false).
+	diagResp1, err := adminClient.Get("https://" + addr1 + "/api/v1/nodes/n1/terminal/diagnostics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotDiag1 TerminalDiagnosticsResponse
+	_ = json.NewDecoder(diagResp1.Body).Decode(&gotDiag1)
+	diagResp1.Body.Close()
+	if diagResp1.StatusCode != http.StatusOK || gotDiag1.NodeID != "n1" || gotDiag1.CapabilitiesRestricted {
+		t.Fatalf("unexpected n1 diagnostics status=%d body=%+v", diagResp1.StatusCode, gotDiag1)
+	}
+
+	repResp1, err := adminClient.Post("https://"+addr1+"/api/v1/nodes/n1/terminal/repair-capabilities", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotRep1 TerminalRepairCapabilitiesResponse
+	_ = json.NewDecoder(repResp1.Body).Decode(&gotRep1)
+	repResp1.Body.Close()
+	if repResp1.StatusCode != http.StatusOK || gotRep1.Changed || gotRep1.Async {
+		t.Fatalf("expected healthy no-op 200 response, got status=%d body=%+v", repResp1.StatusCode, gotRep1)
+	}
+
+	// 3. Peer n2 diagnostics (restricted) & non-repairable -> 409 Conflict.
+	diagResp2, err := adminClient.Get("https://" + addr1 + "/api/v1/nodes/n2/terminal/diagnostics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotDiag2 TerminalDiagnosticsResponse
+	_ = json.NewDecoder(diagResp2.Body).Decode(&gotDiag2)
+	diagResp2.Body.Close()
+	if diagResp2.StatusCode != http.StatusOK || gotDiag2.NodeID != "n2" || !gotDiag2.CapabilitiesRestricted || gotDiag2.CanAutoRepair {
+		t.Fatalf("unexpected n2 diagnostics status=%d body=%+v", diagResp2.StatusCode, gotDiag2)
+	}
+
+	conflictResp, err := adminClient.Post("https://"+addr1+"/api/v1/nodes/n2/terminal/repair-capabilities", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conflictResp.Body.Close()
+	if conflictResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 when CanAutoRepair=false, got %d", conflictResp.StatusCode)
+	}
+
+	// 4. Enable auto-repair on n2 -> 202 Accepted, repair hook runs, async deka-dns restart & audit logged.
+	n2Mu.Lock()
+	n2CanAutoRepair = true
+	n2Mu.Unlock()
+
+	okResp, err := adminClient.Post("https://"+addr1+"/api/v1/nodes/n2/terminal/repair-capabilities", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotRep2 TerminalRepairCapabilitiesResponse
+	_ = json.NewDecoder(okResp.Body).Decode(&gotRep2)
+	okResp.Body.Close()
+	if okResp.StatusCode != http.StatusAccepted || !gotRep2.OK || !gotRep2.Changed || !gotRep2.Async || gotRep2.NodeID != "n2" {
+		t.Fatalf("expected 202 async repair response, got status=%d body=%+v", okResp.StatusCode, gotRep2)
+	}
+
+	n2Mu.Lock()
+	calls := n2RepairCalls
+	n2Mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected 1 repair call on n2, got %d", calls)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	var restarted bool
+	for time.Now().Before(deadline) {
+		svcs := pc2.snapshotServices()
+		if len(svcs) == 1 && svcs[0] == "deka-dns" {
+			restarted = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !restarted {
+		t.Fatalf("expected async RestartService('deka-dns') on n2, got %v", pc2.snapshotServices())
+	}
+
+	logs2, _ := st2.ListAuditLogs(ctx, 20)
+	foundAudit := false
+	for _, l := range logs2 {
+		if l.Action == "node.terminal_capabilities_repair" {
+			foundAudit = true
+			break
+		}
+	}
+	if !foundAudit {
+		t.Fatalf("expected node.terminal_capabilities_repair audit log on n2")
+	}
+}

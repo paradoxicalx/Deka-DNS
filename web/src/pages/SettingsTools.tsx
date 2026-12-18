@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Activity,
   Check,
@@ -157,21 +157,40 @@ export function SettingsTools({
   const [tlsStaging, setTlsStaging] = useState(false);
   const [tlsAutoRenew, setTlsAutoRenew] = useState(true);
   const [tlsDotEnabled, setTlsDotEnabled] = useState(true);
+  const knownNodeIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const p of peers) {
+      ids.add(p.node_id);
+    }
+    if (overview) {
+      for (const n of overview.nodes) {
+        ids.add(n.node_id);
+      }
+      for (const u of overview.unreachable) {
+        ids.add(u.node_id);
+      }
+    }
+    return ids;
+  }, [overview, peers]);
+
   const [tlsCustomCert, setTlsCustomCert] = useState('');
   const [tlsCustomKey, setTlsCustomKey] = useState('');
+  const tlsDirtyRef = useRef(false);
+  const tlsLoadedNodeIdRef = useRef('');
 
   useEffect(() => {
     if (nodeOptions.length === 0) return;
-    if (!simNodeId || !nodeOptions.some((n) => n.id === simNodeId)) {
+    if (!simNodeId || !knownNodeIds.has(simNodeId)) {
       setSimNodeId(nodeOptions[0].id);
     }
-    if (!promNodeId || !nodeOptions.some((n) => n.id === promNodeId)) {
+    if (!promNodeId || !knownNodeIds.has(promNodeId)) {
       setPromNodeId(nodeOptions[0].id);
     }
-    if (!tlsNodeId || !nodeOptions.some((n) => n.id === tlsNodeId)) {
+    if (!tlsNodeId || !knownNodeIds.has(tlsNodeId)) {
+      tlsDirtyRef.current = false;
       setTlsNodeId(nodeOptions[0].id);
     }
-  }, [nodeOptions, simNodeId, promNodeId, tlsNodeId]);
+  }, [knownNodeIds, nodeOptions, promNodeId, simNodeId, tlsNodeId]);
 
   const loadPolicies = useCallback(async () => {
     try {
@@ -412,22 +431,29 @@ export function SettingsTools({
     }
   }, [tab, healthzRes, handleProbeHealthz]);
 
-  const applyTlsStatusToForm = (st: NodeTLSStatus) => {
+  const applyTlsStatusToForm = (st: NodeTLSStatus, resetDirty = true) => {
     setTlsStatus(st);
     setTlsDomain(st.domain || '');
     setTlsEmail(st.acme_email || '');
     setTlsStaging(Boolean(st.acme_staging));
     setTlsAutoRenew(Boolean(st.auto_renew));
     setTlsDotEnabled(Boolean(st.dot_enabled));
+    if (resetDirty) {
+      tlsDirtyRef.current = false;
+    }
   };
 
-  const loadTlsStatus = useCallback(async (targetNodeId: string) => {
+  const loadTlsStatus = useCallback(async (targetNodeId: string, forceApplyForm = false) => {
     if (!targetNodeId) return;
     setTlsLoading(true);
     setTlsErr(null);
     try {
       const st = await api.nodeTLSStatus(targetNodeId);
-      applyTlsStatusToForm(st);
+      setTlsStatus(st);
+      if (forceApplyForm || tlsLoadedNodeIdRef.current !== targetNodeId || !tlsDirtyRef.current) {
+        applyTlsStatusToForm(st, true);
+        tlsLoadedNodeIdRef.current = targetNodeId;
+      }
     } catch (err) {
       setTlsErr(err instanceof Error ? err.message : 'Failed to load TLS status');
     } finally {
@@ -978,14 +1004,17 @@ dig @127.0.0.1 +short +time=2 +tries=1 cloudflare.com A | grep -qE '^[0-9]+\\.'`
                     uiSize="sm"
                     aria-label={translate(lang, 'settings.tlsNodeSelect')}
                     value={tlsNodeId}
-                    onChange={(e) => setTlsNodeId(e.target.value)}
+                    onChange={(e) => {
+                      tlsDirtyRef.current = false;
+                      setTlsNodeId(e.target.value);
+                    }}
                   >
                     {nodeOptions.map((n) => (
                       <option key={n.id} value={n.id}>{n.name}</option>
                     ))}
                   </Select>
                 </div>
-                <Button size="sm" variant="secondary" icon={RefreshCw} loading={tlsLoading} onClick={() => void loadTlsStatus(tlsNodeId)}>
+                <Button size="sm" variant="secondary" icon={RefreshCw} loading={tlsLoading} onClick={() => void loadTlsStatus(tlsNodeId, true)}>
                   {translate(lang, 'settings.tlsRefresh')}
                 </Button>
               </div>
@@ -1089,7 +1118,10 @@ dig @127.0.0.1 +short +time=2 +tries=1 cloudflare.com A | grep -qE '^[0-9]+\\.'`
                     id="tls-domain"
                     value={tlsDomain}
                     disabled={!isAdmin}
-                    onChange={(e) => setTlsDomain(e.target.value)}
+                    onChange={(e) => {
+                      setTlsDomain(e.target.value);
+                      tlsDirtyRef.current = true;
+                    }}
                     placeholder="dns1.isp.net.id"
                   />
                 </Field>
@@ -1099,7 +1131,10 @@ dig @127.0.0.1 +short +time=2 +tries=1 cloudflare.com A | grep -qE '^[0-9]+\\.'`
                     type="email"
                     value={tlsEmail}
                     disabled={!isAdmin}
-                    onChange={(e) => setTlsEmail(e.target.value)}
+                    onChange={(e) => {
+                      setTlsEmail(e.target.value);
+                      tlsDirtyRef.current = true;
+                    }}
                     placeholder="noc@isp.net.id"
                   />
                 </Field>
@@ -1111,7 +1146,10 @@ dig @127.0.0.1 +short +time=2 +tries=1 cloudflare.com A | grep -qE '^[0-9]+\\.'`
                     type="checkbox"
                     checked={tlsStaging}
                     disabled={!isAdmin}
-                    onChange={(e) => setTlsStaging(e.target.checked)}
+                    onChange={(e) => {
+                      setTlsStaging(e.target.checked);
+                      tlsDirtyRef.current = true;
+                    }}
                     className="h-4 w-4 accent-[var(--accent)]"
                   />
                   <span>{translate(lang, 'settings.tlsStaging')}</span>
@@ -1123,7 +1161,10 @@ dig @127.0.0.1 +short +time=2 +tries=1 cloudflare.com A | grep -qE '^[0-9]+\\.'`
                     type="checkbox"
                     checked={tlsAutoRenew}
                     disabled={!isAdmin}
-                    onChange={(e) => setTlsAutoRenew(e.target.checked)}
+                    onChange={(e) => {
+                      setTlsAutoRenew(e.target.checked);
+                      tlsDirtyRef.current = true;
+                    }}
                     className="h-4 w-4 accent-[var(--accent)]"
                   />
                   <span>{translate(lang, 'settings.tlsAutoRenew')}</span>
@@ -1135,7 +1176,10 @@ dig @127.0.0.1 +short +time=2 +tries=1 cloudflare.com A | grep -qE '^[0-9]+\\.'`
                     type="checkbox"
                     checked={tlsDotEnabled}
                     disabled={!isAdmin}
-                    onChange={(e) => setTlsDotEnabled(e.target.checked)}
+                    onChange={(e) => {
+                      setTlsDotEnabled(e.target.checked);
+                      tlsDirtyRef.current = true;
+                    }}
                     className="h-4 w-4 accent-[var(--accent)]"
                   />
                   <span>{translate(lang, 'settings.tlsDoTEnabled')}</span>

@@ -316,6 +316,10 @@ export function RpzBlocklist({
   const statusSeqRef = useRef(0);
 
   const onlineNodes = useMemo(() => overview?.nodes ?? [], [overview]);
+  const onlineNodeIdsKey = useMemo(
+    () => onlineNodes.map((n) => n.node_id).sort().join(','),
+    [onlineNodes],
+  );
 
   useEffect(() => {
     if (onlineNodes.length === 0) return;
@@ -356,22 +360,23 @@ export function RpzBlocklist({
 
   const loadNodeRpzStates = useCallback(async () => {
     const seq = ++statusSeqRef.current;
-    if (onlineNodes.length === 0) {
+    const targetIds = onlineNodeIdsKey ? onlineNodeIdsKey.split(',') : [];
+    if (targetIds.length === 0) {
       setNodeRpz({});
       setNodeRpzErrors({});
       return;
     }
     const settled = await Promise.allSettled(
-      onlineNodes.map(async (n) => {
-        const resp = await api.nodeRpzSources(n.node_id);
-        return [n.node_id, resp] as const;
+      targetIds.map(async (nodeId) => {
+        const resp = await api.nodeRpzSources(nodeId);
+        return [nodeId, resp] as const;
       }),
     );
     if (statusSeqRef.current !== seq) return;
     const nextStates: Record<string, RpzSourcesResponse> = {};
     const nextErrs: Record<string, string> = {};
     settled.forEach((res, idx) => {
-      const nodeId = onlineNodes[idx].node_id;
+      const nodeId = targetIds[idx];
       if (res.status === 'fulfilled') {
         nextStates[res.value[0]] = res.value[1];
       } else {
@@ -380,7 +385,7 @@ export function RpzBlocklist({
     });
     setNodeRpz(nextStates);
     setNodeRpzErrors(nextErrs);
-  }, [onlineNodes]);
+  }, [onlineNodeIdsKey]);
 
   useEffect(() => {
     void loadPolicies();

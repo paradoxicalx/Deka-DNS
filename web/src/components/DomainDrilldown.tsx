@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -157,6 +157,14 @@ export function DomainDrilldown({
   const [quickResult, setQuickResult] = useState<QuickActionResponse | null>(null);
 
   const canMutate = userRole !== 'viewer';
+  const langRef = useRef<Lang>(lang);
+  langRef.current = lang;
+  const fetchSeqRef = useRef(0);
+
+  const onlineNodeIdsKey = useMemo(
+    () => onlineNodes.map((n) => n.node_id).sort().join(','),
+    [onlineNodes],
+  );
 
   useEffect(() => {
     setScopeNode(nodeId || 'all');
@@ -166,6 +174,7 @@ export function DomainDrilldown({
 
   const fetchDetail = useCallback(async () => {
     if (!domain) return;
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setError(null);
     setPartialErrors([]);
@@ -177,12 +186,13 @@ export function DomainDrilldown({
           to: toTs,
           limit: 100,
         });
+        if (fetchSeqRef.current !== seq) return;
         setData(res);
       } else {
-        const targets = onlineNodes.map((n) => n.node_id);
+        const targets = onlineNodeIdsKey ? onlineNodeIdsKey.split(',') : [];
         if (targets.length === 0) {
           setData(null);
-          setError(translate(lang, 'common.noData'));
+          setError(translate(langRef.current, 'common.noData'));
           return;
         }
         const settled = await Promise.allSettled(
@@ -194,6 +204,7 @@ export function DomainDrilldown({
             }),
           ),
         );
+        if (fetchSeqRef.current !== seq) return;
         const okParts: DomainDrilldownData[] = [];
         const errs: string[] = [];
         settled.forEach((item, idx) => {
@@ -212,12 +223,15 @@ export function DomainDrilldown({
         }
       }
     } catch (err) {
+      if (fetchSeqRef.current !== seq) return;
       setError(err instanceof Error ? err.message : 'Failed to load domain details');
       setData(null);
     } finally {
-      setLoading(false);
+      if (fetchSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
-  }, [domain, fromTs, lang, onlineNodes, scopeNode, toTs]);
+  }, [domain, fromTs, onlineNodeIdsKey, scopeNode, toTs]);
 
   useEffect(() => {
     if (!domain) return;

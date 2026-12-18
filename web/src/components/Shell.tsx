@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Activity,
   ArrowUpCircle,
@@ -175,6 +175,11 @@ export function Shell({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const mainRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0 });
+  }, [route, selectedNodeId]);
 
   const sidebarNodes = buildSidebarNodes(overview, peers, nodeQpsMap);
   const onlineCount = overview?.online_nodes ?? sidebarNodes.filter((n) => n.status === 'online').length;
@@ -211,7 +216,7 @@ export function Shell({
   };
 
   const renderSidebarBody = (isMobileDrawer: boolean) => (
-    <div className="flex h-full flex-col select-none">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden select-none">
       <div className="flex h-11 shrink-0 items-center justify-between px-4">
         <span className="text-micro font-semibold uppercase tracking-[0.04em]" style={{ color: 'var(--text-muted)' }}>
           {translate(lang, 'shell.datacenter')}
@@ -231,7 +236,7 @@ export function Shell({
         )}
       </div>
 
-      <div className="flex-1 space-y-5 overflow-y-auto px-3 pb-4">
+      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-3 pb-4">
         <nav aria-label={translate(lang, 'shell.navAria')} className="space-y-0.5">
           {CLUSTER_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
@@ -386,7 +391,7 @@ export function Shell({
 
   return (
     <div
-      className="flex h-screen flex-col overflow-hidden"
+      className="fixed inset-0 flex h-dvh w-screen flex-col overflow-hidden"
       style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}
     >
       {/* Global nav: the one true-black strip (docs/DESIGN.md), brand on the left, utilities on the right. */}
@@ -452,10 +457,10 @@ export function Shell({
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 overflow-hidden">
         {!sidebarCollapsed && (
           <aside
-            className="hidden w-64 shrink-0 flex-col border-r lg:flex"
+            className="hidden h-full min-h-0 w-64 shrink-0 flex-col overflow-hidden border-r lg:flex"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
           >
             {renderSidebarBody(false)}
@@ -474,7 +479,7 @@ export function Shell({
           </div>
         )}
 
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {/* Frosted sub-bar: where you are, and the cluster's health at a glance. */}
           <div
             className="apple-subnav z-30 flex h-[52px] shrink-0 items-center justify-between gap-3 border-b px-4 sm:px-6"
@@ -524,7 +529,7 @@ export function Shell({
             </div>
           </div>
 
-          <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-8">
+          <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-4 py-6 sm:px-6 lg:px-8">
             <div className="mx-auto max-w-[1320px]">{children}</div>
           </main>
         </div>

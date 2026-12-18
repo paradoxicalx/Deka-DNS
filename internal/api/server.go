@@ -87,6 +87,8 @@ type Server struct {
 	termSpawner     terminal.Spawner
 	termActive      atomic.Int32
 	termMaxSessions int
+	termDiagFn      func(context.Context) terminal.CapabilityDiagnostics
+	termRepairFn    func(context.Context) (terminal.CapabilityRepairResult, error)
 
 	healthzMu      sync.Mutex
 	healthzCache   *HealthzResponse
@@ -180,6 +182,8 @@ func (s *Server) registerRoutes() {
 	s.localMux.Handle("GET /api/v1/local/health", requireViewer(http.HandlerFunc(s.handleLocalHealth)))
 	s.localMux.Handle("GET /api/v1/local/ws/ping", requireViewer(http.HandlerFunc(s.handleLocalWSPing)))
 	s.localMux.Handle("GET /api/v1/local/ws/terminal", requireAdmin(http.HandlerFunc(s.handleLocalWSTerminal)))
+	s.localMux.Handle("GET /api/v1/local/terminal/diagnostics", requireAdmin(http.HandlerFunc(s.handleLocalTerminalDiagnostics)))
+	s.localMux.Handle("POST /api/v1/local/terminal/repair-capabilities", requireAdmin(http.HandlerFunc(s.handleLocalTerminalRepairCapabilities)))
 	s.localMux.Handle("GET /api/v1/local/edge/stats", requireViewer(http.HandlerFunc(s.handleLocalEdgeStats)))
 	s.localMux.Handle("GET /api/v1/local/komdigi/status", requireViewer(http.HandlerFunc(s.handleLocalKomdigiStatus)))
 	s.localMux.Handle("GET /api/v1/local/rpz/sources", requireViewer(http.HandlerFunc(s.handleLocalRPZSources)))

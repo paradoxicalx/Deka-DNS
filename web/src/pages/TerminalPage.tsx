@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Maximize2, Minimize2, RefreshCw, Terminal as TerminalIcon, Trash2, Unplug } from 'lucide-react';
+import { Check, Copy, Maximize2, Minimize2, RefreshCw, Terminal as TerminalIcon, Trash2, Unplug, Wrench } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { api } from '../lib/api';
 import { translate, type Lang } from '../lib/i18n';
-import type { AuthMeResponse, ClusterOverview, Peer } from '../lib/types';
+import type { AuthMeResponse, ClusterOverview, Peer, TerminalDiagnosticsResponse } from '../lib/types';
 import { HelpTip } from '../components/HelpTip';
 import { StatusBadge } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
@@ -75,12 +75,24 @@ export function TerminalPage({
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [overview, peers]);
 
+  const [autoNodeId, setAutoNodeId] = useState<string>('');
+
+  useEffect(() => {
+    if (!selectedNodeId && !autoNodeId && nodeOptions.length > 0) {
+      const picked = nodeOptions.find((n) => n.online)?.id ?? nodeOptions[0].id;
+      setAutoNodeId(picked);
+    }
+  }, [autoNodeId, nodeOptions, selectedNodeId]);
+
   const activeNodeId = useMemo(() => {
     if (selectedNodeId && nodeOptions.some((n) => n.id === selectedNodeId)) {
       return selectedNodeId;
     }
+    if (autoNodeId && nodeOptions.some((n) => n.id === autoNodeId)) {
+      return autoNodeId;
+    }
     return nodeOptions.find((n) => n.online)?.id ?? nodeOptions[0]?.id ?? '';
-  }, [nodeOptions, selectedNodeId]);
+  }, [autoNodeId, nodeOptions, selectedNodeId]);
 
   const activeNode = nodeOptions.find((n) => n.id === activeNodeId) ?? null;
 
@@ -90,10 +102,21 @@ export function TerminalPage({
   const [fullscreen, setFullscreen] = useState(false);
   const [sessionNonce, setSessionNonce] = useState(0);
 
+  const [diag, setDiag] = useState<TerminalDiagnosticsResponse | null>(null);
+  const [repairPhase, setRepairPhase] = useState<'idle' | 'repairing' | 'reconnecting'>('idle');
+  const [repairNotice, setRepairNotice] = useState<{ kind: 'ok' | 'err' | 'info'; text: string } | null>(null);
+  const [copiedCmd, setCopiedCmd] = useState(false);
+
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const langRef = useRef<Lang>(lang);
+  langRef.current = lang;
+  const diagSeqRef = useRef(0);
+  const repairTimerRef = useRef<number | null>(null);
+  const activeNodeIdRef = useRef(activeNodeId);
+  activeNodeIdRef.current = activeNodeId;
 
   const closeActiveSession = useCallback(() => {
     const ws = wsRef.current;
@@ -199,7 +222,7 @@ export function TerminalPage({
             return;
           }
           if (msg.type === 'exit') {
-            term.writeln(`\r\n[${translate(lang, 'terminal.shellExitMsg')}: code=${msg.code ?? 0}]`);
+            term.writeln(`\r\n[${translate(langRef.current, 'terminal.shellExitMsg')}: code=${msg.code ?? 0}]`);
             setConnState('disconnected');
             return;
           }
@@ -253,7 +276,7 @@ export function TerminalPage({
       termRef.current = null;
       fitRef.current = null;
     };
-  }, [activeNodeId, closeActiveSession, isAdmin, lang, sessionNonce]);
+  }, [activeNodeId, closeActiveSession, isAdmin, sessionNonce]);
 
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -286,6 +309,123 @@ export function TerminalPage({
   const handleReconnect = () => {
     closeActiveSession();
     setSessionNonce((n) => n + 1);
+  };
+
+  useEffect(() => {
+    const seq = ++diagSeqRef.current;
+    if (repairTimerRef.current !== null) {
+      window.clearTimeout(repairTimerRef.current);
+      repairTimerRef.current = null;
+    }
+    setRepairPhase('idle');
+    setDiag(null);
+    setRepairNotice(null);
+    setCopiedCmd(false);
+
+    if (!isAdmin || !activeNodeId) return;
+
+    void api
+      .nodeTerminalDiagnostics(activeNodeId)
+      .then((res) => {
+        if (diagSeqRef.current !== seq) return;
+        setDiag(res);
+      })
+      .catch(() => {
+        // Ignore diagnostics failure on offline or older nodes
+      });
+
+    return () => {
+      if (repairTimerRef.current !== null) {
+        window.clearTimeout(repairTimerRef.current);
+        repairTimerRef.current = null;
+      }
+    };
+  }, [activeNodeId, isAdmin]);
+
+  const handleCopyManualCmd = async (cmd: string) => {
+    try {
+      await navigator.clipboard?.writeText(cmd);
+      setCopiedCmd(true);
+      window.setTimeout(() => setCopiedCmd(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleRepairCapabilities = async () => {
+    if (!isAdmin || !activeNodeId || repairPhase !== 'idle') return;
+    const targetNodeId = activeNodeId;
+    setRepairPhase('repairing');
+    setRepairNotice(null);
+    try {
+      const res = await api.nodeTerminalRepairCapabilities(targetNodeId);
+      if (activeNodeIdRef.current !== targetNodeId) return;
+      if (!res.async) {
+        const nextDiag = await api.nodeTerminalDiagnostics(targetNodeId).catch(() => null);
+        if (activeNodeIdRef.current !== targetNodeId) return;
+        if (nextDiag) setDiag(nextDiag);
+        setRepairPhase('idle');
+        setRepairNotice({
+          kind: 'ok',
+          text: res.message || translate(langRef.current, 'terminal.capRepairedOk'),
+        });
+        return;
+      }
+
+      closeActiveSession();
+      setConnState('disconnected');
+      setRepairPhase('reconnecting');
+      setRepairNotice({
+        kind: 'info',
+        text: translate(langRef.current, 'terminal.capReconnecting'),
+      });
+
+      let attempts = 0;
+      const pollRepair = async () => {
+        if (activeNodeIdRef.current !== targetNodeId) return;
+        attempts += 1;
+        try {
+          const nextDiag = await api.nodeTerminalDiagnostics(targetNodeId);
+          if (activeNodeIdRef.current !== targetNodeId) return;
+          if (!nextDiag.capabilities_restricted) {
+            repairTimerRef.current = null;
+            setDiag(nextDiag);
+            setRepairPhase('idle');
+            setRepairNotice({
+              kind: 'ok',
+              text: translate(langRef.current, 'terminal.capRepairedOk'),
+            });
+            setSessionNonce((n) => n + 1);
+            return;
+          }
+        } catch {
+          // control plane is restarting; keep polling
+        }
+        if (attempts >= 20) {
+          repairTimerRef.current = null;
+          setRepairPhase('idle');
+          setRepairNotice({
+            kind: 'err',
+            text: translate(langRef.current, 'terminal.capRepairTimeout'),
+          });
+          return;
+        }
+        repairTimerRef.current = window.setTimeout(() => {
+          void pollRepair();
+        }, 2000);
+      };
+
+      repairTimerRef.current = window.setTimeout(() => {
+        void pollRepair();
+      }, 2000);
+    } catch (err) {
+      if (activeNodeIdRef.current !== targetNodeId) return;
+      setRepairPhase('idle');
+      setRepairNotice({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Capability repair failed',
+      });
+    }
   };
 
   if (!isAdmin) {
@@ -336,6 +476,71 @@ export function TerminalPage({
       {errMsg && (
         <Notice tone="danger" onDismiss={() => setErrMsg(null)} dismissLabel={translate(lang, 'common.close')}>
           <span className="font-mono-tabular">{errMsg}</span>
+        </Notice>
+      )}
+
+      {repairNotice && (
+        <Notice
+          tone={repairNotice.kind === 'err' ? 'danger' : repairNotice.kind}
+          onDismiss={repairPhase === 'idle' ? () => setRepairNotice(null) : undefined}
+          dismissLabel={translate(lang, 'common.close')}
+        >
+          {repairNotice.text}
+        </Notice>
+      )}
+
+      {diag?.capabilities_restricted && repairPhase !== 'reconnecting' && (
+        <Notice
+          tone="warn"
+          title={translate(lang, 'terminal.capAlertTitle')}
+          action={
+            diag.can_auto_repair ? (
+              <Button
+                size="sm"
+                variant="primary"
+                icon={Wrench}
+                loading={repairPhase === 'repairing'}
+                onClick={() => void handleRepairCapabilities()}
+              >
+                {repairPhase === 'repairing'
+                  ? translate(lang, 'terminal.capRepairing')
+                  : diag.needs_restart_only
+                    ? translate(lang, 'terminal.capRestartBtn')
+                    : translate(lang, 'terminal.capRepairBtn')}
+              </Button>
+            ) : undefined
+          }
+        >
+          <div className="space-y-2">
+            <p className="m-0">
+              {diag.can_auto_repair
+                ? diag.needs_restart_only
+                  ? translate(lang, 'terminal.capAlertRestartOnlyDesc')
+                  : translate(lang, 'terminal.capAlertDesc')
+                : translate(lang, 'terminal.capAlertManualDesc')}
+            </p>
+            <div className="font-mono-tabular text-caption" style={{ color: 'var(--text-muted)' }}>
+              CapBnd: {diag.cap_bnd || '-'} · Unit: {diag.unit_path}
+            </div>
+            {!diag.can_auto_repair && diag.manual_command && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <code
+                  className="min-w-0 flex-1 overflow-x-auto rounded-ctl border px-3 py-1.5 font-mono-tabular text-caption"
+                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-inset)', color: 'var(--text-primary)' }}
+                >
+                  {diag.manual_command}
+                </code>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={copiedCmd ? Check : Copy}
+                  onClick={() => void handleCopyManualCmd(diag.manual_command!)}
+                >
+                  {copiedCmd ? translate(lang, 'terminal.capCopied') : translate(lang, 'terminal.capCopyCmd')}
+                </Button>
+              </div>
+            )}
+          </div>
         </Notice>
       )}
 

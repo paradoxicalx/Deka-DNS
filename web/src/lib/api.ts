@@ -571,6 +571,17 @@ export const api = {
   nodeWsTerminalUrl: (nodeId: string, cols = 120, rows = 36) =>
     wsUrl(`${nodeBase(nodeId)}/ws/terminal`, { cols, rows }),
 
+  nodeTerminalDiagnostics: (nodeId: string) =>
+    request<import('./types').TerminalDiagnosticsResponse>(`${nodeBase(nodeId)}/terminal/diagnostics`, {
+      method: 'GET',
+    }),
+
+  nodeTerminalRepairCapabilities: (nodeId: string) =>
+    request<import('./types').TerminalRepairCapabilitiesResponse>(
+      `${nodeBase(nodeId)}/terminal/repair-capabilities`,
+      { method: 'POST' },
+    ),
+
   localHealth: () =>
     request<LocalHealthResponse>('/api/v1/local/health', { method: 'GET' }, { suppressAuthRedirect: true }),
 

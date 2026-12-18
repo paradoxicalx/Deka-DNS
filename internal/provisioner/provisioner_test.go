@@ -1249,3 +1249,86 @@ func TestSSHSessionExecSFTPAndCancelRace(t *testing.T) {
 		t.Fatalf("Close failed: %v", err)
 	}
 }
+
+func TestProvisionNode_Ubuntu24UnboundSetupAndResolvedStub(t *testing.T) {
+	t.Parallel()
+
+	artDir := t.TempDir()
+	createFakeArtifacts(t, artDir, "amd64")
+
+	sess := newMockRemoteSession()
+	sess.osRelease = "ID=ubuntu\nVERSION_ID=\"24.04\"\n"
+	sess.arch = "x86_64"
+	sess.unboundFound = false
+	sess.unboundHintsOut = "HINTS:/usr/share/dns/root.hints\nKEY:/var/lib/unbound/root.key\nTRUST_IN_DROPIN:1\n"
+
+	spec := TargetSpec{
+		Host:              "103.180.196.170",
+		Port:              22,
+		Username:          "root",
+		Password:          "secret-pass",
+		TrustHostKey:      true,
+		NodeName:          "ns2",
+		AdvertiseAddr:     "103.180.196.170:8443",
+		NodeRole:          config.RoleResolver,
+		JoinToken:         "deka_join_tok_test_999",
+		RollbackOnFailure: true,
+	}
+
+	verifyFn := func(_ context.Context, _ RemoteSession, _ TargetSpec) error {
+		return nil
+	}
+
+	cfg := EngineConfig{
+		ArtifactDir:   artDir,
+		VerifyTimeout: 5 * time.Second,
+	}
+
+	if _, err := ProvisionNode(context.Background(), cfg, sess, spec, nil, verifyFn, nil); err != nil {
+		t.Fatalf("ProvisionNode failed: %v", err)
+	}
+
+	var aptInstallDNSRootData bool
+	var setupIdx, checkConfIdx, resolvconfDisableIdx, resolvedNoStubIdx, edgeRestartIdx int = -1, -1, -1, -1, -1
+	for i, cmd := range sess.commands {
+		if strings.Contains(cmd, "apt-get install") && strings.Contains(cmd, "dns-root-data") {
+			aptInstallDNSRootData = true
+		}
+		if strings.Contains(cmd, "unbound-control-setup") && setupIdx < 0 {
+			setupIdx = i
+		}
+		if strings.Contains(cmd, "unbound-checkconf") && checkConfIdx < 0 {
+			checkConfIdx = i
+		}
+		if strings.Contains(cmd, "unbound-resolvconf.service") && resolvconfDisableIdx < 0 {
+			resolvconfDisableIdx = i
+		}
+		if strings.Contains(cmd, "DNSStubListener=no") && resolvedNoStubIdx < 0 {
+			resolvedNoStubIdx = i
+		}
+		if strings.Contains(cmd, "systemctl restart deka-edge") && edgeRestartIdx < 0 {
+			edgeRestartIdx = i
+		}
+	}
+
+	if !aptInstallDNSRootData {
+		t.Fatalf("expected apt-get install to include dns-root-data; commands=%v", sess.commands)
+	}
+	if setupIdx < 0 || checkConfIdx < 0 || setupIdx >= checkConfIdx {
+		t.Fatalf("expected unbound-control-setup before unbound-checkconf (setup=%d, checkconf=%d)", setupIdx, checkConfIdx)
+	}
+	if resolvconfDisableIdx < 0 {
+		t.Fatalf("expected unbound-resolvconf.service to be disabled")
+	}
+	if resolvedNoStubIdx < 0 || edgeRestartIdx < 0 || resolvedNoStubIdx >= edgeRestartIdx {
+		t.Fatalf("expected DNSStubListener=no before systemctl restart deka-edge (resolved=%d, edge=%d)", resolvedNoStubIdx, edgeRestartIdx)
+	}
+
+	confBytes, ok := sess.files["/etc/unbound/unbound.conf.d/deka-dns.conf"]
+	if !ok {
+		t.Fatalf("missing /etc/unbound/unbound.conf.d/deka-dns.conf")
+	}
+	if strings.Contains(string(confBytes), "auto-trust-anchor-file:") {
+		t.Fatalf("expected auto-trust-anchor-file omitted when TRUST_IN_DROPIN:1 is present, got:\n%s", string(confBytes))
+	}
+}

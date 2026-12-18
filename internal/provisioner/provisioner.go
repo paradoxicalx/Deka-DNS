@@ -236,6 +236,8 @@ func ProvisionNode(
 		return rollbackIfNeeded(err)
 	}
 
+	disableResolvedStubListener(ctx, sess, safeLog)
+
 	if err := startDekaServices(ctx, sess, safeLog); err != nil {
 		return rollbackIfNeeded(err)
 	}
@@ -429,7 +431,7 @@ func ensureUnboundConfigured(ctx context.Context, sess RemoteSession, report Pre
 		var installCmd string
 		switch report.PackageManager {
 		case "apt":
-			installCmd = "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq unbound"
+			installCmd = "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq unbound dns-root-data"
 		case "dnf":
 			installCmd = "dnf install -y -q unbound"
 		default:
@@ -439,6 +441,8 @@ func ensureUnboundConfigured(ctx context.Context, sess RemoteSession, report Pre
 			return "", fmt.Errorf("install unbound: %w (%s)", err, strings.TrimSpace(stderr))
 		}
 	}
+
+	_, _, _ = sess.Run(ctx, "systemctl disable --now unbound-resolvconf.service >/dev/null 2>&1 || true")
 
 	confPath := detectUnboundConfPath(ctx, sess, report)
 	rootHintsPath, trustAnchorPath := detectUnboundDataPaths(ctx, sess)
@@ -457,6 +461,13 @@ func ensureUnboundConfigured(ctx context.Context, sess RemoteSession, report Pre
 	if err := sess.UploadBytes(ctx, confPath, []byte(rendered), 0o644); err != nil {
 		return "", fmt.Errorf("upload unbound config: %w", err)
 	}
+
+	logStepFn("Ensuring Unbound remote-control TLS keys exist")
+	setupCmd := `sh -c 'if [ ! -f /etc/unbound/unbound_server.key ]; then if [ -x /usr/sbin/unbound-control-setup ]; then /usr/sbin/unbound-control-setup >/dev/null; elif [ -x /usr/bin/unbound-control-setup ]; then /usr/bin/unbound-control-setup >/dev/null; else unbound-control-setup >/dev/null; fi; fi'`
+	if _, stderr, err := sess.Run(ctx, setupCmd); err != nil {
+		return "", fmt.Errorf("unbound-control-setup failed: %w (%s)", err, strings.TrimSpace(stderr))
+	}
+
 	if _, stderr, err := sess.Run(ctx, "unbound-checkconf "+ShellQuote(confPath)); err != nil {
 		return "", fmt.Errorf("unbound-checkconf failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}
@@ -480,19 +491,33 @@ func detectUnboundConfPath(ctx context.Context, sess RemoteSession, report Prefl
 }
 
 func detectUnboundDataPaths(ctx context.Context, sess RemoteSession) (rootHints, trustAnchor string) {
-	out, _, err := sess.Run(ctx, `sh -c 'for p in /usr/share/dns/root.hints /var/lib/unbound/root.hints /etc/unbound/root.hints /etc/unbound/named.root; do if [ -f "$p" ]; then echo "HINTS:$p"; break; fi; done; for p in /var/lib/unbound/root.key /etc/unbound/root.key /usr/share/dns/root.key; do if [ -f "$p" ]; then echo "KEY:$p"; break; fi; done'`)
+	out, _, err := sess.Run(ctx, `sh -c 'for p in /usr/share/dns/root.hints /var/lib/unbound/root.hints /etc/unbound/root.hints /etc/unbound/named.root; do if [ -f "$p" ]; then echo "HINTS:$p"; break; fi; done; for p in /var/lib/unbound/root.key /etc/unbound/root.key /usr/share/dns/root.key; do if [ -f "$p" ]; then echo "KEY:$p"; break; fi; done; if [ -f /etc/unbound/unbound.conf.d/root-auto-trust-anchor-file.conf ] && grep -qsE "^[[:space:]]*auto-trust-anchor-file:" /etc/unbound/unbound.conf.d/root-auto-trust-anchor-file.conf; then echo "TRUST_IN_DROPIN:1"; fi'`)
 	if err != nil {
 		return "", ""
 	}
+	var trustInDropin bool
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "HINTS:") {
 			rootHints = strings.TrimSpace(strings.TrimPrefix(line, "HINTS:"))
 		} else if strings.HasPrefix(line, "KEY:") {
 			trustAnchor = strings.TrimSpace(strings.TrimPrefix(line, "KEY:"))
+		} else if line == "TRUST_IN_DROPIN:1" {
+			trustInDropin = true
 		}
 	}
+	if trustInDropin {
+		trustAnchor = ""
+	}
 	return rootHints, trustAnchor
+}
+
+func disableResolvedStubListener(ctx context.Context, sess RemoteSession, logStepFn func(string, ...any)) {
+	cmd := `sh -c 'if systemctl is-active --quiet systemd-resolved 2>/dev/null; then mkdir -p /etc/systemd/resolved.conf.d && printf "[Resolve]\nDNSStubListener=no\n" > /etc/systemd/resolved.conf.d/no-stub.conf && systemctl restart systemd-resolved && if [ -f /run/systemd/resolve/resolv.conf ]; then ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf; fi; echo "DISABLED"; fi'`
+	out, _, err := sess.Run(ctx, cmd)
+	if err == nil && strings.Contains(out, "DISABLED") {
+		logStepFn("Disabled systemd-resolved stub listener (:53)")
+	}
 }
 
 func detectRemoteResources(ctx context.Context, sess RemoteSession) (numCPU, totalRAMMB int) {

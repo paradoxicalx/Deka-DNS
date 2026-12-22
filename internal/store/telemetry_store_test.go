@@ -53,8 +53,8 @@ func TestMigration003TablesAndIdempotency(t *testing.T) {
 	if err := st2.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migrations); err != nil {
 		t.Fatal(err)
 	}
-	if migrations != 8 {
-		t.Fatalf("expected 8 applied migrations, got %d", migrations)
+	if migrations != 9 {
+		t.Fatalf("expected 9 applied migrations, got %d", migrations)
 	}
 }
 
@@ -706,5 +706,64 @@ func TestListRefusedClientsMergesRollupsAndRaw(t *testing.T) {
 	}
 	if len(filtered) != 1 || filtered[0].ClientIP != "10.101.0.9" {
 		t.Fatalf("unexpected search result: %+v", filtered)
+	}
+}
+
+func TestListDomainRollupsOnlyBlockedUsesPartialIndexAndPreservesTotals(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "blocked_idx.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	var h1 int64 = 1795350000
+	h2 := h1 + 3600
+	if err := st.UpsertHourlyRollups(ctx, []DomainHourlyStat{
+		{HourTS: h1, Domain: "mixed.example.com", TotalCount: 100, BlockedCount: 0, CacheHitCount: 40},
+		{HourTS: h2, Domain: "mixed.example.com", TotalCount: 50, BlockedCount: 50, CacheHitCount: 10},
+		{HourTS: h1, Domain: "clean.example.com", TotalCount: 500, BlockedCount: 0},
+	}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := st.ListDomainRollups(ctx, h1, h2, "", true, 50, 0)
+	if err != nil {
+		t.Fatalf("ListDomainRollups onlyBlocked: %v", err)
+	}
+	if len(got) != 1 || got[0].Domain != "mixed.example.com" {
+		t.Fatalf("expected only mixed.example.com, got %+v", got)
+	}
+	if got[0].TotalCount != 150 || got[0].BlockedCount != 50 || got[0].CacheHitCount != 50 {
+		t.Fatalf("expected totals across all hours (total=150, blocked=50, cache=50), got %+v", got[0])
+	}
+
+	rows, err := st.db.QueryContext(ctx,
+		`EXPLAIN QUERY PLAN
+		 SELECT 0, domain, SUM(total_count), SUM(blocked_count), SUM(cache_hit_count), SUM(error_count), SUM(latency_sum_us)
+		 FROM domain_hourly_stats
+		 WHERE hour_ts >= ? AND hour_ts <= ?
+		   AND domain IN (SELECT DISTINCT domain FROM domain_hourly_stats WHERE hour_ts >= ? AND hour_ts <= ? AND blocked_count > 0)
+		 GROUP BY domain`,
+		h1, h2, h1, h2,
+	)
+	if err != nil {
+		t.Fatalf("EXPLAIN QUERY PLAN: %v", err)
+	}
+	defer rows.Close()
+
+	var usedPartialIndex bool
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(detail, "idx_domain_hourly_stats_blocked_hour") {
+			usedPartialIndex = true
+		}
+	}
+	if !usedPartialIndex {
+		t.Fatalf("expected EXPLAIN QUERY PLAN to use idx_domain_hourly_stats_blocked_hour")
 	}
 }

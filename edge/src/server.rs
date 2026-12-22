@@ -136,15 +136,48 @@ impl DropLogThrottle {
 /// Maximum time to wait for active UDP/TCP tasks to drain during graceful shutdown.
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// Binds a UDP socket at `addr`, setting `IPV6_V6ONLY` for IPv6 sockets so dual-stack
+/// `0.0.0.0` + `[::]` binds never conflict regardless of OS sysctl defaults.
+fn bind_udp_socket(addr: SocketAddr) -> io::Result<UdpSocket> {
+    let sock = socket2::Socket::new(
+        socket2::Domain::for_address(addr),
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    if addr.is_ipv6() {
+        sock.set_only_v6(true)?;
+    }
+    sock.set_nonblocking(true)?;
+    sock.bind(&addr.into())?;
+    UdpSocket::from_std(sock.into())
+}
+
+/// Binds a TCP listener at `addr`, setting `SO_REUSEADDR` and (for IPv6) `IPV6_V6ONLY`.
+fn bind_tcp_listener(addr: SocketAddr) -> io::Result<TcpListener> {
+    let sock = socket2::Socket::new(
+        socket2::Domain::for_address(addr),
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )?;
+    sock.set_reuse_address(true)?;
+    if addr.is_ipv6() {
+        sock.set_only_v6(true)?;
+    }
+    sock.set_nonblocking(true)?;
+    sock.bind(&addr.into())?;
+    sock.listen(1024)?;
+    TcpListener::from_std(sock.into())
+}
+
 /// Async UDP, TCP, and optional DNS-over-TLS (`:853`) DNS server backed by [`EdgeRuntime`].
 #[derive(Debug)]
 pub struct DnsServer {
-    udp_socket: Arc<UdpSocket>,
-    tcp_listener: TcpListener,
-    udp_addr: SocketAddr,
-    tcp_addr: SocketAddr,
-    dot_listener: Option<TcpListener>,
-    dot_addr: Option<SocketAddr>,
+    udp_sockets: Vec<Arc<UdpSocket>>,
+    tcp_listeners: Vec<TcpListener>,
+    udp_addrs: Vec<SocketAddr>,
+    tcp_addrs: Vec<SocketAddr>,
+    dot_listeners: Vec<TcpListener>,
+    dot_addrs: Vec<SocketAddr>,
     dot_tls: Option<Arc<DynamicTlsAcceptor>>,
     runtime: Arc<EdgeRuntime>,
     tcp_limits: TcpLimits,
@@ -157,18 +190,45 @@ impl DnsServer {
         tcp_addr: SocketAddr,
         runtime: Arc<EdgeRuntime>,
     ) -> io::Result<Self> {
-        let udp_socket = Arc::new(UdpSocket::bind(udp_addr).await?);
-        let tcp_listener = TcpListener::bind(tcp_addr).await?;
-        let udp_addr = udp_socket.local_addr()?;
-        let tcp_addr = tcp_listener.local_addr()?;
+        Self::bind_many(&[udp_addr], &[tcp_addr], runtime).await
+    }
+
+    /// Binds one or more UDP sockets and TCP listeners to the configured addresses.
+    pub async fn bind_many(
+        udp_addrs: &[SocketAddr],
+        tcp_addrs: &[SocketAddr],
+        runtime: Arc<EdgeRuntime>,
+    ) -> io::Result<Self> {
+        if udp_addrs.is_empty() || tcp_addrs.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "at least one UDP and one TCP listen address are required",
+            ));
+        }
+
+        let mut udp_sockets = Vec::with_capacity(udp_addrs.len());
+        let mut bound_udp_addrs = Vec::with_capacity(udp_addrs.len());
+        for &addr in udp_addrs {
+            let sock = bind_udp_socket(addr)?;
+            bound_udp_addrs.push(sock.local_addr()?);
+            udp_sockets.push(Arc::new(sock));
+        }
+
+        let mut tcp_listeners = Vec::with_capacity(tcp_addrs.len());
+        let mut bound_tcp_addrs = Vec::with_capacity(tcp_addrs.len());
+        for &addr in tcp_addrs {
+            let listener = bind_tcp_listener(addr)?;
+            bound_tcp_addrs.push(listener.local_addr()?);
+            tcp_listeners.push(listener);
+        }
 
         Ok(Self {
-            udp_socket,
-            tcp_listener,
-            udp_addr,
-            tcp_addr,
-            dot_listener: None,
-            dot_addr: None,
+            udp_sockets,
+            tcp_listeners,
+            udp_addrs: bound_udp_addrs,
+            tcp_addrs: bound_tcp_addrs,
+            dot_listeners: Vec::new(),
+            dot_addrs: Vec::new(),
             dot_tls: None,
             runtime,
             tcp_limits: TcpLimits::default(),
@@ -177,16 +237,40 @@ impl DnsServer {
 
     /// Binds an optional DNS-over-TLS (`:853`) TCP+TLS listener using `tls`.
     pub async fn with_dot(
-        mut self,
+        self,
         dot_addr: SocketAddr,
         tls: Arc<DynamicTlsAcceptor>,
     ) -> io::Result<Self> {
-        let dot_listener = TcpListener::bind(dot_addr).await?;
-        let bound = dot_listener.local_addr()?;
-        self.dot_listener = Some(dot_listener);
-        self.dot_addr = Some(bound);
-        self.dot_tls = Some(tls);
+        self.with_dot_many(&[dot_addr], tls).await
+    }
+
+    /// Binds one or more optional DNS-over-TLS (`:853`) TCP+TLS listeners using `tls`.
+    pub async fn with_dot_many(
+        mut self,
+        dot_addrs: &[SocketAddr],
+        tls: Arc<DynamicTlsAcceptor>,
+    ) -> io::Result<Self> {
+        self.bind_dot(dot_addrs, tls).await?;
         Ok(self)
+    }
+
+    /// Binds one or more optional DNS-over-TLS (`:853`) TCP+TLS listeners on an existing server.
+    pub async fn bind_dot(
+        &mut self,
+        dot_addrs: &[SocketAddr],
+        tls: Arc<DynamicTlsAcceptor>,
+    ) -> io::Result<()> {
+        let mut listeners = Vec::with_capacity(dot_addrs.len());
+        let mut bound_addrs = Vec::with_capacity(dot_addrs.len());
+        for &addr in dot_addrs {
+            let listener = bind_tcp_listener(addr)?;
+            bound_addrs.push(listener.local_addr()?);
+            listeners.push(listener);
+        }
+        self.dot_listeners.extend(listeners);
+        self.dot_addrs.extend(bound_addrs);
+        self.dot_tls = Some(tls);
+        Ok(())
     }
 
     /// Overrides the per-connection TCP limits.
@@ -196,48 +280,83 @@ impl DnsServer {
         self
     }
 
-    /// Returns the bound local UDP socket address.
+    /// Returns the primary bound local UDP socket address.
     pub fn udp_local_addr(&self) -> SocketAddr {
-        self.udp_addr
+        self.udp_addrs[0]
     }
 
-    /// Returns the bound local TCP listener address.
+    /// Returns all bound local UDP socket addresses.
+    pub fn udp_local_addrs(&self) -> &[SocketAddr] {
+        &self.udp_addrs
+    }
+
+    /// Returns the primary bound local TCP listener address.
     pub fn tcp_local_addr(&self) -> SocketAddr {
-        self.tcp_addr
+        self.tcp_addrs[0]
     }
 
-    /// Returns the bound local DNS-over-TLS (`:853`) address if configured.
+    /// Returns all bound local TCP listener addresses.
+    pub fn tcp_local_addrs(&self) -> &[SocketAddr] {
+        &self.tcp_addrs
+    }
+
+    /// Returns the primary bound local DNS-over-TLS (`:853`) address if configured.
     pub fn dot_local_addr(&self) -> Option<SocketAddr> {
-        self.dot_addr
+        self.dot_addrs.first().copied()
+    }
+
+    /// Returns all bound local DNS-over-TLS (`:853`) addresses.
+    pub fn dot_local_addrs(&self) -> &[SocketAddr] {
+        &self.dot_addrs
     }
 
     /// Runs the UDP, TCP, and optional DoT server loops concurrently until `shutdown` becomes `true`.
     pub async fn serve(self, shutdown: watch::Receiver<bool>) {
         let Self {
-            udp_socket,
-            tcp_listener,
-            udp_addr: _,
-            tcp_addr: _,
-            dot_listener,
-            dot_addr: _,
+            udp_sockets,
+            tcp_listeners,
+            udp_addrs: _,
+            tcp_addrs: _,
+            dot_listeners,
+            dot_addrs: _,
             dot_tls,
             runtime,
             tcp_limits,
         } = self;
 
-        let udp_loop = run_udp_loop(udp_socket, Arc::clone(&runtime), shutdown.clone());
-        let tcp_loop = run_tcp_loop(
-            tcp_listener,
-            Arc::clone(&runtime),
-            shutdown.clone(),
-            tcp_limits,
-        );
-        let dot_loop = async move {
-            if let (Some(dl), Some(tls)) = (dot_listener, dot_tls) {
-                run_dot_loop(dl, tls, runtime, shutdown, tcp_limits).await;
+        let mut loops = JoinSet::new();
+        for udp_socket in udp_sockets {
+            loops.spawn(run_udp_loop(
+                udp_socket,
+                Arc::clone(&runtime),
+                shutdown.clone(),
+            ));
+        }
+        for tcp_listener in tcp_listeners {
+            loops.spawn(run_tcp_loop(
+                tcp_listener,
+                Arc::clone(&runtime),
+                shutdown.clone(),
+                tcp_limits,
+            ));
+        }
+        if let Some(tls) = dot_tls {
+            for dot_listener in dot_listeners {
+                loops.spawn(run_dot_loop(
+                    dot_listener,
+                    Arc::clone(&tls),
+                    Arc::clone(&runtime),
+                    shutdown.clone(),
+                    tcp_limits,
+                ));
             }
-        };
-        tokio::join!(udp_loop, tcp_loop, dot_loop);
+        }
+
+        while let Some(res) = loops.join_next().await {
+            if let Err(err) = res {
+                tracing::error!("DNS listener loop panicked: {err}");
+            }
+        }
     }
 }
 
@@ -784,6 +903,113 @@ mod tests {
         let msg = Message::from_vec(&body).unwrap();
         assert_eq!(msg.metadata.id, 0x1234);
         assert_eq!(msg.metadata.response_code, ResponseCode::Refused);
+
+        let _ = shutdown_tx.send(true);
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dual_stack_bind_many_serves_ipv4_and_ipv6_udp_tcp_and_dot() {
+        use hickory_proto::op::{Message, ResponseCode};
+        use tempfile::tempdir;
+        use tokio::net::UdpSocket as TokioUdpSocket;
+        use tokio_rustls::TlsConnector;
+        use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+        use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+
+        let dir = tempdir().unwrap();
+        let rcgen_cert = rcgen::generate_simple_self_signed(vec!["dns.deka.test".into()]).unwrap();
+        let cert_path = dir.path().join("dot.crt");
+        let key_path = dir.path().join("dot.key");
+        std::fs::write(&cert_path, rcgen_cert.cert.pem()).unwrap();
+        std::fs::write(&key_path, rcgen_cert.key_pair.serialize_pem()).unwrap();
+
+        let dyn_tls = Arc::new(DynamicTlsAcceptor::from_pem_files(&cert_path, &key_path).unwrap());
+        let v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let v6 = SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST), 0);
+
+        let server = DnsServer::bind_many(&[v4, v6], &[v4, v6], make_empty_runtime())
+            .await
+            .unwrap()
+            .with_dot_many(&[v4, v6], dyn_tls)
+            .await
+            .unwrap();
+
+        assert_eq!(server.udp_local_addrs().len(), 2);
+        assert_eq!(server.tcp_local_addrs().len(), 2);
+        assert_eq!(server.dot_local_addrs().len(), 2);
+
+        let udp_v6 = server.udp_local_addrs()[1];
+        let tcp_v6 = server.tcp_local_addrs()[1];
+        let dot_v6 = server.dot_local_addrs()[1];
+        assert!(udp_v6.is_ipv6());
+        assert!(tcp_v6.is_ipv6());
+        assert!(dot_v6.is_ipv6());
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let handle = tokio::spawn(server.serve(shutdown_rx));
+
+        // 1. UDP over IPv6 loopback
+        let udp_client = TokioUdpSocket::bind("[::1]:0").await.unwrap();
+        let frame = sample_query_frame(0x2201);
+        udp_client.send_to(&frame[2..], udp_v6).await.unwrap();
+        let mut udp_buf = [0u8; 512];
+        let (n, _) =
+            tokio::time::timeout(Duration::from_secs(2), udp_client.recv_from(&mut udp_buf))
+                .await
+                .unwrap()
+                .unwrap();
+        let udp_msg = Message::from_vec(&udp_buf[..n]).unwrap();
+        assert_eq!(udp_msg.metadata.id, 0x2201);
+        assert_eq!(udp_msg.metadata.response_code, ResponseCode::Refused);
+
+        // 2. TCP over IPv6 loopback
+        let mut tcp_stream = TcpStream::connect(tcp_v6).await.unwrap();
+        tcp_stream
+            .write_all(&sample_query_frame(0x2202))
+            .await
+            .unwrap();
+        let mut len_buf = [0u8; 2];
+        tokio::time::timeout(Duration::from_secs(2), tcp_stream.read_exact(&mut len_buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut tcp_body = vec![0u8; usize::from(u16::from_be_bytes(len_buf))];
+        tcp_stream.read_exact(&mut tcp_body).await.unwrap();
+        let tcp_msg = Message::from_vec(&tcp_body).unwrap();
+        assert_eq!(tcp_msg.metadata.id, 0x2202);
+        assert_eq!(tcp_msg.metadata.response_code, ResponseCode::Refused);
+
+        // 3. DoT over IPv6 loopback
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(CertificateDer::from(rcgen_cert.cert.der().to_vec()))
+            .unwrap();
+        let client_cfg = ClientConfig::builder_with_provider(crate::tls::ring_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(client_cfg));
+        let dot_tcp = TcpStream::connect(dot_v6).await.unwrap();
+        let mut tls_stream = connector
+            .connect(ServerName::try_from("dns.deka.test").unwrap(), dot_tcp)
+            .await
+            .unwrap();
+        tls_stream
+            .write_all(&sample_query_frame(0x2203))
+            .await
+            .unwrap();
+        tls_stream.flush().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), tls_stream.read_exact(&mut len_buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut dot_body = vec![0u8; usize::from(u16::from_be_bytes(len_buf))];
+        tls_stream.read_exact(&mut dot_body).await.unwrap();
+        let dot_msg = Message::from_vec(&dot_body).unwrap();
+        assert_eq!(dot_msg.metadata.id, 0x2203);
+        assert_eq!(dot_msg.metadata.response_code, ResponseCode::Refused);
 
         let _ = shutdown_tx.send(true);
         handle.await.unwrap();

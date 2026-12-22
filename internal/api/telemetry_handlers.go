@@ -266,7 +266,7 @@ func (s *Server) handleClusterTelemetrySummary(w http.ResponseWriter, r *http.Re
 	}
 	peerQuery.Set("top", strconv.Itoa(topLimit))
 
-	summaries, unreachable := fanoutPeers(ctx, s, peers, func(peerCtx context.Context, p store.Peer) (store.TelemetrySummary, error) {
+	summaries, unreachable := fanoutPeersWithTimeout(ctx, clusterTelemetryBudget(s.peerTimeout, topLimit, fromTS, toTS), peers, func(peerCtx context.Context, p store.Peer) (store.TelemetrySummary, error) {
 		if p.NodeID == s.mgr.SelfID() {
 			return s.store.QueryTelemetrySummary(peerCtx, fromTS, toTS, topLimit)
 		}
@@ -374,7 +374,7 @@ func (s *Server) handleClusterTelemetryDomains(w http.ResponseWriter, r *http.Re
 	peerQuery.Set("limit", strconv.Itoa(fetchLimit))
 	peerQuery.Set("offset", "0")
 
-	perNode, unreachable := fanoutPeersWithTimeout(ctx, clusterFetchBudget(s.peerTimeout, fetchLimit), peers, func(peerCtx context.Context, p store.Peer) ([]store.DomainHourlyStat, error) {
+	perNode, unreachable := fanoutPeersWithTimeout(ctx, clusterTelemetryBudget(s.peerTimeout, fetchLimit, fromTS, toTS), peers, func(peerCtx context.Context, p store.Peer) ([]store.DomainHourlyStat, error) {
 		if p.NodeID == s.mgr.SelfID() {
 			if fetchLimit > maxTelemetryLimit {
 				return s.fetchLocalDomainsChunked(peerCtx, fromTS, toTS, search, onlyBlocked, fetchLimit)
@@ -1195,6 +1195,19 @@ func clusterFetchBudget(peerTimeout time.Duration, fetchLimit int) time.Duration
 	}
 	chunks := (fetchLimit + exportChunkSize - 1) / exportChunkSize
 	return min(peerTimeout*time.Duration(chunks), max(peerTimeout*10, 30*time.Second))
+}
+
+// clusterTelemetryBudget extends clusterFetchBudget for multi-day (>24h or unbounded) telemetry
+// rollup queries across peers so 7d/30d aggregations do not hit a short per-peer RPC timeout.
+func clusterTelemetryBudget(peerTimeout time.Duration, fetchLimit int, fromTS, toTS int64) time.Duration {
+	budget := clusterFetchBudget(peerTimeout, fetchLimit)
+	if fromTS == 0 || (toTS > fromTS && toTS-fromTS > 24*3600) {
+		multiDay := max(peerTimeout*5, 15*time.Second)
+		if multiDay > budget {
+			budget = multiDay
+		}
+	}
+	return budget
 }
 
 func fanoutPeers[T any](

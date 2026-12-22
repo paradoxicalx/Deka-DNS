@@ -25,17 +25,17 @@ const DEFAULT_UPSTREAM_TIMEOUT: Duration = Duration::from_secs(3);
     about = "Deka-DNS high-speed Rust DNS edge data plane"
 )]
 struct Cli {
-    /// UDP listen address for DNS traffic.
-    #[arg(long, default_value = "0.0.0.0:53")]
-    listen_udp: SocketAddr,
+    /// UDP listen address(es) for DNS traffic (comma-separated).
+    #[arg(long, value_delimiter = ',', default_value = "0.0.0.0:53,[::]:53")]
+    listen_udp: Vec<SocketAddr>,
 
-    /// TCP listen address for DNS traffic.
-    #[arg(long, default_value = "0.0.0.0:53")]
-    listen_tcp: SocketAddr,
+    /// TCP listen address(es) for DNS traffic (comma-separated).
+    #[arg(long, value_delimiter = ',', default_value = "0.0.0.0:53,[::]:53")]
+    listen_tcp: Vec<SocketAddr>,
 
-    /// Optional TCP listen address for DNS-over-TLS (`:853`) traffic.
-    #[arg(long)]
-    listen_dot: Option<SocketAddr>,
+    /// Optional TCP listen address(es) for DNS-over-TLS (`:853`) traffic (comma-separated).
+    #[arg(long, value_delimiter = ',')]
+    listen_dot: Vec<SocketAddr>,
 
     /// Path to DNS-over-TLS certificate chain (PEM).
     #[arg(long, default_value = "/var/lib/deka-dns/certs/tls-cert.pem")]
@@ -168,6 +168,20 @@ async fn wait_for_termination_signal() {
     }
 }
 
+fn is_ipv6_unavailable_error(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        ErrorKind::Unsupported | ErrorKind::AddrNotAvailable
+    ) || matches!(
+        err.raw_os_error(),
+        Some(libc_err) if libc_err == 97 || libc_err == 99 // EAFNOSUPPORT | EADDRNOTAVAIL on Linux
+    )
+}
+
+fn ipv4_only(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
+    addrs.iter().copied().filter(|a| a.is_ipv4()).collect()
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -189,23 +203,54 @@ async fn main() -> ExitCode {
         telemetry,
     ));
 
-    let mut dns_server =
-        match DnsServer::bind(cli.listen_udp, cli.listen_tcp, Arc::clone(&runtime)).await {
-            Ok(srv) => srv,
-            Err(err) => {
+    let mut dns_server = match DnsServer::bind_many(
+        &cli.listen_udp,
+        &cli.listen_tcp,
+        Arc::clone(&runtime),
+    )
+    .await
+    {
+        Ok(srv) => srv,
+        Err(err) if is_ipv6_unavailable_error(&err) => {
+            let udp_v4 = ipv4_only(&cli.listen_udp);
+            let tcp_v4 = ipv4_only(&cli.listen_tcp);
+            if udp_v4.is_empty() || tcp_v4.is_empty() {
                 tracing::error!(
-                    "failed to bind DNS server (udp={}, tcp={}): {err}",
+                    "failed to bind DNS server (udp={:?}, tcp={:?}): {err}",
                     cli.listen_udp,
                     cli.listen_tcp
                 );
                 return ExitCode::FAILURE;
             }
-        };
+            tracing::warn!(
+                "IPv6 DNS bind unavailable ({err}); falling back to IPv4-only listeners (udp={:?}, tcp={:?})",
+                udp_v4,
+                tcp_v4
+            );
+            match DnsServer::bind_many(&udp_v4, &tcp_v4, Arc::clone(&runtime)).await {
+                Ok(srv) => srv,
+                Err(v4_err) => {
+                    tracing::error!(
+                        "failed to bind IPv4 DNS server (udp={:?}, tcp={:?}): {v4_err}",
+                        udp_v4,
+                        tcp_v4
+                    );
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        Err(err) => {
+            tracing::error!(
+                "failed to bind DNS server (udp={:?}, tcp={:?}): {err}",
+                cli.listen_udp,
+                cli.listen_tcp
+            );
+            return ExitCode::FAILURE;
+        }
+    };
 
-    let dot_tls = cli
-        .listen_dot
-        .map(|_| Arc::new(DynamicTlsAcceptor::new_empty()));
-    if let (Some(dot_addr), Some(tls)) = (cli.listen_dot, dot_tls.as_ref()) {
+    let dot_tls = (!cli.listen_dot.is_empty()).then(|| Arc::new(DynamicTlsAcceptor::new_empty()));
+    if let Some(tls) = dot_tls.as_ref() {
         if cli.dot_cert.exists() && cli.dot_key.exists() {
             match tls.reload_from_pem_files(&cli.dot_cert, &cli.dot_key) {
                 Ok(()) => tracing::info!(
@@ -219,17 +264,32 @@ async fn main() -> ExitCode {
             }
         } else {
             tracing::info!(
-                "DoT listener enabled on {} (waiting for certificate via RELOAD_TLS)",
-                dot_addr
+                "DoT listener enabled on {:?} (waiting for certificate via RELOAD_TLS)",
+                cli.listen_dot
             );
         }
-        dns_server = match dns_server.with_dot(dot_addr, Arc::clone(tls)).await {
-            Ok(srv) => srv,
+        match dns_server.bind_dot(&cli.listen_dot, Arc::clone(tls)).await {
+            Ok(()) => {}
+            Err(err) if is_ipv6_unavailable_error(&err) => {
+                let dot_v4 = ipv4_only(&cli.listen_dot);
+                if dot_v4.is_empty() {
+                    tracing::error!("failed to bind DoT listener ({:?}): {err}", cli.listen_dot);
+                    return ExitCode::FAILURE;
+                }
+                tracing::warn!(
+                    "IPv6 DoT bind unavailable ({err}); falling back to IPv4-only DoT listener ({:?})",
+                    dot_v4
+                );
+                if let Err(v4_err) = dns_server.bind_dot(&dot_v4, Arc::clone(tls)).await {
+                    tracing::error!("failed to bind IPv4 DoT listener ({:?}): {v4_err}", dot_v4);
+                    return ExitCode::FAILURE;
+                }
+            }
             Err(err) => {
-                tracing::error!("failed to bind DoT listener ({dot_addr}): {err}");
+                tracing::error!("failed to bind DoT listener ({:?}): {err}", cli.listen_dot);
                 return ExitCode::FAILURE;
             }
-        };
+        }
     }
 
     let mut ipc_server = match IpcServer::bind(
@@ -251,9 +311,9 @@ async fn main() -> ExitCode {
     }
 
     tracing::info!(
-        udp = %dns_server.udp_local_addr(),
-        tcp = %dns_server.tcp_local_addr(),
-        dot = ?dns_server.dot_local_addr(),
+        udp = ?dns_server.udp_local_addrs(),
+        tcp = ?dns_server.tcp_local_addrs(),
+        dot = ?dns_server.dot_local_addrs(),
         upstream = %cli.upstream,
         ipc = %cli.ipc_socket.display(),
         "deka-edge listening"
@@ -297,12 +357,19 @@ mod tests {
         let cli = Cli::try_parse_from(["deka-edge"]).unwrap();
         assert_eq!(
             cli.listen_udp,
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 53)
+            vec![
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 53),
+                SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), 53),
+            ]
         );
         assert_eq!(
             cli.listen_tcp,
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 53)
+            vec![
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 53),
+                SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), 53),
+            ]
         );
+        assert!(cli.listen_dot.is_empty());
         assert_eq!(
             cli.upstream,
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 5353)
@@ -315,6 +382,24 @@ mod tests {
         assert_eq!(cli.cache_max_entries, 200_000);
         assert_eq!(cli.serve_stale_secs, 60);
         assert_eq!(cli.telemetry_capacity, 65_536);
+
+        let dot_cli = Cli::try_parse_from([
+            "deka-edge",
+            "--listen-udp",
+            "127.0.0.1:0",
+            "--listen-tcp",
+            "127.0.0.1:0",
+            "--listen-dot",
+            "0.0.0.0:853,[::]:853",
+        ])
+        .unwrap();
+        assert_eq!(
+            dot_cli.listen_dot,
+            vec![
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 853),
+                SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), 853),
+            ]
+        );
     }
 
     #[test]

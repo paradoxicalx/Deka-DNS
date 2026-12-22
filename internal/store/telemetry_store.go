@@ -430,10 +430,20 @@ func (s *Store) QueryTelemetrySummary(ctx context.Context, fromTS, toTS int64, t
 	}
 	summary.TopDomains = topDomains
 
+	subWhere := " WHERE blocked_count > 0"
+	if where != "" {
+		subWhere = where + " AND blocked_count > 0"
+	}
+	topBlockedWhere := " WHERE domain IN (SELECT DISTINCT domain FROM domain_hourly_stats" + subWhere + ")"
+	if where != "" {
+		topBlockedWhere = where + " AND domain IN (SELECT DISTINCT domain FROM domain_hourly_stats" + subWhere + ")"
+	}
+	topBlockedArgs := append(append([]any(nil), args...), args...)
+	topBlockedArgs = append(topBlockedArgs, topLimit)
 	topBlocked, err := queryGroupedDomainStats(ctx, tx,
 		`SELECT 0, domain, SUM(total_count), SUM(blocked_count), SUM(cache_hit_count), SUM(error_count), SUM(latency_sum_us)
-		 FROM domain_hourly_stats`+where+` GROUP BY domain HAVING SUM(blocked_count) > 0 ORDER BY SUM(blocked_count) DESC, domain ASC LIMIT ?`,
-		topDomainArgs...,
+		 FROM domain_hourly_stats`+topBlockedWhere+` GROUP BY domain ORDER BY SUM(blocked_count) DESC, domain ASC LIMIT ?`,
+		topBlockedArgs...,
 	)
 	if err != nil {
 		return TelemetrySummary{}, fmt.Errorf("query top blocked domains: %w", err)
@@ -556,7 +566,11 @@ func (s *Store) ListDomainRollups(
 	having := ""
 	orderBy := " ORDER BY SUM(total_count) DESC, domain ASC"
 	if onlyBlocked {
-		having = " HAVING SUM(blocked_count) > 0"
+		subClauses := append(append([]string(nil), clauses...), "blocked_count > 0")
+		subArgs := append([]any(nil), args...)
+		clauses = append(clauses, "domain IN (SELECT DISTINCT domain FROM domain_hourly_stats WHERE "+strings.Join(subClauses, " AND ")+")")
+		args = append(args, subArgs...)
+		where = " WHERE " + strings.Join(clauses, " AND ")
 		orderBy = " ORDER BY SUM(blocked_count) DESC, SUM(total_count) DESC, domain ASC"
 	}
 

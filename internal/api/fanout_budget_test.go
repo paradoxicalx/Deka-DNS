@@ -27,3 +27,18 @@ func TestClusterFetchBudgetScalesWithSequentialChunks(t *testing.T) {
 		t.Fatalf("budget must be capped at the export budget %v, got %v", exportBudget, got)
 	}
 }
+
+func TestClusterTelemetryBudgetScalesForMultiDayRanges(t *testing.T) {
+	const pt = 3 * time.Second
+	const now = int64(1797943680)
+
+	// 24h range with limit=50 keeps standard peerTimeout.
+	if got := clusterTelemetryBudget(pt, 50, now-24*3600, now); got != pt {
+		t.Fatalf("24h range should keep peerTimeout (%v), got %v", pt, got)
+	}
+
+	// 30d range scales up so multi-day SQLite rollups across peers do not prematurely time out.
+	if got := clusterTelemetryBudget(pt, 50, now-30*24*3600, now); got < 15*time.Second {
+		t.Fatalf("30d range should scale budget to at least 15s, got %v", got)
+	}
+}

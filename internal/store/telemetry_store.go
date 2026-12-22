@@ -387,29 +387,11 @@ func (s *Store) QueryTelemetrySummary(ctx context.Context, fromTS, toTS int64, t
 
 	where, args := buildHourRangeWhere("hour_ts", fromTS, toTS)
 
-	var latencySumUs int64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT
-			COALESCE(SUM(total_count), 0),
-			COALESCE(SUM(blocked_count), 0),
-			COALESCE(SUM(cache_hit_count), 0),
-			COALESCE(SUM(error_count), 0),
-			COALESCE(SUM(latency_sum_us), 0),
-			COUNT(DISTINCT domain)
-		 FROM domain_hourly_stats`+where,
+		`SELECT COUNT(DISTINCT domain) FROM domain_hourly_stats`+where,
 		args...,
-	).Scan(
-		&summary.TotalQueries,
-		&summary.BlockedQueries,
-		&summary.CacheHitQueries,
-		&summary.ErrorQueries,
-		&latencySumUs,
-		&summary.UniqueDomains,
-	); err != nil {
-		return TelemetrySummary{}, fmt.Errorf("query summary totals: %w", err)
-	}
-	if summary.TotalQueries > 0 {
-		summary.AvgLatencyMs = float64(latencySumUs) / float64(summary.TotalQueries) / 1000.0
+	).Scan(&summary.UniqueDomains); err != nil {
+		return TelemetrySummary{}, fmt.Errorf("query unique domains: %w", err)
 	}
 
 	if err := tx.QueryRowContext(ctx,
@@ -528,6 +510,18 @@ func (s *Store) QueryTelemetrySummary(ctx context.Context, fromTS, toTS int64, t
 	}
 	if err := seriesRows.Err(); err != nil {
 		return TelemetrySummary{}, fmt.Errorf("iterate hourly series: %w", err)
+	}
+
+	var latencySumUs int64
+	for _, pt := range summary.HourlySeries {
+		summary.TotalQueries += pt.TotalCount
+		summary.BlockedQueries += pt.BlockedCount
+		summary.CacheHitQueries += pt.CacheHitCount
+		summary.ErrorQueries += pt.ErrorCount
+		latencySumUs += pt.LatencySumUs
+	}
+	if summary.TotalQueries > 0 {
+		summary.AvgLatencyMs = float64(latencySumUs) / float64(summary.TotalQueries) / 1000.0
 	}
 
 	return summary, nil
@@ -849,7 +843,11 @@ func (s *Store) GetDomainDrilldown(ctx context.Context, domain string, fromTS, t
 	return dd, nil
 }
 
+const rawEventsCountCap = 10000
+
 // QueryRawEvents returns paginated sampled raw query events matching filter plus the total match count.
+// When filter.BeforeTS is set (keyset cursor pagination), COUNT(*) is skipped; otherwise counting is
+// capped at rawEventsCountCap+1 so multi-million-row tables never stall on full COUNT(*) scans.
 func (s *Store) QueryRawEvents(ctx context.Context, filter TelemetryQueryFilter) ([]QueryEventRow, int, error) {
 	limit := filter.Limit
 	if limit <= 0 {
@@ -924,8 +922,11 @@ func (s *Store) QueryRawEvents(ctx context.Context, filter TelemetryQueryFilter)
 	defer func() { _ = tx.Rollback() }()
 
 	var total int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM query_events"+where, args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("count raw query_events: %w", err)
+	if filter.BeforeTS == 0 {
+		countArgs := append(append([]any(nil), args...), rawEventsCountCap+1)
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT 1 FROM query_events"+where+" LIMIT ?)", countArgs...).Scan(&total); err != nil {
+			return nil, 0, fmt.Errorf("count raw query_events: %w", err)
+		}
 	}
 
 	qArgs := append(append([]any(nil), args...), limit, offset)
@@ -936,6 +937,9 @@ func (s *Store) QueryRawEvents(ctx context.Context, filter TelemetryQueryFilter)
 	)
 	if err != nil {
 		return nil, 0, fmt.Errorf("query raw query_events: %w", err)
+	}
+	if filter.BeforeTS > 0 {
+		total = len(rows)
 	}
 	return rows, total, nil
 }

@@ -32,9 +32,9 @@ func TestClusterTelemetryBudgetScalesForMultiDayRanges(t *testing.T) {
 	const pt = 3 * time.Second
 	const now = int64(1797943680)
 
-	// 24h range with limit=50 keeps standard peerTimeout.
-	if got := clusterTelemetryBudget(pt, 50, now-24*3600, now); got != pt {
-		t.Fatalf("24h range should keep peerTimeout (%v), got %v", pt, got)
+	// 24h telemetry aggregations get at least 10s so busy SQLite nodes don't trip the 3s heartbeat timeout.
+	if got := clusterTelemetryBudget(pt, 50, now-24*3600, now); got < 10*time.Second {
+		t.Fatalf("24h telemetry range should have at least 10s budget, got %v", got)
 	}
 
 	// 30d range scales up so multi-day SQLite rollups across peers do not prematurely time out.

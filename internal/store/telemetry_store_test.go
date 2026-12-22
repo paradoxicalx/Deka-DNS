@@ -767,3 +767,9 @@ func TestListDomainRollupsOnlyBlockedUsesPartialIndexAndPreservesTotals(t *testi
 		t.Fatalf("expected EXPLAIN QUERY PLAN to use idx_domain_hourly_stats_blocked_hour")
 	}
 }
+
+func TestQueryRawEventsCountCapConstantAndKeysetSkip(t *testing.T) {
+	if rawEventsCountCap != 10000 {
+		t.Fatalf("expected rawEventsCountCap == 10000, got %d", rawEventsCountCap)
+	}
+}

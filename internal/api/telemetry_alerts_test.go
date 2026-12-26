@@ -1268,7 +1268,7 @@ func TestTelemetryExportKeysetCursorAndBudget(t *testing.T) {
 	}
 
 	// 2. Verify cluster export succeeds when remote peer takes longer than s.peerTimeout (using exportBudget).
-	env.srv1.peerTimeout = 150 * time.Millisecond
+	env.srv1.peerTimeoutNS.Store(int64(150 * time.Millisecond))
 	env.srv1.evictPeerTransport("n2")
 	// Recreate n2 with an artificial 250ms handler delay on /api/v1/local/telemetry/queries.
 	slowSrv2Handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

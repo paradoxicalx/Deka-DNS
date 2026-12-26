@@ -44,11 +44,15 @@ const (
 // Server exposes the Deka-DNS HTTP/WebSocket control-plane API, mTLS reverse proxy,
 // cluster fan-out endpoints, and embedded SPA assets.
 type Server struct {
-	store       *store.Store
-	bundle      *pki.Bundle
-	tm          *auth.TokenManager
-	mgr         *cluster.Manager
-	peerTimeout time.Duration
+	store  *store.Store
+	bundle *pki.Bundle
+	tm     *auth.TokenManager
+	mgr    *cluster.Manager
+
+	// peerTimeoutNS is the live peer timeout; defaultPeerTimeout is the config.yaml value it falls back to.
+	peerTimeoutNS      atomic.Int64
+	defaultPeerTimeout time.Duration
+	peerTimeoutMu      sync.Mutex
 
 	localMux *http.ServeMux
 	handler  http.Handler
@@ -132,15 +136,15 @@ func NewServer(
 	}
 
 	s := &Server{
-		store:       st,
-		bundle:      bundle,
-		tm:          tm,
-		mgr:         mgr,
-		peerTimeout: peerTimeout,
-		localMux:    http.NewServeMux(),
-		distFS:      distFS,
-		indexHTML:   indexHTML,
-		transports:  make(map[string]*http.Transport),
+		store:              st,
+		bundle:             bundle,
+		tm:                 tm,
+		mgr:                mgr,
+		defaultPeerTimeout: peerTimeout,
+		localMux:           http.NewServeMux(),
+		distFS:             distFS,
+		indexHTML:          indexHTML,
+		transports:         make(map[string]*http.Transport),
 		ipLimiter: newLoginLimiter(loginLimiterConfig{
 			Window: loginIPWindow, MaxFailures: loginIPMaxFailures, Block: loginIPBlock,
 		}),
@@ -152,6 +156,11 @@ func NewServer(
 		updateNodeTimeout:  180 * time.Second,
 		powerAsyncDelay:    500 * time.Millisecond,
 		termMaxSessions:    defaultMaxTerminalSessions,
+	}
+
+	s.peerTimeoutNS.Store(int64(peerTimeout))
+	if err := s.loadPeerTimeout(context.Background()); err != nil {
+		return nil, err
 	}
 
 	// A session secret adopted through gossip (or rotated locally) takes effect immediately.
@@ -174,6 +183,8 @@ func (s *Server) registerRoutes() {
 	// Node-local endpoints (reached directly or via /api/v1/nodes/{nodeId}/{rest...}).
 	s.localMux.Handle("GET /api/v1/local/info", requireViewer(http.HandlerFunc(s.handleLocalInfo)))
 	s.localMux.Handle("PATCH /api/v1/local/config", requireAdmin(http.HandlerFunc(s.handleLocalUpdateConfig)))
+	s.localMux.Handle("GET /api/v1/local/settings/peer-timeout", requireViewer(http.HandlerFunc(s.handleLocalPeerTimeoutGet)))
+	s.localMux.Handle("PUT /api/v1/local/settings/peer-timeout", requireAdmin(http.HandlerFunc(s.handleLocalPeerTimeoutPut)))
 	s.localMux.Handle("GET /api/v1/local/update/status", requireViewer(http.HandlerFunc(s.handleLocalUpdateStatus)))
 	s.localMux.Handle("POST /api/v1/local/update/apply", requireAdmin(http.HandlerFunc(s.handleLocalUpdateApply)))
 	s.localMux.Handle("POST /api/v1/local/service/restart", requireAdmin(http.HandlerFunc(s.handleLocalServiceRestart)))

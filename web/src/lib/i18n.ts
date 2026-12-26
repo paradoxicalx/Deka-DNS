@@ -1467,6 +1467,15 @@ const enMessages = {
 
   // Domain & TLS / Let's Encrypt / DoT
   'settings.tabTls': 'Domain & TLS',
+  'settings.tabCluster': 'Cluster Connection',
+  'settings.peerTimeoutTitle': 'Peer Timeout',
+  'settings.peerTimeoutDesc': 'How long the selected node waits for other nodes before showing them as unreachable. Raise it when a healthy node shows "context deadline exceeded". Takes effect immediately, without Sync Now or a restart.',
+  'settings.peerTimeoutNode': 'Node that waits',
+  'settings.peerTimeoutSeconds': 'Timeout (seconds, 1–30)',
+  'settings.peerTimeoutSave': 'Save Timeout',
+  'settings.peerTimeoutSaved': 'Peer timeout saved and active on this node.',
+  'settings.peerTimeoutAdminOnly': 'Only Admin accounts can change the peer timeout.',
+  'help.peerTimeout': 'Each node has its own value; set it on the node whose dashboard you open. When a node is really down, cluster pages wait up to this long for it. Background heartbeats never wait more than 10 seconds.',
   'settings.tlsStatusTitle': 'Active Node TLS & DoT (:853) Status',
   'settings.tlsNodeSelect': 'Target Node',
   'settings.tlsRefresh': 'Refresh',
@@ -2963,6 +2972,15 @@ const idMessages = {
 
   // Domain & TLS / Let's Encrypt / DoT
   'settings.tabTls': 'Domain & TLS',
+  'settings.tabCluster': 'Koneksi Cluster',
+  'settings.peerTimeoutTitle': 'Timeout Antar-Node',
+  'settings.peerTimeoutDesc': 'Lama node terpilih menunggu node lain sebelum menampilkannya sebagai tidak terjangkau. Naikkan bila node yang sehat menampilkan "context deadline exceeded". Langsung aktif tanpa Sync Now maupun restart.',
+  'settings.peerTimeoutNode': 'Node yang menunggu',
+  'settings.peerTimeoutSeconds': 'Timeout (detik, 1–30)',
+  'settings.peerTimeoutSave': 'Simpan Timeout',
+  'settings.peerTimeoutSaved': 'Timeout tersimpan dan aktif di node ini.',
+  'settings.peerTimeoutAdminOnly': 'Hanya akun Admin yang dapat mengubah timeout antar-node.',
+  'help.peerTimeout': 'Setiap node punya nilai sendiri; atur di node yang dashboard-nya Anda buka. Bila sebuah node benar-benar mati, halaman cluster menunggu hingga selama ini. Heartbeat latar belakang tidak pernah menunggu lebih dari 10 detik.',
   'settings.tlsStatusTitle': 'Status TLS Node & DNS-over-TLS (:853)',
   'settings.tlsNodeSelect': 'Node Target',
   'settings.tlsRefresh': 'Muat Ulang',

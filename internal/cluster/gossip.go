@@ -26,6 +26,10 @@ const (
 	defaultGossipAuditLimit = 500
 	maxGossipResponseBytes  = 32 << 20
 	defaultPeerTimeout      = 3 * time.Second
+	// maxHeartbeatTimeout caps one heartbeat call whatever the configured peer timeout is. A round
+	// waits for its slowest peer, so a longer wait on one dead peer would delay the next round until
+	// healthy peers pass PeerOfflineThreshold.
+	maxHeartbeatTimeout = PeerOfflineThreshold / 3
 )
 
 // PolicySyncStatus represents whether a node's applied policy matches the cluster target policy version.
@@ -468,11 +472,16 @@ func (m *Manager) RunHeartbeatOnce(ctx context.Context, now time.Time) {
 	wg.Wait()
 }
 
-func (m *Manager) heartbeatPeer(ctx context.Context, peer store.Peer, payloadBytes []byte, now time.Time) {
-	timeout := m.peerTimeout
+func (m *Manager) heartbeatTimeout() time.Duration {
+	timeout := m.PeerTimeout()
 	if timeout <= 0 {
 		timeout = defaultPeerTimeout
 	}
+	return min(timeout, maxHeartbeatTimeout)
+}
+
+func (m *Manager) heartbeatPeer(ctx context.Context, peer store.Peer, payloadBytes []byte, now time.Time) {
+	timeout := m.heartbeatTimeout()
 
 	tr, err := pki.NewPeerTransport(m.bundle, peer.NodeID, timeout)
 	if err != nil {

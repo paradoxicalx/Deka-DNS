@@ -230,7 +230,7 @@ custom_tls_key: ""
 
 # Cluster gossip & RPC timeouts
 heartbeat_interval: 10s
-peer_timeout: 3s
+peer_timeout: 3s # default; Settings & Tools > Cluster Connection overrides it per node (1-30s)
 
 # Data plane & Unbound integration
 edge_socket_path: /run/deka-dns/edge.sock

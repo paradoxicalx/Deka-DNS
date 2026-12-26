@@ -23,7 +23,7 @@ func (s *Server) peerTransport(nodeID string) (*http.Transport, error) {
 		return tr, nil
 	}
 
-	newTr, err := pki.NewPeerTransport(s.bundle, nodeID, s.peerTimeout)
+	newTr, err := pki.NewPeerTransport(s.bundle, nodeID, s.peerTimeout())
 	if err != nil {
 		return nil, err
 	}

@@ -106,6 +106,20 @@ func (m *Manager) NodeName() string {
 	return m.nodeName
 }
 
+// PeerTimeout returns the live timeout for calls to other cluster nodes.
+func (m *Manager) PeerTimeout() time.Duration {
+	m.cfgMu.RLock()
+	defer m.cfgMu.RUnlock()
+	return m.peerTimeout
+}
+
+// SetPeerTimeout changes the timeout used by subsequent calls to other cluster nodes.
+func (m *Manager) SetPeerTimeout(d time.Duration) {
+	m.cfgMu.Lock()
+	m.peerTimeout = d
+	m.cfgMu.Unlock()
+}
+
 // AdvertiseAddr returns the local node's reachable host:port address.
 func (m *Manager) AdvertiseAddr() string {
 	m.cfgMu.RLock()

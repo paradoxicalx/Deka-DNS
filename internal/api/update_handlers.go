@@ -440,7 +440,7 @@ func (s *Server) probePeerUpdateStatuses(
 				return
 			}
 
-			peerCtx, cancel := context.WithTimeout(ctx, s.peerTimeout)
+			peerCtx, cancel := context.WithTimeout(ctx, s.peerTimeout())
 			defer cancel()
 			var st updater.LocalUpdateStatus
 			err := s.callPeerJSONWithLimit(
@@ -633,7 +633,7 @@ func (s *Server) runClusterRollingUpdate(
 		}
 
 		var applyJob updater.UpdateJob
-		applyCtx, applyCancel := context.WithTimeout(context.Background(), max(s.peerTimeout*2, 10*time.Second))
+		applyCtx, applyCancel := context.WithTimeout(context.Background(), max(s.peerTimeout()*2, 10*time.Second))
 		applyErr := s.callPeerJSONWithLimit(applyCtx, peer, claims, http.MethodPost, "/api/v1/local/update/apply", nil, reqBytes, &applyJob, 1<<20)
 		applyCancel()
 		if applyErr != nil {
@@ -651,7 +651,7 @@ func (s *Server) runClusterRollingUpdate(
 		for time.Now().Before(deadline) {
 			time.Sleep(pollInterval)
 
-			pollCtx, pollCancel := context.WithTimeout(context.Background(), max(s.peerTimeout, 5*time.Second))
+			pollCtx, pollCancel := context.WithTimeout(context.Background(), max(s.peerTimeout(), 5*time.Second))
 			var peerStatus updater.LocalUpdateStatus
 			pollErr := s.callPeerJSONWithLimit(
 				pollCtx,

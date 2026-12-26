@@ -928,7 +928,11 @@ func (c *Coordinator) pullFromRPZPuller(ctx context.Context, zone string) (rpz.S
 }
 
 func (c *Coordinator) pullFromSinglePuller(ctx context.Context, puller store.Peer, zone string) (rpz.SyncResult, error) {
-	tr, err := pki.NewPeerTransport(c.bundle, puller.NodeID, c.peerTimeout)
+	peerTimeout := c.peerTimeout
+	if c.mgr != nil && c.mgr.PeerTimeout() > 0 {
+		peerTimeout = c.mgr.PeerTimeout()
+	}
+	tr, err := pki.NewPeerTransport(c.bundle, puller.NodeID, peerTimeout)
 	if err != nil {
 		return rpz.SyncResult{}, fmt.Errorf("peer %s transport: %w", puller.NodeID, err)
 	}
@@ -938,7 +942,7 @@ func (c *Coordinator) pullFromSinglePuller(ctx context.Context, puller store.Pee
 	addr = strings.TrimSuffix(addr, "/")
 	endpoint := "https://" + addr + "/api/v1/internal/rpz/bundle?zone=" + url.QueryEscape(zone)
 
-	transferTimeout := c.peerTimeout
+	transferTimeout := peerTimeout
 	if transferTimeout < minBundleTransferTimeout {
 		transferTimeout = minBundleTransferTimeout
 	}

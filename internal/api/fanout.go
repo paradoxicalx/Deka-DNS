@@ -51,7 +51,7 @@ func (s *Server) handleClusterOverview(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func(idx int, p store.Peer) {
 			defer wg.Done()
-			peerCtx, cancel := context.WithTimeout(ctx, s.peerTimeout)
+			peerCtx, cancel := context.WithTimeout(ctx, s.peerTimeout())
 			defer cancel()
 
 			info, fetchErr := s.fetchPeerLocalInfo(peerCtx, p, claims)
@@ -115,7 +115,7 @@ func (s *Server) fetchPeerLocalInfo(ctx context.Context, peer store.Peer, claims
 
 	client := &http.Client{
 		Transport: tr,
-		Timeout:   s.peerTimeout,
+		Timeout:   s.peerTimeout(),
 	}
 	resp, err := client.Do(req)
 	if err != nil {

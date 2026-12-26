@@ -3,6 +3,13 @@
 All notable changes to **Deka-DNS** are documented in this file.
 Versioning follows **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH`).
 
+## [v0.7.0] - 2026-12-26
+### Added
+- **Peer Timeout setting** (Settings & Tools > Cluster Connection, `GET`/`PUT /api/v1/local/settings/peer-timeout`): raise how long a node waits for other nodes (1-30s) without a restart. The saved value overrides `peer_timeout` in `config.yaml`.
+
+### Changed
+- A single heartbeat call waits at most 10s and an interactive cluster telemetry view at most 60s, whatever the peer timeout is.
+
 ## [v0.6.1] - 2026-12-17
 ### Changed
 - Simplified the login/setup screen (`AuthPage`) to a minimal centered card without the global header bar, help icon, or extra helper descriptions, and added a password visibility toggle.

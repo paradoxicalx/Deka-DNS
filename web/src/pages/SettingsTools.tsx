@@ -32,6 +32,7 @@ import type {
   TelemetryConfig,
   TelemetrySamplingMode,
 } from '../lib/types';
+import { PeerTimeoutPanel } from '../components/PeerTimeoutPanel';
 import { PendingSyncNotice } from '../components/PendingSyncNotice';
 import { StatusBadge, type BadgeVariant } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
@@ -43,7 +44,7 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { Panel } from '../components/ui/Panel';
 import { Segmented } from '../components/ui/Segmented';
 
-type SettingsTab = 'simulator' | 'telemetry' | 'backup' | 'monitoring' | 'tls';
+type SettingsTab = 'simulator' | 'telemetry' | 'backup' | 'monitoring' | 'tls' | 'cluster';
 
 const DEFAULT_TELEMETRY: TelemetryConfig = {
   mode: 'adaptive',
@@ -626,6 +627,7 @@ dig @127.0.0.1 +short +time=2 +tries=1 cloudflare.com A | grep -qE '^[0-9]+\\.'`
               { value: 'backup', label: translate(lang, 'settings.tabBackup') },
               { value: 'monitoring', label: translate(lang, 'settings.tabMonitoring') },
               { value: 'tls', label: translate(lang, 'settings.tabTls') },
+              { value: 'cluster', label: translate(lang, 'settings.tabCluster') },
             ]}
             value={tab}
             onChange={(v) => setTab(v as SettingsTab)}
@@ -986,6 +988,10 @@ dig @127.0.0.1 +short +time=2 +tries=1 cloudflare.com A | grep -qE '^[0-9]+\\.'`
           </Panel>
         </div>
       )}
+      {tab === 'cluster' && (
+        <PeerTimeoutPanel lang={lang} isAdmin={isAdmin} nodes={nodeOptions} onSaved={onRefreshCluster} />
+      )}
+
       {tab === 'tls' && (
         <div className="space-y-5">
           {!isAdmin && <Notice tone="info">{translate(lang, 'settings.tlsAdminOnly')}</Notice>}

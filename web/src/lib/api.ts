@@ -62,6 +62,7 @@ import type {
   ServiceLogsResponse,
   UploadCustomTLSRequest,
   UpdateTLSConfigRequest,
+  PeerTimeoutSettings,
   StreamFilter,
   SyncNodeResult,
   TOTPSetupResponse,
@@ -650,6 +651,18 @@ export const api = {
       `${nodeBase(nodeId)}/logs${buildQuery(params ? { ...params } : undefined)}`,
       { method: 'GET' },
     ),
+
+  localPeerTimeout: () =>
+    request<PeerTimeoutSettings>('/api/v1/local/settings/peer-timeout', { method: 'GET' }),
+
+  nodePeerTimeout: (nodeId: string) =>
+    request<PeerTimeoutSettings>(`${nodeBase(nodeId)}/settings/peer-timeout`, { method: 'GET' }),
+
+  nodeUpdatePeerTimeout: (nodeId: string, timeoutMs: number) =>
+    request<PeerTimeoutSettings>(`${nodeBase(nodeId)}/settings/peer-timeout`, {
+      method: 'PUT',
+      body: JSON.stringify({ timeout_ms: timeoutMs }),
+    }),
 
   nodeTLSStatus: (nodeId: string) =>
     request<NodeTLSStatus>(`${nodeBase(nodeId)}/tls/status`, { method: 'GET' }),

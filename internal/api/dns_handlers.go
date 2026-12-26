@@ -561,7 +561,7 @@ func (s *Server) handleLocalDig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res := diag.RunDig(r.Context(), s.mgr.SelfID(), svc.EdgeDNSAddr, req, s.peerTimeout)
+	res := diag.RunDig(r.Context(), s.mgr.SelfID(), svc.EdgeDNSAddr, req, s.peerTimeout())
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -605,12 +605,12 @@ func (s *Server) handleClusterDig(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func(idx int, p store.Peer) {
 			defer wg.Done()
-			peerCtx, cancel := context.WithTimeout(ctx, s.peerTimeout)
+			peerCtx, cancel := context.WithTimeout(ctx, s.peerTimeout())
 			defer cancel()
 
 			if p.NodeID == s.mgr.SelfID() {
 				items[idx] = digItem{
-					result: diag.RunDig(peerCtx, p.NodeID, svc.EdgeDNSAddr, req, s.peerTimeout),
+					result: diag.RunDig(peerCtx, p.NodeID, svc.EdgeDNSAddr, req, s.peerTimeout()),
 				}
 				return
 			}
@@ -707,8 +707,8 @@ func (s *Server) handleClusterSyncAllPending(w http.ResponseWriter, r *http.Requ
 		}
 	)
 
-	probeTimeout := s.peerTimeout * 2
-	syncBudget := max(s.peerTimeout*24, 180*time.Second)
+	probeTimeout := s.peerTimeout() * 2
+	syncBudget := max(s.peerTimeout()*24, 180*time.Second)
 
 	type syncItem struct {
 		synced      *syncer.SyncNodeResult

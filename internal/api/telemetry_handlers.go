@@ -266,7 +266,7 @@ func (s *Server) handleClusterTelemetrySummary(w http.ResponseWriter, r *http.Re
 	}
 	peerQuery.Set("top", strconv.Itoa(topLimit))
 
-	summaries, unreachable := fanoutPeersWithTimeout(ctx, clusterTelemetryBudget(s.peerTimeout, topLimit, fromTS, toTS), peers, func(peerCtx context.Context, p store.Peer) (store.TelemetrySummary, error) {
+	summaries, unreachable := fanoutPeersWithTimeout(ctx, clusterTelemetryBudget(s.peerTimeout(), topLimit, fromTS, toTS), peers, func(peerCtx context.Context, p store.Peer) (store.TelemetrySummary, error) {
 		if p.NodeID == s.mgr.SelfID() {
 			return s.store.QueryTelemetrySummary(peerCtx, fromTS, toTS, topLimit)
 		}
@@ -374,7 +374,7 @@ func (s *Server) handleClusterTelemetryDomains(w http.ResponseWriter, r *http.Re
 	peerQuery.Set("limit", strconv.Itoa(fetchLimit))
 	peerQuery.Set("offset", "0")
 
-	perNode, unreachable := fanoutPeersWithTimeout(ctx, clusterTelemetryBudget(s.peerTimeout, fetchLimit, fromTS, toTS), peers, func(peerCtx context.Context, p store.Peer) ([]store.DomainHourlyStat, error) {
+	perNode, unreachable := fanoutPeersWithTimeout(ctx, clusterTelemetryBudget(s.peerTimeout(), fetchLimit, fromTS, toTS), peers, func(peerCtx context.Context, p store.Peer) ([]store.DomainHourlyStat, error) {
 		if p.NodeID == s.mgr.SelfID() {
 			if fetchLimit > maxTelemetryLimit {
 				return s.fetchLocalDomainsChunked(peerCtx, fromTS, toTS, search, onlyBlocked, fetchLimit)
@@ -492,7 +492,7 @@ func (s *Server) handleClusterTelemetryRefusedClients(w http.ResponseWriter, r *
 	peerQuery.Set("limit", strconv.Itoa(fetchLimit))
 	peerQuery.Set("offset", "0")
 
-	perNode, unreachable := fanoutPeersWithTimeout(ctx, clusterTelemetryBudget(s.peerTimeout, fetchLimit, fromTS, toTS), peers, func(peerCtx context.Context, p store.Peer) ([]store.RefusedClientStat, error) {
+	perNode, unreachable := fanoutPeersWithTimeout(ctx, clusterTelemetryBudget(s.peerTimeout(), fetchLimit, fromTS, toTS), peers, func(peerCtx context.Context, p store.Peer) ([]store.RefusedClientStat, error) {
 		if p.NodeID == s.mgr.SelfID() {
 			return s.store.ListRefusedClients(peerCtx, fromTS, toTS, search, fetchLimit, 0)
 		}
@@ -635,7 +635,7 @@ func (s *Server) handleClusterTelemetryQueries(w http.ResponseWriter, r *http.Re
 	localFilter.Offset = 0
 
 	peerQuery := buildTelemetryFilterQuery(localFilter)
-	perNode, unreachable := fanoutPeersWithTimeout(ctx, clusterTelemetryBudget(s.peerTimeout, fetchLimit, filter.FromTS, filter.ToTS), peers, func(peerCtx context.Context, p store.Peer) (LocalQueriesResponse, error) {
+	perNode, unreachable := fanoutPeersWithTimeout(ctx, clusterTelemetryBudget(s.peerTimeout(), fetchLimit, filter.FromTS, filter.ToTS), peers, func(peerCtx context.Context, p store.Peer) (LocalQueriesResponse, error) {
 		if p.NodeID == s.mgr.SelfID() {
 			rows, total, err := s.store.QueryRawEvents(peerCtx, localFilter)
 			if err != nil {
@@ -769,7 +769,7 @@ func (s *Server) handleClusterTelemetryExport(w http.ResponseWriter, r *http.Req
 	}
 	claims, _ := auth.ClaimsFromContext(ctx)
 
-	exportBudget := max(s.peerTimeout*10, 30*time.Second)
+	exportBudget := max(s.peerTimeout()*10, 30*time.Second)
 
 	if scope == "domains" {
 		search := firstNonEmpty(q.Get("search"), q.Get("q"), filter.Domain)
@@ -1184,6 +1184,9 @@ func (s *Server) callPeerJSONWithLimit(
 	return nil
 }
 
+// maxTelemetryBudget bounds how long an interactive telemetry view waits for its slowest peer.
+const maxTelemetryBudget = 60 * time.Second
+
 // clusterFetchBudget returns the per-peer time budget for a paginated cluster read. Pages deeper
 // than maxTelemetryLimit are pulled from each peer in sequential exportChunkSize requests, so a
 // single peerTimeout would drop a perfectly healthy peer (and silently shrink Total) as soon as
@@ -1198,7 +1201,8 @@ func clusterFetchBudget(peerTimeout time.Duration, fetchLimit int) time.Duration
 }
 
 // clusterTelemetryBudget extends clusterFetchBudget for SQLite telemetry aggregation queries
-// across peers so busy nodes do not trip the short heartbeat peerTimeout.
+// across peers so busy nodes do not trip the short heartbeat peerTimeout. The result is capped so a
+// raised peerTimeout does not let one dead peer hold a dashboard page for minutes.
 func clusterTelemetryBudget(peerTimeout time.Duration, fetchLimit int, fromTS, toTS int64) time.Duration {
 	budget := max(clusterFetchBudget(peerTimeout, fetchLimit), max(peerTimeout*4, 10*time.Second))
 	if fromTS == 0 || (toTS > fromTS && toTS-fromTS > 24*3600) {
@@ -1207,7 +1211,7 @@ func clusterTelemetryBudget(peerTimeout time.Duration, fetchLimit int, fromTS, t
 			budget = multiDay
 		}
 	}
-	return budget
+	return min(budget, maxTelemetryBudget)
 }
 
 func fanoutPeers[T any](
@@ -1216,7 +1220,7 @@ func fanoutPeers[T any](
 	peers []store.Peer,
 	fn func(peerCtx context.Context, peer store.Peer) (T, error),
 ) ([]T, []UnreachablePeer) {
-	return fanoutPeersWithTimeout(ctx, s.peerTimeout, peers, fn)
+	return fanoutPeersWithTimeout(ctx, s.peerTimeout(), peers, fn)
 }
 
 func fanoutPeersWithTimeout[T any](

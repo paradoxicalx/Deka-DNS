@@ -1118,6 +1118,14 @@ export interface NodeTLSStatus {
   dot_tls_loaded: boolean;
 }
 
+export interface PeerTimeoutSettings {
+  node_id: string;
+  timeout_ms: number;
+  default_ms: number;
+  min_ms: number;
+  max_ms: number;
+}
+
 export interface UpdateTLSConfigRequest {
   domain: string;
   acme_email: string;

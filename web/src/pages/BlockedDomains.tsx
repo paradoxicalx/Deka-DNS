@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Download, Play, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang, type RouteId } from '../lib/i18n';
+import { useAsyncSection } from '../lib/useAsyncSection';
 import type {
   AuthMeResponse,
-  ClusterDomainRollupsResponse,
   ClusterOverview,
   DomainHourlyStat,
   Peer,
@@ -68,19 +68,15 @@ export function BlockedDomains({
   const [search, setSearch] = useState('');
   const [offset, setOffset] = useState(0);
 
-  const [domains, setDomains] = useState<DomainHourlyStat[]>([]);
-  const [summary, setSummary] = useState<TelemetrySummary | null>(null);
-  const [total, setTotal] = useState(0);
-  const [unreachable, setUnreachable] = useState<UnreachablePeer[]>([]);
   const [whitelist, setWhitelist] = useState<string[]>([]);
 
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [busyDomain, setBusyDomain] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string; showSync?: boolean } | null>(null);
   const [drilldownDomain, setDrilldownDomain] = useState<string | null>(null);
-  const [windowBounds, setWindowBounds] = useState<{ from: number; to: number }>(() => computeWindow('30d'));
+  const [refreshTick, setRefreshTick] = useState(0);
+  // Recomputed on refresh so every section covers the same, current window.
+  const windowBounds = useMemo(() => computeWindow(range), [range, refreshTick]);
 
   const nodeOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -93,63 +89,54 @@ export function BlockedDomains({
 
   const whitelistSet = useMemo(() => new Set(whitelist.map(normalizeDomain)), [whitelist]);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    const bounds = computeWindow(range);
-    setWindowBounds(bounds);
-    try {
-      const params = {
-        from: bounds.from,
-        to: bounds.to,
-        search: search || undefined,
-        only_blocked: true,
-        limit: PAGE_SIZE,
-        offset,
-      };
-      const [domRes, policies, summaryRes] = await Promise.all([
-        scopeNode === 'cluster'
-          ? api.clusterTelemetryDomains(params)
-          : api.nodeTelemetryDomains(scopeNode, params),
-        api.listPolicies().catch(() => []),
-        (scopeNode === 'cluster'
-          ? api.clusterTelemetrySummary({ from: bounds.from, to: bounds.to, top: 10 })
-          : api.nodeTelemetrySummary(scopeNode, { from: bounds.from, to: bounds.to, top: 10 })
-        ).catch(() => null),
-      ]);
-      setSummary(summaryRes);
+  // Each section loads and renders on its own, so the table does not wait for the charts.
+  const loadDomains = useCallback(async (): Promise<{
+    domains: DomainHourlyStat[];
+    total?: number;
+    unreachable?: UnreachablePeer[];
+  }> => {
+    const params = {
+      from: windowBounds.from,
+      to: windowBounds.to,
+      search: search || undefined,
+      only_blocked: true,
+      limit: PAGE_SIZE,
+      offset,
+    };
+    return scopeNode === 'cluster' ? api.clusterTelemetryDomains(params) : api.nodeTelemetryDomains(scopeNode, params);
+  }, [offset, scopeNode, search, windowBounds]);
 
-      if ('unreachable' in domRes) {
-        const cl = domRes as ClusterDomainRollupsResponse;
-        setDomains(cl.domains ?? []);
-        setTotal(cl.total ?? cl.domains?.length ?? 0);
-        setUnreachable(cl.unreachable ?? []);
-      } else {
-        const list = domRes.domains ?? [];
-        setDomains(list);
-        setTotal(list.length);
-        setUnreachable([]);
-      }
+  const loadSummary = useCallback(async (): Promise<TelemetrySummary> => {
+    const params = { from: windowBounds.from, to: windowBounds.to, top: 10 };
+    return scopeNode === 'cluster' ? api.clusterTelemetrySummary(params) : api.nodeTelemetrySummary(scopeNode, params);
+  }, [scopeNode, windowBounds]);
 
-      const wlPolicy = policies.find((p) => p.key === 'whitelist');
-      if (wlPolicy?.payload_json) {
-        try {
-          const parsed = JSON.parse(wlPolicy.payload_json) as unknown;
-          setWhitelist(Array.isArray(parsed) ? parsed.map((d) => String(d)) : []);
-        } catch {
-          setWhitelist([]);
-        }
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [offset, range, scopeNode, search]);
+  const domainsSection = useAsyncSection(loadDomains);
+  const summarySection = useAsyncSection(loadSummary);
+
+  const domains = useMemo(() => domainsSection.data?.domains ?? [], [domainsSection.data]);
+  const total = domainsSection.data?.total ?? domains.length;
+  const unreachable = domainsSection.data?.unreachable ?? [];
+  const summary = summarySection.error ? null : summarySection.data;
+  const error = domainsSection.error;
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    let cancelled = false;
+    api
+      .listPolicies()
+      .then((policies) => {
+        const payload = policies.find((p) => p.key === 'whitelist')?.payload_json;
+        if (cancelled || !payload) return;
+        const parsed = JSON.parse(payload) as unknown;
+        setWhitelist(Array.isArray(parsed) ? parsed.map((d) => String(d)) : []);
+      })
+      .catch(() => {
+        // Keep the current whitelist on a transient error.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshTick]);
 
   const handleWhitelist = async (domain: string) => {
     const norm = normalizeDomain(domain);
@@ -409,7 +396,7 @@ export function BlockedDomains({
                 JSON
               </Button>
             </a>
-            <Button variant="secondary" size="sm" icon={RefreshCw} loading={loading} onClick={() => void loadData()}>
+            <Button variant="secondary" size="sm" icon={RefreshCw} loading={domainsSection.loading || summarySection.loading} onClick={() => setRefreshTick((n) => n + 1)}>
               {translate(lang, 'shell.refresh')}
             </Button>
           </>
@@ -489,7 +476,7 @@ export function BlockedDomains({
           series={blockedTrendSeries}
           yAxes={[{ min: 0 }]}
           height={255}
-          loading={loading}
+          loading={summarySection.loading}
         />
         <HorizontalBarChart
           lang={lang}
@@ -505,7 +492,7 @@ export function BlockedDomains({
             },
           ]}
           height={255}
-          loading={loading}
+          loading={summarySection.loading}
           onBarClick={(dom) => setDrilldownDomain(dom)}
         />
       </div>
@@ -544,7 +531,7 @@ export function BlockedDomains({
           columns={columns}
           rows={domains}
           rowKey={(d) => d.domain}
-          loading={loading}
+          loading={domainsSection.loading}
           loadingLabel={translate(lang, 'common.loading')}
           empty={{ title: translate(lang, 'blocked.empty'), hint: translate(lang, 'blocked.emptyHint') }}
         />
@@ -555,10 +542,10 @@ export function BlockedDomains({
               {offset + 1}–{offset + domains.length} / {total}
             </span>
             <div className="flex items-center gap-2">
-              <Button size="sm" variant="quiet" disabled={loading || offset === 0} onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}>
+              <Button size="sm" variant="quiet" disabled={domainsSection.loading || offset === 0} onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}>
                 {translate(lang, 'explorer.prevPage')}
               </Button>
-              <Button size="sm" variant="quiet" disabled={loading || domains.length < PAGE_SIZE} onClick={() => setOffset((o) => o + PAGE_SIZE)}>
+              <Button size="sm" variant="quiet" disabled={domainsSection.loading || domains.length < PAGE_SIZE} onClick={() => setOffset((o) => o + PAGE_SIZE)}>
                 {translate(lang, 'explorer.nextPage')}
               </Button>
             </div>

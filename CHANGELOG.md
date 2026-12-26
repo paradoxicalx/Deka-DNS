@@ -3,6 +3,11 @@
 All notable changes to **Deka-DNS** are documented in this file.
 Versioning follows **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH`).
 
+## [v0.8.0] - 2026-12-26
+### Changed
+- Telemetry summaries and domain lists over long ranges (7-30 days) are much faster. Finished UTC days are condensed in the background into daily totals, one day per 30s guard tick, newest first; a day that receives late data falls back to hourly rows until it is rebuilt. Results are unchanged.
+- Accessed Domains and Blocked Domains show each section as soon as its own data arrives, and paging a table reloads only that table.
+
 ## [v0.7.2] - 2026-12-26
 ### Fixed
 - The DB size guard (v0.7.1) could delete every raw query log when a dashboard query was running while it compacted a database file that was over the cap. It now stops and retries on the next tick.

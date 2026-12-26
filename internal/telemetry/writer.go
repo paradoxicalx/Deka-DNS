@@ -422,6 +422,8 @@ func (w *QueryWriter) Start(ctx context.Context) {
 					defer wg.Done()
 					defer w.guardBusy.Store(false)
 					_ = w.RunRetention(ctx)
+					// One day per tick spreads the backfill after an upgrade over time.
+					_, _ = w.store.BuildDailyRollups(ctx, time.Now(), 1)
 					_, _ = w.EnforceDBSizeGuard(ctx)
 				}()
 			}

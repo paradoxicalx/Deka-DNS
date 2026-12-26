@@ -319,6 +319,17 @@ func (s *Store) UpsertHourlyRollups(
 		}
 	}
 
+	touched := make(map[int64]struct{})
+	for _, d := range domains {
+		touched[dayStart(d.HourTS)] = struct{}{}
+	}
+	for _, c := range clients {
+		touched[dayStart(c.HourTS)] = struct{}{}
+	}
+	if err := invalidateDailyRollups(ctx, tx, touched); err != nil {
+		return err
+	}
+
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit hourly rollups: %w", err)
 	}
@@ -387,64 +398,71 @@ func (s *Store) QueryTelemetrySummary(ctx context.Context, fromTS, toTS int64, t
 
 	where, args := buildHourRangeWhere("hour_ts", fromTS, toTS)
 
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(DISTINCT domain) FROM domain_hourly_stats`+where,
-		args...,
-	).Scan(&summary.UniqueDomains); err != nil {
-		return TelemetrySummary{}, fmt.Errorf("query unique domains: %w", err)
+	plan, err := s.planRollups(ctx, tx, fromTS, toTS)
+	if err != nil {
+		return TelemetrySummary{}, err
 	}
-
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(DISTINCT client_ip) FROM client_hourly_stats`+where,
-		args...,
-	).Scan(&summary.UniqueClients); err != nil {
-		return TelemetrySummary{}, fmt.Errorf("query unique clients: %w", err)
-	}
-
 	topDomainArgs := append(append([]any(nil), args...), topLimit)
-	topDomains, err := queryGroupedDomainStats(ctx, tx,
-		`SELECT 0, domain, SUM(total_count), SUM(blocked_count), SUM(cache_hit_count), SUM(error_count), SUM(latency_sum_us)
-		 FROM domain_hourly_stats`+where+` GROUP BY domain ORDER BY SUM(total_count) DESC, domain ASC LIMIT ?`,
-		topDomainArgs...,
+
+	// Grouping by domain is the expensive part, so all three domain figures share one pass.
+	domainSrc, domainArgs := plan.domains("")
+	domainRows, err := tx.QueryContext(ctx,
+		`WITH g AS MATERIALIZED (
+			SELECT domain, SUM(total_count) AS total, SUM(blocked_count) AS blocked, SUM(cache_hit_count) AS hits,
+			       SUM(error_count) AS errors, SUM(latency_sum_us) AS latency
+			FROM `+domainSrc+` GROUP BY domain
+		 )
+		 SELECT 0, '', COUNT(*), 0, 0, 0, 0 FROM g
+		 UNION ALL SELECT * FROM (SELECT 1, * FROM g ORDER BY total DESC, domain ASC LIMIT ?)
+		 UNION ALL SELECT * FROM (SELECT 2, * FROM g WHERE blocked > 0 ORDER BY blocked DESC, domain ASC LIMIT ?)`,
+		append(domainArgs, topLimit, topLimit)...,
 	)
 	if err != nil {
 		return TelemetrySummary{}, fmt.Errorf("query top domains: %w", err)
 	}
-	summary.TopDomains = topDomains
+	defer domainRows.Close()
+	for domainRows.Next() {
+		var kind int
+		var d DomainHourlyStat
+		if err := domainRows.Scan(&kind, &d.Domain, &d.TotalCount, &d.BlockedCount, &d.CacheHitCount, &d.ErrorCount, &d.LatencySumUs); err != nil {
+			return TelemetrySummary{}, fmt.Errorf("scan top domain: %w", err)
+		}
+		switch kind {
+		case 0:
+			summary.UniqueDomains = d.TotalCount
+		case 1:
+			summary.TopDomains = append(summary.TopDomains, d)
+		default:
+			summary.TopBlockedDomains = append(summary.TopBlockedDomains, d)
+		}
+	}
+	if err := domainRows.Err(); err != nil {
+		return TelemetrySummary{}, fmt.Errorf("iterate top domains: %w", err)
+	}
 
-	subWhere := " WHERE blocked_count > 0"
-	if where != "" {
-		subWhere = where + " AND blocked_count > 0"
-	}
-	topBlockedWhere := " WHERE domain IN (SELECT DISTINCT domain FROM domain_hourly_stats" + subWhere + ")"
-	if where != "" {
-		topBlockedWhere = where + " AND domain IN (SELECT DISTINCT domain FROM domain_hourly_stats" + subWhere + ")"
-	}
-	topBlockedArgs := append(append([]any(nil), args...), args...)
-	topBlockedArgs = append(topBlockedArgs, topLimit)
-	topBlocked, err := queryGroupedDomainStats(ctx, tx,
-		`SELECT 0, domain, SUM(total_count), SUM(blocked_count), SUM(cache_hit_count), SUM(error_count), SUM(latency_sum_us)
-		 FROM domain_hourly_stats`+topBlockedWhere+` GROUP BY domain ORDER BY SUM(blocked_count) DESC, domain ASC LIMIT ?`,
-		topBlockedArgs...,
-	)
-	if err != nil {
-		return TelemetrySummary{}, fmt.Errorf("query top blocked domains: %w", err)
-	}
-	summary.TopBlockedDomains = topBlocked
-
+	clientSrc, clientArgs := plan.clients()
 	clientRows, err := tx.QueryContext(ctx,
-		`SELECT 0, client_ip, MAX(subnet_group), SUM(total_count), SUM(blocked_count), SUM(error_count)
-		 FROM client_hourly_stats`+where+` GROUP BY client_ip ORDER BY SUM(total_count) DESC, client_ip ASC LIMIT ?`,
-		topDomainArgs...,
+		`WITH g AS MATERIALIZED (
+			SELECT client_ip, MAX(subnet_group) AS subnet, SUM(total_count) AS total, SUM(blocked_count) AS blocked, SUM(error_count) AS errors
+			FROM `+clientSrc+` GROUP BY client_ip
+		 )
+		 SELECT 0, '', '', COUNT(*), 0, 0 FROM g
+		 UNION ALL SELECT * FROM (SELECT 1, * FROM g ORDER BY total DESC, client_ip ASC LIMIT ?)`,
+		append(clientArgs, topLimit)...,
 	)
 	if err != nil {
 		return TelemetrySummary{}, fmt.Errorf("query top clients: %w", err)
 	}
 	defer clientRows.Close()
 	for clientRows.Next() {
+		var kind int
 		var c ClientHourlyStat
-		if err := clientRows.Scan(&c.HourTS, &c.ClientIP, &c.SubnetGroup, &c.TotalCount, &c.BlockedCount, &c.ErrorCount); err != nil {
+		if err := clientRows.Scan(&kind, &c.ClientIP, &c.SubnetGroup, &c.TotalCount, &c.BlockedCount, &c.ErrorCount); err != nil {
 			return TelemetrySummary{}, fmt.Errorf("scan top client: %w", err)
+		}
+		if kind == 0 {
+			summary.UniqueClients = c.TotalCount
+			continue
 		}
 		summary.TopClients = append(summary.TopClients, c)
 	}
@@ -492,10 +510,11 @@ func (s *Store) QueryTelemetrySummary(ctx context.Context, fromTS, toTS int64, t
 		return TelemetrySummary{}, fmt.Errorf("iterate qtype breakdown: %w", err)
 	}
 
+	seriesSrc, seriesArgs := plan.hourlyTotals()
 	seriesRows, err := tx.QueryContext(ctx,
 		`SELECT hour_ts, SUM(total_count), SUM(blocked_count), SUM(cache_hit_count), SUM(error_count), SUM(latency_sum_us)
-		 FROM domain_hourly_stats`+where+` GROUP BY hour_ts ORDER BY hour_ts ASC`,
-		args...,
+		 FROM `+seriesSrc+` GROUP BY hour_ts ORDER BY hour_ts ASC`,
+		seriesArgs...,
 	)
 	if err != nil {
 		return TelemetrySummary{}, fmt.Errorf("query hourly series: %w", err)
@@ -542,37 +561,34 @@ func (s *Store) ListDomainRollups(
 		offset = 0
 	}
 
-	clauses, args := buildHourRangeClauses("hour_ts", fromTS, toTS)
-	if trimmed := normalizeDomainName(search); trimmed != "" {
-		if trimmed == "." {
-			clauses = append(clauses, "domain = ?")
-			args = append(args, ".")
-		} else {
-			clauses = append(clauses, `domain LIKE ? ESCAPE '\'`)
-			args = append(args, domainLikePattern(trimmed))
-		}
+	filter := ""
+	var filterArgs []any
+	if trimmed := normalizeDomainName(search); trimmed == "." {
+		filter, filterArgs = "domain = ?", []any{"."}
+	} else if trimmed != "" {
+		filter, filterArgs = `domain LIKE ? ESCAPE '\'`, []any{domainLikePattern(trimmed)}
 	}
 
-	where := ""
-	if len(clauses) > 0 {
-		where = " WHERE " + strings.Join(clauses, " AND ")
+	tx, err := s.telemetryRead.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin list domain rollups tx: %w", err)
 	}
-	having := ""
-	orderBy := " ORDER BY SUM(total_count) DESC, domain ASC"
+	defer func() { _ = tx.Rollback() }()
+	plan, err := s.planRollups(ctx, tx, fromTS, toTS)
+	if err != nil {
+		return nil, err
+	}
+
+	src, args := plan.domains(filter, filterArgs...)
+	having, orderBy := "", " ORDER BY SUM(total_count) DESC, domain ASC"
 	if onlyBlocked {
-		subClauses := append(append([]string(nil), clauses...), "blocked_count > 0")
-		subArgs := append([]any(nil), args...)
-		clauses = append(clauses, "domain IN (SELECT DISTINCT domain FROM domain_hourly_stats WHERE "+strings.Join(subClauses, " AND ")+")")
-		args = append(args, subArgs...)
-		where = " WHERE " + strings.Join(clauses, " AND ")
+		having = " HAVING SUM(blocked_count) > 0"
 		orderBy = " ORDER BY SUM(blocked_count) DESC, SUM(total_count) DESC, domain ASC"
 	}
-
-	args = append(args, limit, offset)
-	query := `SELECT 0, domain, SUM(total_count), SUM(blocked_count), SUM(cache_hit_count), SUM(error_count), SUM(latency_sum_us)
-		 FROM domain_hourly_stats` + where + ` GROUP BY domain` + having + orderBy + ` LIMIT ? OFFSET ?`
-
-	return queryGroupedDomainStats(ctx, s.telemetryRead, query, args...)
+	return queryGroupedDomainStats(ctx, tx,
+		`SELECT 0, domain, SUM(total_count), SUM(blocked_count), SUM(cache_hit_count), SUM(error_count), SUM(latency_sum_us)
+		 FROM `+src+` GROUP BY domain`+having+orderBy+` LIMIT ? OFFSET ?`,
+		append(args, limit, offset)...)
 }
 
 // ListRefusedClients returns client IPs that received REFUSED responses over [fromTS, toTS],
@@ -980,6 +996,14 @@ func (s *Store) PruneTelemetryBefore(
 			if _, err := tx.ExecContext(ctx, "DELETE FROM "+tbl+" WHERE hour_ts < ?", rollupsBeforeTS); err != nil {
 				return fmt.Errorf("prune %s: %w", tbl, err)
 			}
+		}
+		for _, tbl := range []string{"telemetry_daily_days", "domain_daily_stats", "client_daily_stats"} {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+tbl+" WHERE day_ts <= ?", rollupsBeforeTS-secondsPerDay); err != nil {
+				return fmt.Errorf("prune %s: %w", tbl, err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM telemetry_hourly_totals WHERE hour_ts < ?", dayStart(rollupsBeforeTS)); err != nil {
+			return fmt.Errorf("prune telemetry_hourly_totals: %w", err)
 		}
 	}
 

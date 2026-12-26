@@ -158,3 +158,26 @@ func TestSizeGuardKeepsRowsWhileAReaderPinsTheWAL(t *testing.T) {
 		t.Fatalf("size=%d max=%d err=%v", size, cfg.MaxDBBytes, err)
 	}
 }
+
+func TestWriterBuildsDailyRollupsInTheBackground(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	st, err := store.Open(filepath.Join(t.TempDir(), "daily.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	old := time.Now().Add(-48*time.Hour).Unix() / 3600 * 3600
+	if err := st.UpsertHourlyRollups(ctx, []store.DomainHourlyStat{{HourTS: old, Domain: "a.example.id", TotalCount: 1}}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	w := NewQueryWriter(st, NewSampler(DefaultConfig()), 500, 10*time.Millisecond, 20*time.Millisecond)
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); w.Start(ctx) }()
+	time.Sleep(700 * time.Millisecond)
+	cancel()
+	<-stopped
+
+	if n, err := st.BuildDailyRollups(context.Background(), time.Now(), 10); err != nil || n != 0 {
+		t.Fatalf("the writer left %d closed days unbuilt (err=%v)", n, err)
+	}
+}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { Download, Filter, Pause, Play, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { translate, type Lang, type RouteId } from '../lib/i18n';
+import { useAsyncSection } from '../lib/useAsyncSection';
 import type {
   AuthMeResponse,
   ClusterOverview,
@@ -302,18 +303,10 @@ export function AccessedDomains({
   const [appliedFilters, setAppliedFilters] = useState<FilterState>(EMPTY_FILTERS);
 
   // Historical data
-  const [summary, setSummary] = useState<TelemetrySummary | null>(null);
-  const [domains, setDomains] = useState<DomainHourlyStat[]>([]);
-  const [domainsTotal, setDomainsTotal] = useState(0);
   const [domainsOffset, setDomainsOffset] = useState(0);
 
-  const [queries, setQueries] = useState<NodeQueryEventRow[]>([]);
-  const [queriesTotal, setQueriesTotal] = useState(0);
   const [queriesOffset, setQueriesOffset] = useState(0);
 
-  const [unreachable, setUnreachable] = useState<UnreachablePeer[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [dataError, setDataError] = useState<string | null>(null);
 
   // Breakdown UI sub-tabs
   const [clientView, setClientView] = useState<'clients' | 'subnets'>('clients');
@@ -356,117 +349,80 @@ export function AccessedDomains({
     [customFrom, customTo, range],
   );
 
-  // Load historical telemetry when range !== 'realtime'
-  const fetchHistorical = useCallback(async () => {
-    if (range === 'realtime') return;
-
-    setLoading(true);
-    setDataError(null);
+  // Load historical telemetry when range !== 'realtime'. Each section loads and renders on its own.
+  const loadSummary = useCallback(async (): Promise<TelemetrySummary & { unreachable?: UnreachablePeer[] }> => {
     const { from, to } = computeRangeSeconds(range, customFrom, customTo);
-    const unreachableMap = new Map<string, UnreachablePeer>();
+    const params = { from, to, top: 20 };
+    return scopeNode === 'cluster' ? api.clusterTelemetrySummary(params) : api.nodeTelemetrySummary(scopeNode, params);
+  }, [customFrom, customTo, range, scopeNode]);
 
-    try {
-      const sumPromise =
-        scopeNode === 'cluster'
-          ? api.clusterTelemetrySummary({ from, to, top: 20 })
-          : api.nodeTelemetrySummary(scopeNode, { from, to, top: 20 });
+  const loadDomains = useCallback(async (): Promise<{
+    domains: DomainHourlyStat[];
+    total?: number;
+    unreachable?: UnreachablePeer[];
+  }> => {
+    const { from, to } = computeRangeSeconds(range, customFrom, customTo);
+    const params = {
+      from,
+      to,
+      search: appliedFilters.domain || undefined,
+      only_blocked: appliedFilters.onlyBlocked || undefined,
+      limit: PAGE_SIZE,
+      offset: domainsOffset,
+    };
+    return scopeNode === 'cluster' ? api.clusterTelemetryDomains(params) : api.nodeTelemetryDomains(scopeNode, params);
+  }, [appliedFilters.domain, appliedFilters.onlyBlocked, customFrom, customTo, domainsOffset, range, scopeNode]);
 
-      const domPromise =
-        scopeNode === 'cluster'
-          ? api.clusterTelemetryDomains({
-              from,
-              to,
-              search: appliedFilters.domain || undefined,
-              only_blocked: appliedFilters.onlyBlocked || undefined,
-              limit: PAGE_SIZE,
-              offset: domainsOffset,
-            })
-          : api.nodeTelemetryDomains(scopeNode, {
-              from,
-              to,
-              search: appliedFilters.domain || undefined,
-              only_blocked: appliedFilters.onlyBlocked || undefined,
-              limit: PAGE_SIZE,
-              offset: domainsOffset,
-            });
+  const loadQueries = useCallback(async (): Promise<{
+    queries: NodeQueryEventRow[];
+    total: number;
+    unreachable?: UnreachablePeer[];
+  }> => {
+    const { from, to } = computeRangeSeconds(range, customFrom, customTo);
+    const params = {
+      from,
+      to,
+      domain: appliedFilters.domain || undefined,
+      client_ip: appliedFilters.clientIp || undefined,
+      subnet_group: appliedFilters.subnetGroup || undefined,
+      qtype: appliedFilters.qtype || undefined,
+      rcode: appliedFilters.rcode || undefined,
+      action: appliedFilters.action || undefined,
+      only_blocked: appliedFilters.onlyBlocked || undefined,
+      limit: PAGE_SIZE,
+      offset: queriesOffset,
+    };
+    return scopeNode === 'cluster' ? api.clusterTelemetryQueries(params) : api.nodeTelemetryQueries(scopeNode, params);
+  }, [appliedFilters, customFrom, customTo, queriesOffset, range, scopeNode]);
 
-      const qPromise = !canViewRaw
-        ? null
-        : scopeNode === 'cluster'
-          ? api.clusterTelemetryQueries({
-              from,
-              to,
-              domain: appliedFilters.domain || undefined,
-              client_ip: appliedFilters.clientIp || undefined,
-              subnet_group: appliedFilters.subnetGroup || undefined,
-              qtype: appliedFilters.qtype || undefined,
-              rcode: appliedFilters.rcode || undefined,
-              action: appliedFilters.action || undefined,
-              only_blocked: appliedFilters.onlyBlocked || undefined,
-              limit: PAGE_SIZE,
-              offset: queriesOffset,
-            })
-          : api.nodeTelemetryQueries(scopeNode, {
-              from,
-              to,
-              domain: appliedFilters.domain || undefined,
-              client_ip: appliedFilters.clientIp || undefined,
-              subnet_group: appliedFilters.subnetGroup || undefined,
-              qtype: appliedFilters.qtype || undefined,
-              rcode: appliedFilters.rcode || undefined,
-              action: appliedFilters.action || undefined,
-              only_blocked: appliedFilters.onlyBlocked || undefined,
-              limit: PAGE_SIZE,
-              offset: queriesOffset,
-            });
+  const historical = range !== 'realtime';
+  const summarySection = useAsyncSection(historical ? loadSummary : null);
+  const domainsSection = useAsyncSection(historical ? loadDomains : null);
+  const queriesSection = useAsyncSection(historical && canViewRaw ? loadQueries : null);
 
-      const [sumRes, domRes, qRes] = await Promise.all([sumPromise, domPromise, qPromise]);
-      setSummary(sumRes);
-      if ('unreachable' in sumRes && Array.isArray(sumRes.unreachable)) {
-        for (const u of sumRes.unreachable) unreachableMap.set(u.node_id, u);
-      }
+  const summary = summarySection.data;
+  const domains = domainsSection.data?.domains ?? [];
+  const domainsTotal = domainsSection.data?.total ?? domains.length;
+  const queries = queriesSection.data?.queries ?? [];
+  const queriesTotal = queriesSection.data?.total ?? 0;
+  const loading = summarySection.loading || domainsSection.loading || queriesSection.loading;
+  const dataError = Array.from(
+    new Set([summarySection.error, domainsSection.error, queriesSection.error].filter(Boolean)),
+  ).join(' · ');
 
-      setDomains(domRes.domains);
-      if ('total' in domRes && typeof domRes.total === 'number') {
-        setDomainsTotal(domRes.total);
-      } else {
-        setDomainsTotal(domRes.domains.length);
-      }
-      if ('unreachable' in domRes && Array.isArray(domRes.unreachable)) {
-        for (const u of domRes.unreachable) unreachableMap.set(u.node_id, u);
-      }
-
-      if (qRes) {
-        setQueries(qRes.queries);
-        setQueriesTotal(qRes.total);
-        if ('unreachable' in qRes && Array.isArray(qRes.unreachable)) {
-          for (const u of qRes.unreachable) unreachableMap.set(u.node_id, u);
-        }
-      } else {
-        setQueries([]);
-        setQueriesTotal(0);
-      }
-
-      setUnreachable(Array.from(unreachableMap.values()));
-    } catch (err) {
-      setDataError(err instanceof Error ? err.message : 'Failed to load telemetry');
-    } finally {
-      setLoading(false);
+  const unreachable = useMemo(() => {
+    const byNode = new Map<string, UnreachablePeer>();
+    for (const section of [summarySection.data, domainsSection.data, queriesSection.data]) {
+      for (const u of section?.unreachable ?? []) byNode.set(u.node_id, u);
     }
-  }, [
-    appliedFilters,
-    canViewRaw,
-    customFrom,
-    customTo,
-    domainsOffset,
-    queriesOffset,
-    range,
-    scopeNode,
-  ]);
+    return Array.from(byNode.values());
+  }, [summarySection.data, domainsSection.data, queriesSection.data]);
 
-  useEffect(() => {
-    void fetchHistorical();
-  }, [fetchHistorical]);
+  const reloadHistorical = () => {
+    summarySection.reload();
+    domainsSection.reload();
+    queriesSection.reload();
+  };
 
   // Build StreamFilter payload for WebSocket
   const currentStreamFilter = useMemo<StreamFilter>(
@@ -621,7 +577,6 @@ export function AccessedDomains({
     setDomainsOffset(0);
     setQueriesOffset(0);
     setWsError(null);
-    setDataError(null);
     if (next === 'realtime') {
       setTab('live');
     } else if (tab === 'live') {
@@ -632,7 +587,6 @@ export function AccessedDomains({
   const handleTabSelect = (nextTab: ExplorerTab) => {
     setTab(nextTab);
     setWsError(null);
-    setDataError(null);
     if (nextTab === 'live' && range !== 'realtime') {
       setRange('realtime');
     } else if (nextTab !== 'live' && range === 'realtime') {
@@ -647,7 +601,11 @@ export function AccessedDomains({
       return;
     }
     setWsError(null);
-    setDataError(null);
+    if (JSON.stringify(draftFilters) === JSON.stringify(appliedFilters)) {
+      // Nothing new to apply: the button acts as a refresh.
+      reloadHistorical();
+      return;
+    }
     setDomainsOffset(0);
     setQueriesOffset(0);
     setAppliedFilters({ ...draftFilters });
@@ -659,7 +617,6 @@ export function AccessedDomains({
     setDomainsOffset(0);
     setQueriesOffset(0);
     setWsError(null);
-    setDataError(null);
   };
 
   const applyQuickFilter = (patch: Partial<FilterState>) => {
@@ -1163,7 +1120,7 @@ export function AccessedDomains({
                 <TextInput uiSize="sm" type="datetime-local" value={customTo} onChange={(e) => setCustomTo(e.target.value)} />
               </div>
             </label>
-            <Button size="sm" icon={RefreshCw} loading={loading} onClick={() => void fetchHistorical()}>
+            <Button size="sm" icon={RefreshCw} loading={loading} onClick={reloadHistorical}>
               {translate(lang, 'explorer.applyFilters')}
             </Button>
           </div>
@@ -1206,6 +1163,14 @@ export function AccessedDomains({
         <Notice tone="danger">
           <span className="font-mono-tabular">{dataError || exportError}</span>
         </Notice>
+      )}
+
+      {range !== 'realtime' && !summary && summarySection.loading && (
+        <Panel title={translate(lang, 'explorer.chartTitle')}>
+          <p className="m-0 text-body" role="status" style={{ color: 'var(--text-muted)' }}>
+            {translate(lang, 'common.loading')}
+          </p>
+        </Panel>
       )}
 
       {range !== 'realtime' && summary && (
@@ -1251,7 +1216,7 @@ export function AccessedDomains({
               series={(summary.hourly_series.length ?? 0) < 2 ? [] : hourlyChartSeries}
               emptyText={translate(lang, 'explorer.chartNeedsMore')}
               height={210}
-              loading={loading}
+              loading={summarySection.loading}
             />
             <MetricsChart
               lang={lang}
@@ -1262,7 +1227,7 @@ export function AccessedDomains({
               yAxes={[{ min: 0, unit: 'ms' }, { min: 0, max: 100, unit: '%' }]}
               emptyText={translate(lang, 'explorer.chartNeedsMore')}
               height={210}
-              loading={loading}
+              loading={summarySection.loading}
             />
           </div>
 
@@ -1275,7 +1240,7 @@ export function AccessedDomains({
               slices={rcodeSlices}
               centerLabel="RCODE"
               height={230}
-              loading={loading}
+              loading={summarySection.loading}
             />
             <DonutChart
               lang={lang}
@@ -1285,7 +1250,7 @@ export function AccessedDomains({
               slices={qtypeSlices}
               centerLabel="QType"
               height={230}
-              loading={loading}
+              loading={summarySection.loading}
             />
           </div>
 
@@ -1298,7 +1263,7 @@ export function AccessedDomains({
               categories={topClientBar.categories}
               series={topClientBar.series}
               height={280}
-              loading={loading}
+              loading={summarySection.loading}
             />
             <HorizontalBarChart
               lang={lang}
@@ -1308,7 +1273,7 @@ export function AccessedDomains({
               categories={topSubnetBar.categories}
               series={topSubnetBar.series}
               height={280}
-              loading={loading}
+              loading={summarySection.loading}
             />
           </div>
 
@@ -1320,7 +1285,7 @@ export function AccessedDomains({
             dayLabels={heatmapMatrix.dayLabels}
             cells={heatmapMatrix.cells}
             height={235}
-            loading={loading}
+            loading={summarySection.loading}
           />
 
           <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
@@ -1562,7 +1527,7 @@ export function AccessedDomains({
             columns={domainColumns}
             rows={domains}
             rowKey={(d) => d.domain}
-            loading={loading}
+            loading={domainsSection.loading}
             loadingLabel={translate(lang, 'common.loading')}
             empty={emptyState}
           />
@@ -1573,7 +1538,7 @@ export function AccessedDomains({
               shown={domains.length}
               total={domainsTotal}
               canNext={domains.length >= PAGE_SIZE}
-              busy={loading}
+              busy={domainsSection.loading}
               onPrev={() => setDomainsOffset((o) => Math.max(0, o - PAGE_SIZE))}
               onNext={() => setDomainsOffset((o) => o + PAGE_SIZE)}
             />
@@ -1588,7 +1553,7 @@ export function AccessedDomains({
             columns={queryColumns}
             rows={queries}
             rowKey={(q) => `${q.node_id}-${q.id}-${q.ts}`}
-            loading={loading}
+            loading={queriesSection.loading}
             loadingLabel={translate(lang, 'common.loading')}
             empty={emptyState}
           />
@@ -1599,7 +1564,7 @@ export function AccessedDomains({
               shown={queries.length}
               total={queriesTotal}
               canNext={queriesOffset + queries.length < queriesTotal}
-              busy={loading}
+              busy={queriesSection.loading}
               onPrev={() => setQueriesOffset((o) => Math.max(0, o - PAGE_SIZE))}
               onNext={() => setQueriesOffset((o) => o + PAGE_SIZE)}
             />

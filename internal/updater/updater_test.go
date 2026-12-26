@@ -521,6 +521,8 @@ func TestLoadPersistedJobRecoversInterruptedAndUpgradedStates(t *testing.T) {
 		if _, err := svc.StartApply(context.Background(), "v0.5.0", "all", "admin"); errors.Is(err, ErrUpdateInProgress) {
 			t.Fatalf("expected StartApply not to be blocked by ErrUpdateInProgress, got %v", err)
 		}
+		// The apply runs in the background and writes to dataDir; let it end before TempDir cleanup.
+		waitJobDone(t, svc)
 	})
 
 	t.Run("restarting_job_with_newer_version_marks_completed", func(t *testing.T) {

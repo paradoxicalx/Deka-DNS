@@ -82,13 +82,15 @@ func TestPTYSpawnResizeIOAndClose(t *testing.T) {
 		t.Fatalf("timed out waiting for shell exit")
 	}
 
-	_ = sess.Close()
-
+	// The read side ends by itself once the shell is gone. Closing first would drop output that
+	// was not read yet.
 	select {
 	case <-readDone:
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatalf("timed out waiting for PTY reader to drain")
 	}
+
+	_ = sess.Close()
 
 	mu.Lock()
 	got := out.String()

@@ -198,20 +198,33 @@ func startMockDNSResponder(t *testing.T, answerIP string) string {
 	return addr
 }
 
+// listenSamePort opens UDP and TCP listeners on one loopback port. The kernel only picks a port that
+// is free for the first of them, so it tries again when the other protocol already has it in use.
+func listenSamePort(t *testing.T) (net.PacketConn, net.Listener) {
+	t.Helper()
+	var lastErr error
+	for attempt := 0; attempt < 20; attempt++ {
+		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen udp: %v", err)
+		}
+		ln, err := net.Listen("tcp", pc.LocalAddr().String())
+		if err == nil {
+			return pc, ln
+		}
+		_ = pc.Close()
+		lastErr = err
+	}
+	t.Fatalf("no loopback port free for both UDP and TCP: %v", lastErr)
+	return nil, nil
+}
+
 func startMockKomdigiServer(t *testing.T, zone string, serial uint32, domains []string) string {
 	t.Helper()
 	zoneFQDN := dns.Fqdn(zone)
 
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen komdigi udp: %v", err)
-	}
+	pc, tcpLn := listenSamePort(t)
 	addr := pc.LocalAddr().String()
-	tcpLn, err := net.Listen("tcp", addr)
-	if err != nil {
-		_ = pc.Close()
-		t.Fatalf("listen komdigi tcp %s: %v", addr, err)
-	}
 
 	soa := &dns.SOA{
 		Hdr:     dns.RR_Header{Name: zoneFQDN, Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: 60},

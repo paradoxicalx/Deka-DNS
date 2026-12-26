@@ -3,7 +3,6 @@ package rpz
 import (
 	"context"
 	"fmt"
-	"net"
 	"reflect"
 	"strings"
 	"sync"
@@ -37,16 +36,8 @@ func TestRPZScaleLimitsForProductionFeed(t *testing.T) {
 func startCustomXFRServer(t *testing.T, onXFR func(dns.ResponseWriter, *dns.Msg, uint32)) (string, uint32) {
 	t.Helper()
 
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen udp: %v", err)
-	}
+	pc, ln := listenSamePort(t)
 	addr := pc.LocalAddr().String()
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		_ = pc.Close()
-		t.Fatalf("listen tcp: %v", err)
-	}
 
 	const zone = "trustpositifkominfo."
 	var serial uint32 = 200

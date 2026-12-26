@@ -99,7 +99,7 @@ func (s *Store) ListNodeMetricsRaw(ctx context.Context, fromTS, toTS int64, limi
 	where, args := buildRangeWhere("ts", fromTS, toTS)
 	args = append(args, limit)
 
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.telemetryRead.QueryContext(ctx,
 		`SELECT ts, qps, l1_hit_ratio, unbound_hit_ratio, avg_latency_ms,
 			p50_latency_ms, p95_latency_ms, p99_latency_ms,
 			blocked_count, rrl_drops, rrl_slips, refused_count, servfail_count, dropped_events,
@@ -140,7 +140,7 @@ func (s *Store) ListNodeMetrics5m(ctx context.Context, fromTS, toTS int64, limit
 	where, args := buildRangeWhere("bucket_ts", fromTS, toTS)
 	args = append(args, limit)
 
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.telemetryRead.QueryContext(ctx,
 		`SELECT bucket_ts, qps_avg, qps_max, l1_hit_ratio, unbound_hit_ratio, avg_latency_ms,
 			p50_latency_ms, p95_latency_ms, p99_latency_ms,
 			blocked_count, rrl_drops, rrl_slips, refused_count, servfail_count,
@@ -379,7 +379,7 @@ func (s *Store) QueryTelemetrySummary(ctx context.Context, fromTS, toTS int64, t
 		HourlySeries:      make([]TelemetryHourlyPoint, 0),
 	}
 
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.telemetryRead.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return TelemetrySummary{}, fmt.Errorf("begin summary read tx: %w", err)
 	}
@@ -572,7 +572,7 @@ func (s *Store) ListDomainRollups(
 	query := `SELECT 0, domain, SUM(total_count), SUM(blocked_count), SUM(cache_hit_count), SUM(error_count), SUM(latency_sum_us)
 		 FROM domain_hourly_stats` + where + ` GROUP BY domain` + having + orderBy + ` LIMIT ? OFFSET ?`
 
-	return queryGroupedDomainStats(ctx, s.db, query, args...)
+	return queryGroupedDomainStats(ctx, s.telemetryRead, query, args...)
 }
 
 // ListRefusedClients returns client IPs that received REFUSED responses over [fromTS, toTS],
@@ -590,7 +590,7 @@ func (s *Store) ListRefusedClients(
 		offset = 0
 	}
 
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.telemetryRead.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("begin list refused clients tx: %w", err)
 	}
@@ -745,7 +745,7 @@ func (s *Store) GetDomainDrilldown(ctx context.Context, domain string, fromTS, t
 		RecentEvents: make([]QueryEventRow, 0),
 	}
 
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.telemetryRead.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return DomainDrilldown{}, fmt.Errorf("begin drilldown read tx %q: %w", norm, err)
 	}
@@ -915,7 +915,7 @@ func (s *Store) QueryRawEvents(ctx context.Context, filter TelemetryQueryFilter)
 		where = " WHERE " + strings.Join(clauses, " AND ")
 	}
 
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.telemetryRead.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, 0, fmt.Errorf("begin query raw events read tx: %w", err)
 	}
@@ -1057,6 +1057,7 @@ func (s *Store) Compact(ctx context.Context) error {
 }
 
 // PruneOldestQueryEvents deletes up to batchSize oldest query_events rows and checkpoints WAL if rows were removed.
+// The checkpoint is passive: a truncating one would hold the write connection until every reader is done.
 func (s *Store) PruneOldestQueryEvents(ctx context.Context, batchSize int) (int64, error) {
 	if batchSize <= 0 {
 		return 0, nil
@@ -1080,8 +1081,8 @@ func (s *Store) PruneOldestQueryEvents(ctx context.Context, batchSize int) (int6
 	}
 	if deleted > 0 {
 		if _, ok := fileBackedPath(s.dbPath); ok {
-			if err := s.CheckpointWAL(ctx); err != nil {
-				return deleted, err
+			if _, err := s.db.ExecContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)"); err != nil {
+				return deleted, fmt.Errorf("wal_checkpoint passive: %w", err)
 			}
 		}
 	}
@@ -1122,7 +1123,7 @@ func (s *Store) UpsertAlertEvent(ctx context.Context, ev AlertEvent) error {
 
 // GetActiveAlertByKey fetches the currently firing alert for (ruleType, nodeID), or ErrNotFound.
 func (s *Store) GetActiveAlertByKey(ctx context.Context, ruleType, nodeID string) (AlertEvent, error) {
-	ev, err := scanAlertEvent(s.db.QueryRowContext(ctx,
+	ev, err := scanAlertEvent(s.read.QueryRowContext(ctx,
 		`SELECT id, rule_id, rule_type, node_id, severity, status, message,
 			detail_json, triggered_at, resolved_at, acked_by, acked_at
 		 FROM alert_events
@@ -1156,7 +1157,7 @@ func (s *Store) ListAlertEvents(ctx context.Context, status string, limit int) (
 	query += " ORDER BY triggered_at DESC, id ASC LIMIT ?"
 	args = append(args, limit)
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.read.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list alert_events: %w", err)
 	}

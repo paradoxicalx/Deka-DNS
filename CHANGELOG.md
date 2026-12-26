@@ -3,6 +3,11 @@
 All notable changes to **Deka-DNS** are documented in this file.
 Versioning follows **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH`).
 
+## [v0.7.1] - 2026-12-26
+### Fixed
+- Healthy nodes were shown as unreachable whenever their own SQLite database was busy. All reads and writes shared one connection, so a dashboard query, telemetry flush, or `VACUUM` also blocked `/api/v1/local/info`, gossip, and login. Control-plane reads, telemetry reads, and writes now use separate connections.
+- The DB size guard no longer runs `VACUUM` over and over once the database reaches its cap. It prunes raw query logs at 95% of the cap down to 90% and lets SQLite reuse the freed space.
+
 ## [v0.7.0] - 2026-12-26
 ### Added
 - **Peer Timeout setting** (Settings & Tools > Cluster Connection, `GET`/`PUT /api/v1/local/settings/peer-timeout`): raise how long a node waits for other nodes (1-30s) without a restart. The saved value overrides `peer_timeout` in `config.yaml`.

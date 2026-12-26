@@ -24,7 +24,7 @@ func (s *Store) CreateAPIToken(ctx context.Context, tok APIToken) error {
 
 // ListAPITokens returns all API token metadata ordered newest first.
 func (s *Store) ListAPITokens(ctx context.Context) ([]APIToken, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT id, name, token_hash, prefix, role, created_by, created_at, expires_at, last_used_at, revoked
 		 FROM api_tokens ORDER BY created_at DESC, id DESC`,
 	)
@@ -65,7 +65,7 @@ func (s *Store) RevokeAPIToken(ctx context.Context, id string) error {
 
 // LookupActiveAPITokenByHash returns a non-revoked, non-expired token matching tokenHash.
 func (s *Store) LookupActiveAPITokenByHash(ctx context.Context, tokenHash string, nowUnix int64) (APIToken, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.read.QueryRowContext(ctx,
 		`SELECT id, name, token_hash, prefix, role, created_by, created_at, expires_at, last_used_at, revoked
 		 FROM api_tokens
 		 WHERE token_hash = ? AND revoked = 0 AND (expires_at = 0 OR expires_at > ?)`,

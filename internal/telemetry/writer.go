@@ -27,6 +27,8 @@ const (
 	guardLargeDBThresholdBytes = int64(1 << 20)
 	guardMaxIterations         = 512
 	guardMaxCompacts           = 4
+	guardHighWaterPct          = 95
+	guardLowWaterPct           = 90
 )
 
 // QueryWriter asynchronously samples, batches, and persists raw query_events to SQLite
@@ -213,7 +215,10 @@ func (w *QueryWriter) RunRetention(ctx context.Context) error {
 	return w.store.PruneTelemetryBefore(ctx, rawBeforeTS, metricsRawBeforeTS, metrics5mBeforeTS, rollupsBeforeTS)
 }
 
-// EnforceDBSizeGuard prunes oldest query_events batches and compacts SQLite when on-disk size exceeds MaxDBBytes.
+// EnforceDBSizeGuard keeps the SQLite database within MaxDBBytes. In normal operation it prunes the
+// oldest query_events shortly before the cap; SQLite reuses the freed pages, so the file stops growing.
+// VACUUM rewrites the whole database and is left for a file that is already over the cap (for example
+// after the cap was lowered) and can actually be brought back under it.
 func (w *QueryWriter) EnforceDBSizeGuard(ctx context.Context) (int64, error) {
 	if w.store == nil {
 		return 0, errors.New("telemetry writer: store is nil")
@@ -227,33 +232,9 @@ func (w *QueryWriter) EnforceDBSizeGuard(ctx context.Context) (int64, error) {
 		return 0, nil
 	}
 
-	size, err := w.store.DatabaseSizeBytes(ctx)
-	if err != nil {
-		return 0, err
-	}
-	if size <= maxBytes {
-		return 0, nil
-	}
-
 	used, err := w.store.LogicalUsedBytes(ctx)
 	if err != nil {
 		return 0, err
-	}
-
-	targetLogical := maxBytes
-	if used <= maxBytes {
-		if err := w.store.Compact(ctx); err != nil {
-			return 0, err
-		}
-		size, err = w.store.DatabaseSizeBytes(ctx)
-		if err != nil || size <= maxBytes {
-			return 0, err
-		}
-		used, err = w.store.LogicalUsedBytes(ctx)
-		if err != nil {
-			return 0, err
-		}
-		targetLogical = adjustedLogicalTarget(maxBytes, size, used)
 	}
 
 	pruneBatch := guardSmallPruneBatch
@@ -262,6 +243,56 @@ func (w *QueryWriter) EnforceDBSizeGuard(ctx context.Context) (int64, error) {
 	}
 
 	var prunedRows int64
+	highWater := maxBytes / 100 * guardHighWaterPct
+	if used > highWater {
+		for i := 0; i < guardMaxIterations && used > maxBytes/100*guardLowWaterPct; i++ {
+			deleted, err := w.store.PruneOldestQueryEvents(ctx, pruneBatch)
+			if err != nil {
+				return prunedRows, err
+			}
+			if deleted == 0 {
+				break
+			}
+			prunedRows += deleted
+			if used, err = w.store.LogicalUsedBytes(ctx); err != nil {
+				return prunedRows, err
+			}
+		}
+	}
+
+	size, err := w.store.DatabaseSizeBytes(ctx)
+	if err != nil {
+		return prunedRows, err
+	}
+	if size <= maxBytes {
+		return prunedRows, nil
+	}
+	// The WAL counts towards the size; it may be all that is over the cap.
+	if err := w.store.CheckpointWAL(ctx); err != nil {
+		return prunedRows, err
+	}
+	if size, err = w.store.DatabaseSizeBytes(ctx); err != nil || size <= maxBytes {
+		return prunedRows, err
+	}
+	if used > highWater {
+		// Only rollups and metrics are left (or more raw rows than one tick may prune): a VACUUM now
+		// would leave no headroom and run again on almost every tick.
+		return prunedRows, nil
+	}
+
+	if err := w.store.Compact(ctx); err != nil {
+		return prunedRows, err
+	}
+	size, err = w.store.DatabaseSizeBytes(ctx)
+	if err != nil || size <= maxBytes {
+		return prunedRows, err
+	}
+	used, err = w.store.LogicalUsedBytes(ctx)
+	if err != nil {
+		return prunedRows, err
+	}
+	targetLogical := adjustedLogicalTarget(maxBytes, size, used)
+
 	iterations := 0
 
 	for round := 0; round < guardMaxCompacts && iterations < guardMaxIterations; round++ {

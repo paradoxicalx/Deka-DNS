@@ -40,10 +40,22 @@ var (
 var migrationsFS embed.FS
 
 // Store manages the local SQLite WAL database and cluster state repositories.
+//
+// Reads and writes use separate connections. In WAL mode a reader never waits for the writer, so a
+// long telemetry flush, prune, or VACUUM cannot stop the node from answering its peers. Dashboard
+// telemetry scans get their own small pool so they cannot use up the control-plane readers.
+// In-memory databases exist per connection, so there all three handles are the same.
 type Store struct {
-	db     *sql.DB
-	dbPath string
+	db            *sql.DB // the single writer
+	read          *sql.DB // control-plane reads: peers, users, policies, metadata, alerts
+	telemetryRead *sql.DB // potentially slow telemetry scans
+	dbPath        string
 }
+
+const (
+	controlReadConns   = 4
+	telemetryReadConns = 2
+)
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -96,7 +108,7 @@ func Open(dbPath string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %q: %w", dbPath, err)
 	}
-	// Single connection eliminates SQLITE_BUSY across concurrent goroutines while preserving WAL readers.
+	// A single write connection eliminates SQLITE_BUSY across concurrent goroutines.
 	db.SetMaxOpenConns(1)
 
 	pragmas := []string{
@@ -117,15 +129,41 @@ func Open(dbPath string) (*Store, error) {
 		return nil, err
 	}
 
-	return &Store{db: db, dbPath: dbPath}, nil
+	st := &Store{db: db, read: db, telemetryRead: db, dbPath: dbPath}
+	if _, ok := fileBackedPath(dbPath); ok {
+		if st.read, err = openReadPool(dbPath, controlReadConns); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		if st.telemetryRead, err = openReadPool(dbPath, telemetryReadConns); err != nil {
+			_ = st.read.Close()
+			_ = db.Close()
+			return nil, err
+		}
+	}
+	return st, nil
 }
 
-// Close closes the underlying SQLite connection.
+func openReadPool(dbPath string, conns int) (*sql.DB, error) {
+	pool, err := sql.Open("sqlite", withConnectionPragmas(dbPath)+"&_pragma=query_only(1)")
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite read pool %q: %w", dbPath, err)
+	}
+	pool.SetMaxOpenConns(conns)
+	pool.SetMaxIdleConns(conns)
+	return pool, nil
+}
+
+// Close closes the underlying SQLite connections.
 func (s *Store) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	return s.db.Close()
+	var errs []error
+	if s.read != s.db {
+		errs = append(errs, s.read.Close(), s.telemetryRead.Close())
+	}
+	return errors.Join(append(errs, s.db.Close())...)
 }
 
 func applyMigrations(db *sql.DB) error {
@@ -186,7 +224,7 @@ func applyMigrations(db *sql.DB) error {
 // GetMeta retrieves a node_meta key-value entry.
 func (s *Store) GetMeta(ctx context.Context, key string) (string, bool, error) {
 	var val string
-	err := s.db.QueryRowContext(ctx, "SELECT value FROM node_meta WHERE key = ?", key).Scan(&val)
+	err := s.read.QueryRowContext(ctx, "SELECT value FROM node_meta WHERE key = ?", key).Scan(&val)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -306,6 +344,17 @@ func (s *Store) UpsertPeer(ctx context.Context, p Peer) error {
 // (trust on first use) and returns the fingerprint that is pinned afterwards. An existing pin is
 // never replaced, so callers compare the returned value with the certificate they just saw.
 func (s *Store) PinPeerCert(ctx context.Context, nodeID, certSHA256 string) (string, error) {
+	// Every peer request checks its pin; only the first contact has to wait for the write connection.
+	var existing string
+	err := s.read.QueryRowContext(ctx,
+		`SELECT cert_sha256 FROM peer_cert_pins WHERE node_id = ?`, nodeID,
+	).Scan(&existing)
+	if err == nil {
+		return existing, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("read peer cert pin %q: %w", nodeID, err)
+	}
 	if _, err := s.db.ExecContext(ctx,
 		`INSERT OR IGNORE INTO peer_cert_pins (node_id, cert_sha256, pinned_at) VALUES (?, ?, ?)`,
 		nodeID, certSHA256, time.Now().Unix(),
@@ -331,7 +380,7 @@ func (s *Store) DeletePeerCertPin(ctx context.Context, nodeID string) error {
 
 // GetPeer retrieves a peer by node ID.
 func (s *Store) GetPeer(ctx context.Context, nodeID string) (Peer, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.read.QueryRowContext(ctx,
 		`SELECT node_id, name, advertise_addr, role, edge_version, status,
 			last_seen_at, applied_policy_version, target_policy_version,
 			updated_lamport, updated_by, deleted
@@ -359,7 +408,7 @@ func (s *Store) ListPeers(ctx context.Context, includeDeleted bool) ([]Peer, err
 	}
 	query += " ORDER BY node_id ASC"
 
-	rows, err := s.db.QueryContext(ctx, query)
+	rows, err := s.read.QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("list peers: %w", err)
 	}
@@ -476,7 +525,7 @@ func (s *Store) getUserBy(ctx context.Context, col, val string) (User, error) {
 		 FROM users WHERE %s = ?`,
 		col,
 	)
-	u, err := scanUser(s.db.QueryRowContext(ctx, query, val))
+	u, err := scanUser(s.read.QueryRowContext(ctx, query, val))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return User{}, ErrNotFound
@@ -494,7 +543,7 @@ func (s *Store) ListUsers(ctx context.Context, includeDeleted bool) ([]User, err
 	}
 	query += " ORDER BY id ASC"
 
-	rows, err := s.db.QueryContext(ctx, query)
+	rows, err := s.read.QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
 	}
@@ -517,7 +566,7 @@ func (s *Store) ListUsers(ctx context.Context, includeDeleted bool) ([]User, err
 // CountActiveUsers counts non-deleted users (WHERE deleted = 0).
 func (s *Store) CountActiveUsers(ctx context.Context) (int, error) {
 	var count int
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE deleted = 0").Scan(&count); err != nil {
+	if err := s.read.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE deleted = 0").Scan(&count); err != nil {
 		return 0, fmt.Errorf("count active users: %w", err)
 	}
 	return count, nil
@@ -526,7 +575,7 @@ func (s *Store) CountActiveUsers(ctx context.Context) (int, error) {
 // CountActiveAdmins counts enabled, non-deleted admin users.
 func (s *Store) CountActiveAdmins(ctx context.Context) (int, error) {
 	var count int
-	if err := s.db.QueryRowContext(ctx,
+	if err := s.read.QueryRowContext(ctx,
 		"SELECT COUNT(*) FROM users WHERE role = 'admin' AND deleted = 0 AND disabled = 0",
 	).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count active admins: %w", err)
@@ -551,7 +600,7 @@ func (s *Store) CreateJoinToken(ctx context.Context, tok JoinToken) error {
 
 // ListJoinTokens returns all join tokens ordered newest first.
 func (s *Store) ListJoinTokens(ctx context.Context) ([]JoinToken, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT id, secret_hash, created_by, created_at, expires_at, max_uses, used_count, revoked
 		 FROM join_tokens ORDER BY created_at DESC, id ASC`,
 	)
@@ -733,7 +782,7 @@ func (s *Store) ApplyPolicyTransform(
 // GetClusterPolicy retrieves a cluster policy by key.
 func (s *Store) GetClusterPolicy(ctx context.Context, key string) (ClusterPolicy, error) {
 	var p ClusterPolicy
-	err := s.db.QueryRowContext(ctx,
+	err := s.read.QueryRowContext(ctx,
 		`SELECT key, payload_json, version, updated_lamport, updated_by
 		 FROM cluster_policies WHERE key = ?`,
 		key,
@@ -749,7 +798,7 @@ func (s *Store) GetClusterPolicy(ctx context.Context, key string) (ClusterPolicy
 
 // ListClusterPolicies returns all stored cluster policies ordered by key.
 func (s *Store) ListClusterPolicies(ctx context.Context) ([]ClusterPolicy, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT key, payload_json, version, updated_lamport, updated_by
 		 FROM cluster_policies ORDER BY key ASC`,
 	)
@@ -775,7 +824,7 @@ func (s *Store) ListClusterPolicies(ctx context.Context) ([]ClusterPolicy, error
 // MaxTargetPolicyVersion returns the highest policy version across cluster_policies, or 0 if empty.
 func (s *Store) MaxTargetPolicyVersion(ctx context.Context) (int64, error) {
 	var maxVer int64
-	if err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(version), 0) FROM cluster_policies").Scan(&maxVer); err != nil {
+	if err := s.read.QueryRowContext(ctx, "SELECT COALESCE(MAX(version), 0) FROM cluster_policies").Scan(&maxVer); err != nil {
 		return 0, fmt.Errorf("max target policy version: %w", err)
 	}
 	return maxVer, nil
@@ -805,7 +854,7 @@ func (s *Store) ListAuditLogs(ctx context.Context, limit int) ([]AuditLog, error
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT id, ts, actor, actor_role, node_id, action, target, detail_json, origin_node_id
 		 FROM audit_logs ORDER BY ts DESC, id ASC LIMIT ?`,
 		limit,
@@ -934,7 +983,7 @@ func (s *Store) UpsertKomdigiSyncState(ctx context.Context, st KomdigiSyncState)
 func (s *Store) GetKomdigiSyncState(ctx context.Context, zone string) (KomdigiSyncState, error) {
 	var st KomdigiSyncState
 	var serial int64
-	err := s.db.QueryRowContext(ctx,
+	err := s.read.QueryRowContext(ctx,
 		`SELECT zone, soa_serial, domain_count, last_sync_at, last_sync_mode,
 			source_node_id, last_error, bundle_sha256
 		 FROM komdigi_sync_state WHERE zone = ?`,
@@ -996,7 +1045,7 @@ func (s *Store) ListUnboundSnapshots(ctx context.Context, limit int) ([]UnboundS
 	if limit <= 0 {
 		limit = defaultUnboundSnapshotRetention
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.read.QueryContext(ctx,
 		`SELECT id, created_at, created_by, config_text, note
 		 FROM unbound_snapshots
 		 ORDER BY created_at DESC, id DESC
@@ -1025,7 +1074,7 @@ func (s *Store) ListUnboundSnapshots(ctx context.Context, limit int) ([]UnboundS
 // GetUnboundSnapshot retrieves a single Unbound snapshot by ID.
 func (s *Store) GetUnboundSnapshot(ctx context.Context, id string) (UnboundSnapshot, error) {
 	var snap UnboundSnapshot
-	err := s.db.QueryRowContext(ctx,
+	err := s.read.QueryRowContext(ctx,
 		`SELECT id, created_at, created_by, config_text, note
 		 FROM unbound_snapshots WHERE id = ?`,
 		id,

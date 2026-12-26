@@ -161,12 +161,14 @@ func (m *mockReleaseFixture) server(t *testing.T) *httptest.Server {
 	return srv
 }
 
+// waitJobDone waits for a finished job. JobRestarting is not finished: a failed edge restart still
+// goes through it on the way to JobFailed.
 func waitJobDone(t *testing.T, svc *Service) LocalUpdateStatus {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		st := svc.Check(context.Background(), false, true)
-		if st.Job != nil && (st.Job.State == JobCompleted || st.Job.State == JobFailed || st.Job.State == JobRestarting) {
+		if st.Job != nil && (st.Job.State == JobCompleted || st.Job.State == JobFailed) {
 			return st
 		}
 		time.Sleep(15 * time.Millisecond)

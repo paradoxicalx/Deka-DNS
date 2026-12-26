@@ -3,6 +3,10 @@
 All notable changes to **Deka-DNS** are documented in this file.
 Versioning follows **Semantic Versioning 2.0.0** (`vMAJOR.MINOR.PATCH`).
 
+## [v0.7.2] - 2026-12-26
+### Fixed
+- The DB size guard (v0.7.1) could delete every raw query log when a dashboard query was running while it compacted a database file that was over the cap. It now stops and retries on the next tick.
+
 ## [v0.7.1] - 2026-12-26
 ### Fixed
 - Healthy nodes were shown as unreachable whenever their own SQLite database was busy. All reads and writes shared one connection, so a dashboard query, telemetry flush, or `VACUUM` also blocked `/api/v1/local/info`, gossip, and login. Control-plane reads, telemetry reads, and writes now use separate connections.

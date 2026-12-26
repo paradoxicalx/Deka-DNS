@@ -1036,11 +1036,15 @@ func (s *Store) LogicalUsedBytes(ctx context.Context) (int64, error) {
 	return active * pageSize, nil
 }
 
-// CheckpointWAL truncates the SQLite WAL file back into the main database file.
+// CheckpointWAL truncates the SQLite WAL file back into the main database file. It returns
+// ErrCheckpointBusy when an active reader prevents that; the WAL then still counts towards the size.
 func (s *Store) CheckpointWAL(ctx context.Context) error {
 	var busy, logFrames, checkpointed int64
 	if err := s.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
 		return fmt.Errorf("wal_checkpoint truncate: %w", err)
+	}
+	if busy != 0 {
+		return ErrCheckpointBusy
 	}
 	return nil
 }

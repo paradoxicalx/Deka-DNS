@@ -32,6 +32,8 @@ var (
 	ErrNotFound = sql.ErrNoRows
 	// ErrInvalidJoinToken indicates a token is missing, revoked, expired, exhausted, or mismatched.
 	ErrInvalidJoinToken = errors.New("store: invalid, expired, revoked, or exhausted join token")
+	// ErrCheckpointBusy indicates a reader kept the WAL from being fully checkpointed and truncated.
+	ErrCheckpointBusy = errors.New("store: wal checkpoint blocked by an active reader")
 	// ErrPolicyUnchanged signals ApplyPolicyTransform to exit cleanly without writing or bumping versions.
 	ErrPolicyUnchanged = errors.New("store: policy unchanged")
 )

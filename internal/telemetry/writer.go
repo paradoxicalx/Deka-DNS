@@ -269,7 +269,7 @@ func (w *QueryWriter) EnforceDBSizeGuard(ctx context.Context) (int64, error) {
 	}
 	// The WAL counts towards the size; it may be all that is over the cap.
 	if err := w.store.CheckpointWAL(ctx); err != nil {
-		return prunedRows, err
+		return prunedRows, ignoreCheckpointBusy(err)
 	}
 	if size, err = w.store.DatabaseSizeBytes(ctx); err != nil || size <= maxBytes {
 		return prunedRows, err
@@ -281,7 +281,7 @@ func (w *QueryWriter) EnforceDBSizeGuard(ctx context.Context) (int64, error) {
 	}
 
 	if err := w.store.Compact(ctx); err != nil {
-		return prunedRows, err
+		return prunedRows, ignoreCheckpointBusy(err)
 	}
 	size, err = w.store.DatabaseSizeBytes(ctx)
 	if err != nil || size <= maxBytes {
@@ -328,7 +328,7 @@ func (w *QueryWriter) EnforceDBSizeGuard(ctx context.Context) (int64, error) {
 			}
 			if size > maxBytes {
 				if err := w.store.Compact(ctx); err != nil {
-					return prunedRows, err
+					return prunedRows, ignoreCheckpointBusy(err)
 				}
 				size, err = w.store.DatabaseSizeBytes(ctx)
 				if err != nil {
@@ -350,6 +350,16 @@ func (w *QueryWriter) EnforceDBSizeGuard(ctx context.Context) (int64, error) {
 	}
 
 	return prunedRows, nil
+}
+
+// ignoreCheckpointBusy ends a guard tick quietly when a reader pins the WAL. The file size then includes
+// a WAL that may be as large as the database, so it must not decide how many rows to delete. The next
+// tick tries again.
+func ignoreCheckpointBusy(err error) error {
+	if errors.Is(err, store.ErrCheckpointBusy) {
+		return nil
+	}
+	return err
 }
 
 func adjustedLogicalTarget(maxBytes, physicalSize, logicalUsed int64) int64 {

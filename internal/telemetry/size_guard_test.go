@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -12,8 +13,13 @@ import (
 
 func guardStore(t *testing.T, events, rollups int) (*store.Store, int64) {
 	t.Helper()
+	return guardStoreAt(t, filepath.Join(t.TempDir(), "guard.db"), events, rollups)
+}
+
+func guardStoreAt(t *testing.T, path string, events, rollups int) (*store.Store, int64) {
+	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(filepath.Join(t.TempDir(), "guard.db"))
+	st, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,5 +103,58 @@ func TestSizeGuardSkipsVacuumThatCannotReachTheCap(t *testing.T) {
 	}
 	if free < used/20 {
 		t.Fatal("VACUUM ran although it could not bring the database under the cap")
+	}
+}
+
+// A dashboard query keeps the WAL from being truncated after a VACUUM. The WAL then holds a copy of
+// the whole database; counting it as overhead would make the guard delete every raw query log.
+func TestSizeGuardKeepsRowsWhileAReaderPinsTheWAL(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "guard.db")
+	st, _ := guardStoreAt(t, path, 60000, 0)
+	if _, err := st.PruneOldestQueryEvents(ctx, 30000); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CheckpointWAL(ctx); err != nil {
+		t.Fatal(err)
+	}
+	used, err := st.LogicalUsedBytes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reader, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	tx, err := reader.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var n int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM query_events").Scan(&n); err != nil || n != 30000 {
+		t.Fatalf("reader snapshot: n=%d err=%v", n, err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.MaxDBBytes = used * 5 / 4 // the live data fits; only the file is over the cap
+	w := NewQueryWriter(st, NewSampler(cfg), 500, time.Second, time.Minute)
+	pruned, err := w.EnforceDBSizeGuard(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pruned != 0 {
+		t.Fatalf("guard deleted %d rows although the live data fits the cap", pruned)
+	}
+
+	// Once the reader is gone the next tick finishes the job.
+	_ = tx.Rollback()
+	if pruned, err = w.EnforceDBSizeGuard(ctx); err != nil || pruned != 0 {
+		t.Fatalf("tick after reader left: pruned=%d err=%v", pruned, err)
+	}
+	if size, err := st.DatabaseSizeBytes(ctx); err != nil || size > cfg.MaxDBBytes {
+		t.Fatalf("size=%d max=%d err=%v", size, cfg.MaxDBBytes, err)
 	}
 }
